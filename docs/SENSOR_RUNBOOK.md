@@ -189,6 +189,27 @@ poetry run python scripts/score_capture.py --trace PATH --from 2022-08-01
   actual adds a new row; it never overwrites. `main.py --loop --loop-trigger
   model-error` acts on the series (OMNI-197).
 
+## The Phase B demo (OMNI-199)
+
+One command shows the trigger at work, with no credentials, network or LLM:
+
+```bash
+poetry run python scripts/phase_b_demo.py                                # shock, then a quiet market
+poetry run python scripts/phase_b_demo.py --model-error-mae-budget 0.30  # a looser budget
+poetry run python scripts/phase_b_demo.py --cycle                        # also run the cycle (stub proposer, Ray)
+```
+
+- It replays a seeded `supply_shock`, then a quiet `national_move`, one week at
+  a time, scores the live predictor in the sandbox and ticks the `--loop`
+  trigger (`sis.loop.run_loop`) on the series so far.
+- With the defaults the shock breaches the error budget in two windows that
+  share no week, pages and starts one error-budget cycle; the quiet market
+  starts none. The skill trigger stays silent (scenarios have no earlier years).
+- The scenario only starts the cycle; the candidate is judged on held-out
+  history and promoted only after a human merge (D4).
+- Exit 0 when the shock started a cycle and the quiet market none;
+  `tests/test_phase_b_demo.py` pins that for the fixed seed.
+
 ## Scenarios
 
 Seeded, reproducible stress inputs (OMNI-34). They can reject a candidate,
