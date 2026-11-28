@@ -159,10 +159,11 @@ def table(result: Replay) -> str:
 
 
 def _sandbox_ask(timeout_s: float) -> Ask:
-    source = error_series.live_predictor().read_text(encoding="utf-8")
+    # No network: the checkout's predictor, never the VCS base's.
+    predictor = error_series.live_predictor(CA_PRICE_PERSISTENCE.name, merged=lambda path: "")
 
     def ask(asked: Sequence[Question]) -> list[Any]:
-        return prediction_error.ask_in_sandbox(source, CA_PRICE_PERSISTENCE.entry, asked,
+        return prediction_error.ask_in_sandbox(predictor.source, predictor.entry, asked,
                                                timeout_s=timeout_s)
 
     return ask

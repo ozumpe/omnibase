@@ -313,8 +313,7 @@ def test_score_trace_runs_the_stub_in_the_sandbox(tmp_path: pathlib.Path) -> Non
                                       predictor=error_series.live_predictor(), store=store,
                                       since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
     assert scored.new == len(DAYS) - 1 and scored.capture == "eia-capture-0"
-    assert scored.predictor == error_series.version(
-        error_series.live_predictor().read_text(encoding="utf-8"))
+    assert scored.predictor == error_series.live_predictor().version
     with pytest.raises(ValueError, match="no trace"):
         error_series.score_trace(tmp_path / "missing.jsonl", rules=EIA_RULES,
                                  predictor=error_series.live_predictor(), store=store)

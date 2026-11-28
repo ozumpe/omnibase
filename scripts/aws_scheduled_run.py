@@ -219,14 +219,15 @@ _READ_BACK = ("from sis import sensor_trace; from sis.adapters_real import EIA_R
               "print(len(r), 'readings and', len(a), 'stated absences read back')")
 
 
-def trace_lines(run_id: str) -> str:
+def trace_lines(run_id: str, contract: str) -> str:
     """Shell that captures EIA's week into the bucket's trace (OMNI-214). Never ends the run.
 
     The canonical trace lives in the artifacts bucket under :data:`TRACE_KEY`
     and holds the licensed LA spot series, so it never leaves the bucket and
     the box: the log gets counts only. The trace is fetched with its ETag,
     ``scripts/capture_sensor.py`` appends the week (and, from the release that
-    has OMNI-198, scores it), the trace is read back through the door, and it
+    has OMNI-198, scores it: the deployed predictor of *contract* if it
+    forecasts, else of the twin, OMNI-230), the trace is read back through the door, and it
     is written back only if the bucket still holds the version that was read
     (``--if-match``), so two writers cannot interleave. Any failure leaves the
     bucket's trace as it was, says why in the log and pages through the SNS
@@ -235,6 +236,8 @@ def trace_lines(run_id: str) -> str:
     """
     if not _RUN_ID.match(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
+    if not _CONTRACT.match(contract):
+        raise ValueError(f"contract {contract!r} is not a contract name")
     return f"""if [ -n "${{ARTIFACTS_BUCKET:-}}" ]; then
   capture_failed() {{
     echo "[scheduled] sensor capture: $1; the bucket's trace is unchanged" | tee -a "$log"
@@ -264,7 +267,8 @@ seed it once from the canonical trace (docs/SENSOR_RUNBOOK.md)"
       return 0
     fi
     before=$(wc -l < {TRACE_PATH})
-    poetry run python scripts/capture_sensor.py 2>&1 | sed -u 's/^/[capture] /' | tee -a "$log"
+    poetry run python scripts/capture_sensor.py --contract {contract} 2>&1 \\
+      | sed -u 's/^/[capture] /' | tee -a "$log"
     code=${{PIPESTATUS[0]}}
     if ! poetry run python -c "{_READ_BACK}" >"$err" 2>&1; then
       capture_failed "the trace does not read back after the capture: \\
@@ -305,7 +309,8 @@ def runner_script(cfg: RunConfig) -> str:
         flags += f" --brakes-breaker-threshold {cfg.breaker_threshold}"
     flags += f" --loop --loop-max-cycles {cfg.max_cycles}"
     start, end = start_marker(cfg.run_id), exit_marker(cfg.run_id)
-    fetch = private_fixture_lines(cfg.contract, end) + history_lines(end) + trace_lines(cfg.run_id)
+    fetch = (private_fixture_lines(cfg.contract, end) + history_lines(end)
+             + trace_lines(cfg.run_id, cfg.contract))
     return f"""#!/bin/bash
 # Written by scripts/aws_scheduled_run.py (OMNI-168) for run {cfg.run_id}. No secrets.
 set -o pipefail

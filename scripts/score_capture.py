@@ -10,11 +10,14 @@ one row per week to the episodic store's error series
 week already in the series is not asked again; a later vintage of its actual
 is a revision row. ``scripts/capture_sensor.py`` runs this after each capture.
 
-The predictor is ``runtime/ca_price_persistence.py`` if one has been built,
-else the shipped persistence stub; ``--predictor`` names another file. New
+The predictor is the deployed one of ``--contract`` (default
+``contracts.default``; a contract that forecasts nothing means the twin): as
+merged on the VCS base branch with real adapters, else built in this checkout,
+else the contract's stub. ``--predictor`` names another file to score as that
+contract's. New
 weeks start where the series starts, or with no series yet 13 weeks before the
 trace's last question; ``--from`` sets the start. Nothing acts on the series
-yet: that is OMNI-197.
+yet unless the loop runs with ``--loop-trigger model-error`` (OMNI-197).
 
 Exit 1 if there is no trace, it does not read back, or the store is ``none``.
 """
@@ -39,6 +42,9 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--trace", type=pathlib.Path, default=EIA_TRACE)
     parser.add_argument("--predictor", type=pathlib.Path, default=None)
+    parser.add_argument("--contract", default=None,
+                        help="whose predictor to score (default: contracts.default, else "
+                        "the twin)")
     parser.add_argument("--from", dest="start",
                         help="the first decision day to score, YYYY-MM-DD (default: where "
                         "the series starts, or 13 weeks before the last question)")
@@ -48,14 +54,23 @@ def main(argv: list[str] | None = None) -> int:
                                       tzinfo=datetime.UTC) if args.start else None
     store = episodic.get_episodic_store(str(config.get("episodic.store")))
     try:
+        predictor = _given(args.predictor, args.contract) if args.predictor \
+            else error_series.live_predictor(args.contract)
         scored = error_series.score_trace(
-            args.trace, rules=EIA_RULES, predictor=args.predictor or error_series.live_predictor(),
+            args.trace, rules=EIA_RULES, predictor=predictor,
             store=store, since=since, timeout_s=args.timeout, telemetry=InMemoryTelemetry())
-    except ValueError as exc:  # TraceRefused is one
+    except (OSError, ValueError) as exc:  # TraceRefused is a ValueError
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     print(scored.report())
     return 0
+
+
+def _given(path: pathlib.Path, contract: str | None) -> error_series.Predictor:
+    """*path* scored as the predictor of *contract*'s forecaster."""
+    chosen = error_series.forecast_contract(contract or config.get("contracts.default"))
+    return error_series.Predictor(contract=chosen.name, entry=chosen.entry,
+                                  source=path.read_text(encoding="utf-8"), origin=str(path))
 
 
 if __name__ == "__main__":

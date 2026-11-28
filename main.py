@@ -124,14 +124,26 @@ def _trigger(handles: dict[str, Any], contract_name: str | None) -> Callable[[],
 
     budget, floor, window = loop.model_error_rules(settings.model_error)
     store = episodic.get_episodic_store()
-    print(f"[main] model-error trigger: MAE budget {budget.mae_budget:g}, skill floor "
-          f"{floor.skill_floor:+g}, {budget.windows} window(s) of {window} week(s) in a row")
+    watched = error_series.forecast_contract(contract_name or settings.contracts.default)
+    print(f"[main] model-error trigger on {watched.name}: MAE budget {budget.mae_budget:g}, "
+          f"skill floor {floor.skill_floor:+g}, {budget.windows} window(s) of {window} "
+          "week(s) in a row")
+    workspace: Any = handles.get("Workspace")
+
+    def merged(path: str) -> str:
+        # The deployed twin is on the VCS base, as the "already built" check reads it.
+        return str(ray.get(workspace.live_target_source.remote(path)))
+
+    def predictor() -> error_series.Predictor:
+        if workspace is None:
+            return error_series.live_predictor(watched.name)
+        return error_series.live_predictor(watched.name, merged=merged)
 
     def page(alert_title: str, alert_body: str) -> None:
         org.page(handles["Workspace"], store, Severity.WARNING, alert_title, alert_body)
 
     return loop.model_error_trigger(
-        loop.scored_steps(store, error_series.live_predictor), budget=budget, floor=floor,
+        loop.scored_steps(store, predictor), budget=budget, floor=floor,
         window_weeks=window, title=title, body=body, page=page)
 
 
