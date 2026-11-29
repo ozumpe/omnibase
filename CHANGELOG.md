@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-84 (L40): CI installs the `analytics` (duckdb) and `ui` (panel) groups,
+  so the tests that `importorskip` them run instead of passing as skipped:
+  the duckdb episodic store and error series, the operator UI and the twin
+  viewer. `tests/test_ci_groups.py` keeps it so.
 - OMNI-230: the error series scores the deployed twin, not the persistence
   stub. The predictor is the forecasting contract the run names (`--contract`
   on `capture_sensor.py` and `score_capture.py`; the AWS run passes its own),

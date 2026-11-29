@@ -61,9 +61,6 @@ None open.
   `poetry.lock` (and thus from what CI and the subprocess sandbox actually
   run) whenever the image is rebuilt. Fix: pin from an exported, hash-locked
   requirements file; check the pin at `ensure_sandbox_ready()` time.
-- [OMNI-84] **L40** — CI never installs the `analytics` (duckdb) or `ui` (panel)
-  dependency groups, so the tests behind those groups are silently skipped
-  rather than run and reported. Fix: install both groups in CI.
 - [OMNI-85] **L41** — `commit-lint` exempts any commit whose subject starts with
   `fixup!`/`squash!` from needing an OMNI key or `No-Ticket:` trailer, on the
   assumption they're rebased away before merge — nothing enforces that
@@ -188,6 +185,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-84] **L40** — CI never installed the `analytics` (duckdb) or `ui` (panel) groups, so their tests skipped without a word
 - [OMNI-144] **L49** — a run's S3 folder carried every earlier run on the box, with nothing to say which part was its own
 - [OMNI-222] **L77** — climatology averaged up to five years of seasons while the predictor is shown 52 weeks, so its skill counted history no code change could use
 - [OMNI-166] **L55** — an atomic write left the file readable by its owner only (0600), so the first save made `config.yml` unreadable to another user
