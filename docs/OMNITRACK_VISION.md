@@ -574,7 +574,8 @@ window's MAE and a floor on its skill, separate rules and separate streaks, both
 (over windows that share no week, OMNI-221) and both refusing to judge too few weeks.*
 → *The error series they judge is kept (OMNI-198, `sis/error_series.py`): scored after each
 capture, each week once per predictor version, in the episodic store, a revised actual a new
-row, never an overwrite.*
+row, never an overwrite. The predictor scored is the deployed twin as merged, not the
+persistence baseline (OMNI-230).*
 → *Wired into `--loop` (OMNI-197, `--loop-trigger model-error`, off by default): a standing
 error-budget firing pages and starts a cycle, skill decay starts one; the knobs are config
 (`model_error.mae_budget` and `breach_weeks`), tight early and loose later (OMNI-213).*

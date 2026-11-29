@@ -14,11 +14,13 @@ is.
 
 After the capture it scores the predictor on the weeks that became scorable
 (``scripts/score_capture.py``, OMNI-198) and keeps them in the episodic
-store's error series. ``--no-score`` skips that. A scoring that fails is
-printed and leaves the capture as it is; the exit code is the capture's.
+store's error series. The predictor scored is the deployed one of
+``--contract`` if that is a forecasting contract, else of the twin. ``--no-score``
+skips that. A scoring that fails is printed and leaves the capture as it is;
+the exit code is the capture's.
 
 Usage:
-    poetry run python scripts/capture_sensor.py [--no-events] [--no-score]
+    poetry run python scripts/capture_sensor.py [--no-events] [--no-score] [--contract NAME]
 
 Needs the ``real`` group (``poetry install --with real``). Exits 1 if any value
 was refused, a period the trace holds was no longer sent, or a declared series
@@ -45,6 +47,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="capture only; do not score the predictor afterwards")
     parser.add_argument("--no-events", action="store_true",
                         help="do not derive the refinery-outage events afterwards")
+    parser.add_argument("--contract", default=None,
+                        help="whose predictor to score (default: contracts.default, else "
+                        "the twin)")
     args = parser.parse_args(argv)
     sensor = EIASensor()
     report = sensor.capture()
@@ -53,7 +58,7 @@ def main(argv: list[str] | None = None) -> int:
     if not args.no_events:
         events(sensor.trace)
     if not args.no_score:
-        score(sensor.trace)
+        score(sensor.trace, args.contract)
     return 1 if report.refused or report.vanished or report.missing else 0
 
 
@@ -70,7 +75,7 @@ def events(trace: pathlib.Path) -> None:
               file=sys.stderr)
 
 
-def score(trace: pathlib.Path) -> None:
+def score(trace: pathlib.Path, contract: str | None = None) -> None:
     """Score what the capture made scorable. Never fails the capture: it is kept."""
     from sis import config, episodic, error_series
     from sis.adapters import InMemoryTelemetry
@@ -78,7 +83,7 @@ def score(trace: pathlib.Path) -> None:
     try:
         store = episodic.get_episodic_store(str(config.get("episodic.store")))
         scored = error_series.score_trace(trace, rules=EIA_RULES,
-                                          predictor=error_series.live_predictor(),
+                                          predictor=error_series.live_predictor(contract),
                                           store=store, telemetry=InMemoryTelemetry())
         print(scored.report())
     except Exception as exc:  # noqa: BLE001 - the capture is appended; say why scoring was not

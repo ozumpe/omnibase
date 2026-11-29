@@ -442,17 +442,16 @@ def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
 def scored_steps(store: Any, predictor: Any) -> Callable[[], Sequence[Step]]:
     """Reads the live predictor's scored series from the episodic *store*, each tick.
 
-    The predictor's version is taken from its source on every read, so once
-    a better predictor is merged, its own (fresh) series is judged, not the
-    one that started the cycle.
+    *predictor* returns an :class:`~sis.error_series.Predictor`. Its version
+    is taken from its source on every read, so once a better predictor is
+    merged, its own (fresh) series is judged, not the one that started the cycle.
     """
     from sis import error_series
     from sis.prediction_error import CALIFORNIA
 
     def _read() -> Sequence[Step]:
-        source = predictor().read_text(encoding="utf-8")
         return error_series.as_steps(store.scored(), target=CALIFORNIA,
-                                     predictor=error_series.version(source))
+                                     predictor=predictor().version)
 
     return _read
 

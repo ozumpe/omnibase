@@ -13,6 +13,15 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-230: the error series scores the deployed twin, not the persistence
+  stub. The predictor is the forecasting contract the run names (`--contract`
+  on `capture_sensor.py` and `score_capture.py`; the AWS run passes its own),
+  else the twin `ca_price_wholesale`, and its source is the one merged on the
+  VCS base branch, the source the "already built" check judges; else the one
+  built in the checkout, else the stub. A failed read of the base raises
+  instead of scoring the stub. Each scored row names its contract (a new
+  `contract` field; older rows read back with none). The model-error trigger
+  reads the same predictor through the Workspace, so it follows a new merge.
 - OMNI-229: a public landing page (`site/`, GitHub Pages): scoreboard, what the loop tried, what it cost. Its data goes through `sis/site_export.py` (FORBIDDEN), which refuses a licensed series and never copies a gate's reason.
 - OMNI-199: Phase B's milestone runs as one command,
   `scripts/phase_b_demo.py`. A seeded supply shock breaches the error budget

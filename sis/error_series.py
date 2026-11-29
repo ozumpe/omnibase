@@ -33,13 +33,16 @@ import hashlib
 import pathlib
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sis.clock import Clock, now_iso
 from sis.episodic import EpisodicStore, ScoredWeek
 from sis.ports import Reading, Telemetry
 from sis.prediction_error import CALIFORNIA, Question, Step, questions, score, skill
 from sis.sensor_input import Absent, SourceRules
+
+if TYPE_CHECKING:
+    from sis.contract import FeatureContract
 
 # With no series yet for the target, the first scoring starts this far before
 # the last question the trace asks: a quarter of history to judge from, not
@@ -130,7 +133,7 @@ def actual_known_at(readings: Iterable[Reading], absent: Iterable[Absent], *,
 
 def rows(the_plan: Plan, steps: Sequence[Step], *, target: str, predictor: str, capture: str,
          known: dict[datetime.datetime, datetime.datetime], held: dict[str, ScoredWeek],
-         ts: str) -> list[ScoredWeek]:
+         ts: str, contract: str = "") -> list[ScoredWeek]:
     """The rows one scoring appends, in week order, with a running skill. Pure.
 
     *steps* are the scored answers to ``the_plan.new``, one each. A step with
@@ -156,7 +159,7 @@ def rows(the_plan: Plan, steps: Sequence[Step], *, target: str, predictor: str, 
             next_week=question.next_week.isoformat(), predicted=step.predicted,
             actual=step.actual, actual_known_at=when(question), error=step.error,
             climatology=step.climatology, climatology_error=step.climatology_error,
-            skill=None, revision=0, note="", ts=ts))
+            skill=None, revision=0, note="", ts=ts, contract=contract))
     for question, row in the_plan.revised:
         actual = question.actual
         base = question.climatology
@@ -169,7 +172,7 @@ def rows(the_plan: Plan, steps: Sequence[Step], *, target: str, predictor: str, 
             climatology_error=base - actual if base is not None and actual is not None
             else None,
             skill=None, revision=row.revision + 1,
-            note="revised" if actual is not None else "withdrawn", ts=ts))
+            note="revised" if actual is not None else "withdrawn", ts=ts, contract=contract))
     out.sort(key=lambda item: (item.week, item.revision))
     # The running skill: over the latest row of every week up to and
     # including this one, as the series stood once it was written.
@@ -214,6 +217,8 @@ class Scored:
     capture: str
     asked: int                 # questions put to the predictor
     rows: tuple[ScoredWeek, ...]
+    contract: str = ""         # whose predictor it is
+    origin: str = ""           # where its source came from (see Predictor)
 
     @property
     def new(self) -> int:
@@ -225,7 +230,9 @@ class Scored:
 
     def report(self) -> str:
         """One line: never silent, even when nothing was new."""
-        text = (f"scored predictor {self.predictor} after {self.capture}: "
+        whose = f"{self.contract} " if self.contract else ""
+        where = f" ({self.origin})" if self.origin else ""
+        text = (f"scored {whose}predictor {self.predictor}{where} after {self.capture}: "
                 f"{self.new} new week(s), {self.revised} revision(s), "
                 f"{self.asked} question(s) asked")
         last = next((row for row in reversed(self.rows) if row.skill is not None), None)
@@ -237,14 +244,16 @@ class Scored:
 def score_new(readings: Sequence[Reading], absent: Sequence[Absent], *, source: str,
               ask: Ask, store: EpisodicStore, capture: str, target: str = CALIFORNIA,
               unit: str = "", since: datetime.datetime | None = None,
-              telemetry: Telemetry | None = None, clock: Clock | None = None) -> Scored:
+              telemetry: Telemetry | None = None, clock: Clock | None = None,
+              contract: str = "", origin: str = "") -> Scored:
     """Score the predictor *source* on what is new since the last scoring, and keep it.
 
     *ask* puts questions to the predictor (in the sandbox:
     :func:`sis.prediction_error.ask_in_sandbox` bound to the source and its
     entry). *since* defaults to :func:`default_since`. Each appended row is
     also emitted as ``prediction.error`` to *telemetry*, with its predictor,
-    capture and revision, and the scoring as ``prediction.scored``.
+    capture and revision, and the scoring as ``prediction.scored``. *contract*
+    names whose predictor it is, on each row; *origin* only goes in the report.
     """
     predictor = version(source)
     series = store.scored()
@@ -256,34 +265,113 @@ def score_new(readings: Sequence[Reading], absent: Sequence[Absent], *, source: 
     steps = score(the_plan.new, list(answers), target=target, unit=unit).steps
     known = actual_known_at(readings, absent, target=target)
     new_rows = rows(the_plan, steps, target=target, predictor=predictor, capture=capture,
-                    known=known, held=held, ts=now_iso(clock))
+                    known=known, held=held, ts=now_iso(clock), contract=contract)
     store.append_scored(new_rows)
     if telemetry is not None:
         for row in new_rows:
             telemetry.emit("prediction.error", ref=capture, target=target, unit=unit,
-                           predictor=predictor, capture=capture, revision=row.revision,
-                           week=row.week, at=row.at, predicted=row.predicted,
+                           contract=contract, predictor=predictor, capture=capture,
+                           revision=row.revision, week=row.week, at=row.at, predicted=row.predicted,
                            actual=row.actual, error=row.error, climatology=row.climatology,
                            climatology_error=row.climatology_error, skill=row.skill,
                            note=row.note)
-        telemetry.emit("prediction.scored", ref=capture, target=target, predictor=predictor,
+        telemetry.emit("prediction.scored", ref=capture, target=target, contract=contract,
+                       predictor=predictor,
                        capture=capture, asked=len(the_plan.new),
                        new=sum(1 for row in new_rows if row.revision == 0),
                        revised=sum(1 for row in new_rows if row.revision > 0))
     return Scored(predictor=predictor, capture=capture, asked=len(the_plan.new),
-                  rows=tuple(new_rows))
+                  rows=tuple(new_rows), contract=contract, origin=origin)
 
 
-def live_predictor() -> pathlib.Path:
-    """The predictor scored after a capture: the built one if any, else the shipped stub."""
-    from sis.contract import CA_PRICE_PERSISTENCE
+@dataclass(frozen=True)
+class Predictor:
+    """The predictor a scoring asks: whose it is, its source, and where that came from."""
+
+    contract: str              # the forecasting contract it implements
+    entry: str                 # the function asked
+    source: str
+    origin: str                # "merged" (the VCS base branch), "local" (this checkout), "stub"
+
+    @property
+    def version(self) -> str:
+        return version(self.source)
+
+
+def forecasters() -> tuple[FeatureContract, ...]:
+    """The forecasting contracts whose predictor can be scored, persistence first."""
+    from sis.contract import CA_PRICE_PERSISTENCE, CA_PRICE_WHOLESALE
+
+    return (CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()))
+
+
+def forecast_contract(name: str | None,
+                      available: Sequence[FeatureContract] | None = None) -> FeatureContract:
+    """The contract whose predictor is scored. Pure given *available*.
+
+    *name* when it names a forecaster; otherwise the twin, the first one that
+    must beat a baseline (``skill``), else the first. A run of a contract that
+    forecasts nothing (``roman``) so scores the twin, not persistence.
+    """
+    held = tuple(available) if available is not None else forecasters()
+    if not held:
+        raise ValueError("no forecasting contract is declared")
+    named = next((c for c in held if c.name == name), None)
+    if named is not None:
+        return named
+    return next((c for c in held if c.skill is not None), held[0])
+
+
+def resolve(contract: FeatureContract, *, merged: str, root: pathlib.Path) -> Predictor:
+    """*contract*'s deployed predictor: merged, else built here, else its stub.
+
+    *merged* is the entry module as merged on the VCS base branch ("" if
+    absent), the same source the "already built" check judges. A built twin
+    lives there, not in this checkout, so it comes first.
+    """
+    def made(source: str, origin: str) -> Predictor:
+        return Predictor(contract=contract.name, entry=contract.entry, source=source,
+                         origin=origin)
+
+    if merged.strip():
+        return made(merged, "merged")
+    built = root / contract.entry_module
+    if built.exists():
+        return made(built.read_text(encoding="utf-8"), "local")
+    if contract.stub_candidate_path is None:
+        raise ValueError(f"{contract.name} has nothing built and no stub to score")
+    return made((root / contract.stub_candidate_path).read_text(encoding="utf-8"), "stub")
+
+
+def base_reader() -> Callable[[str], str]:
+    """Reads a path as merged on the VCS base branch: GitHub with real adapters, else ""."""
+    from sis.settings import cached_settings
+
+    settings = cached_settings()
+    if settings.adapters != "real" or settings.github is None:
+        return lambda path: ""
+    from sis.adapters import InMemoryTelemetry
+    from sis.adapters_real import GitHubVersionControl
+
+    return GitHubVersionControl(settings.github, InMemoryTelemetry()).live_target_source
+
+
+def live_predictor(contract_name: str | None = None, *,
+                   merged: Callable[[str], str] | None = None) -> Predictor:
+    """The predictor scored after a capture, and judged by the model-error trigger.
+
+    The deployed predictor of :func:`forecast_contract` (*contract_name*, else
+    ``contracts.default``). *merged* reads a path from the VCS base branch,
+    :func:`base_reader` by default; a failed read raises, never falls back to
+    the stub, which would score the wrong model.
+    """
+    from sis import config
     from sis.paths import PROJECT_ROOT
 
-    built = PROJECT_ROOT / CA_PRICE_PERSISTENCE.entry_module
-    if built.exists():
-        return built
-    assert CA_PRICE_PERSISTENCE.stub_candidate_path is not None
-    return PROJECT_ROOT / CA_PRICE_PERSISTENCE.stub_candidate_path
+    name = contract_name or config.get("contracts.default")
+    contract = forecast_contract(str(name) if name else None)
+    read = merged if merged is not None else base_reader()
+    return resolve(contract, merged=read(contract.entry_module), root=PROJECT_ROOT)
 
 
 def last_capture(lines: Sequence[dict[str, Any]]) -> str:
@@ -292,18 +380,17 @@ def last_capture(lines: Sequence[dict[str, Any]]) -> str:
     return str(captures[-1]["capture"]) if captures else "no-capture"
 
 
-def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: pathlib.Path,
+def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor,
                 store: EpisodicStore, since: datetime.datetime | None = None,
                 timeout_s: float = 120.0, telemetry: Telemetry | None = None,
                 target: str = CALIFORNIA) -> Scored:
-    """Read *trace* back through the door and :func:`score_new` the *predictor* file on it.
+    """Read *trace* back through the door and :func:`score_new` *predictor* on it.
 
     The predictor runs in a sandbox worker. Raises
     :class:`~sis.sensor_trace.TraceRefused` for a trace that is missing or
     does not read back, and ``ValueError`` for a store that keeps nothing.
     """
     from sis import sensor_trace
-    from sis.contract import CA_PRICE_PERSISTENCE
     from sis.episodic import NullEpisodicStore
     from sis.prediction_error import ask_in_sandbox
 
@@ -314,17 +401,19 @@ def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: pathlib.P
         raise sensor_trace.TraceRefused(
             f"no trace at {trace}: capture one first (scripts/capture_sensor.py)")
     readings, absent = sensor_trace.read_back(lines, rules)
-    source = predictor.read_text(encoding="utf-8")
+    source = predictor.source
     units = {r.unit for r in readings if r.series == target}
 
     def ask(asked: Sequence[Question]) -> list[Any]:
-        return ask_in_sandbox(source, CA_PRICE_PERSISTENCE.entry, asked, timeout_s=timeout_s)
+        return ask_in_sandbox(source, predictor.entry, asked, timeout_s=timeout_s)
 
     return score_new(readings, absent, source=source, ask=ask, store=store,
                      capture=last_capture(lines), target=target, unit=", ".join(sorted(units)),
-                     since=since, telemetry=telemetry)
+                     since=since, telemetry=telemetry, contract=predictor.contract,
+                     origin=predictor.origin)
 
 
-__all__ = ["FIRST_WEEKS", "Plan", "Scored", "actual_known_at", "as_steps", "default_since",
-           "last_capture", "latest", "live_predictor", "plan", "rows", "score_new",
-           "score_trace", "version"]
+__all__ = ["FIRST_WEEKS", "Plan", "Predictor", "Scored", "actual_known_at", "as_steps",
+           "base_reader", "default_since", "forecast_contract", "forecasters", "last_capture",
+           "latest", "live_predictor", "plan", "resolve", "rows", "score_new", "score_trace",
+           "version"]
