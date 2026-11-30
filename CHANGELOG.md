@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-231 (M42): the futility stop is wired. `--loop --loop-trigger
+  model-error` asks `sis.futility.Guard` before each retrain and records each
+  one that ran (`loop.RetrainBrake`, `serve(after_cycle=...)`), so a breach no
+  retrain can fix starts `brakes.futility_retrains` cycles, pages "likely
+  missing input" once and starts no more. `sis.admin futility` now counts
+  them. The basis is the contract's training split (span and series).
 - OMNI-230: the error series scores the deployed twin, not the persistence
   stub. The predictor is the forecasting contract the run names (`--contract`
   on `capture_sensor.py` and `score_capture.py`; the AWS run passes its own),

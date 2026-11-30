@@ -228,6 +228,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-231] **M42 — The futility stop was never called, so a model-error breach could start retrains without end**
 - [OMNI-224] **M41 — Each "already built" re-check of an unchanged, merged module used up a holdout judgement**
 - [OMNI-218] **M37 — The proposer's output limit was too small for its own thinking**
 - [OMNI-221] **M39 — One outlier week fired the "sustained" model-error trigger, because consecutive windows overlap**
@@ -455,3 +456,4 @@ None open.
 [OMNI-221]: https://olafzumpe.atlassian.net/browse/OMNI-221
 [OMNI-222]: https://olafzumpe.atlassian.net/browse/OMNI-222
 [OMNI-224]: https://olafzumpe.atlassian.net/browse/OMNI-224
+[OMNI-231]: https://olafzumpe.atlassian.net/browse/OMNI-231

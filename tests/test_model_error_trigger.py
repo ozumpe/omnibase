@@ -217,12 +217,14 @@ def test_main_wires_the_trigger_the_config_names(monkeypatch: pytest.MonkeyPatch
 
     printed: list[str] = []
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
-    trigger = main._trigger({"Workspace": None}, "roman")
-    assert isinstance(trigger(), loop.Work)            # repeat: never runs dry
+    intake = main._intake({"Workspace": None}, "roman")
+    assert isinstance(intake.trigger(), loop.Work)     # repeat: never runs dry
+    assert intake.after_cycle is None                  # and no futility stop to tell
     monkeypatch.setenv("SIS_LOOP_TRIGGER", "model-error")
     monkeypatch.setattr(episodic, "get_episodic_store",
                         lambda *a, **k: episodic.NullEpisodicStore())
-    trigger = main._trigger({"Workspace": None}, "roman")
-    assert trigger() is None                           # no series: nothing to act on
+    intake = main._intake({"Workspace": None}, "roman")
+    assert intake.trigger() is None                    # no series: nothing to act on
+    assert intake.after_cycle is not None
     assert any("model-error trigger on " in line and ": MAE budget 0.15" in line
                for line in printed)
