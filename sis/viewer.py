@@ -355,10 +355,12 @@ def build_app(recorded: Timeline, ask: Ask | None) -> pn.viewable.Viewable:
     """The whole page: the recorded replay and the scenario tab."""
     import panel as pn
 
-    return pn.template.FastListTemplate(
-        title=TITLE,
-        main=[pn.Tabs(("Recorded", build_replay(recorded)),
-                      ("Scenario (simulated)", build_scenario(ask)), dynamic=True)])
+    from sis import frontend
+
+    # The same "Twin, teal" theme as the operator console (OMNI-217).
+    return frontend.themed(TITLE, [pn.Tabs(("Recorded", build_replay(recorded)),
+                                           ("Scenario (simulated)", build_scenario(ask)),
+                                           dynamic=True)])
 
 
 def _main(argv: list[str] | None = None) -> int:
