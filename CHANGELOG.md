@@ -13,6 +13,15 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+## v0.10.0 — 2026-12-02
+
+Phase B (epic OMNI-194) is complete on the box: the error series scores the
+deployed twin (OMNI-230) and outlives each ephemeral AWS box (OMNI-232), the
+futility stop is wired into the model-error trigger (OMNI-231), and the
+milestone runs as one command (OMNI-199). Also: CI runs the analytics and ui
+tests (OMNI-84), the public landing page (OMNI-229), the operator console's
+brand (OMNI-217) and the delivery-contract design (OMNI-193, docs only).
+
 - OMNI-232: the scored error series outlives the AWS box. The Friday run fetches
   `series/episodic_scored.jsonl` from the artifacts bucket before the capture
   and writes it back after, only if it grew, with `--if-match` (or
