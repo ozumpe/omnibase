@@ -11,6 +11,24 @@ The Friday AWS run captures EIA's Wednesday release into the bucket's
 capture leaves it unchanged, pages you over SNS, and the run carries on. A
 missed week is not lost: the next capture records it.
 
+The same run keeps the scored error series in the bucket's
+`series/episodic_scored.jsonl` (OMNI-232): fetched before the capture, so the
+box scores only new weeks and revisions and the model-error trigger judges the
+whole history, and written back only if it grew. The first run after the
+release creates it; nothing to seed. A series that cannot be fetched, read
+back or written back pages you, is left as it was, and the run goes on with
+this box's rows only. It holds licensed LA spot actuals: like the trace, it
+never leaves the bucket and the box. The duckdb backend is not kept this way
+(the box uses jsonl). A local `runtime/episodic_scored.jsonl` is a mirror.
+Every run's own rows are also in `runs/<run>/episodic_scored.jsonl`.
+
+To get a copy, or restore an earlier version (the bucket is versioned):
+
+```bash
+aws s3 cp s3://sis-first-run-artifacts-696644743351/series/episodic_scored.jsonl runtime/episodic_scored.jsonl
+aws s3api list-object-versions --bucket sis-first-run-artifacts-696644743351 --prefix series/episodic_scored.jsonl
+```
+
 ## Once: seed the bucket
 
 Do this once, from the machine that held the trace until now (your Mac):
@@ -42,6 +60,11 @@ aws s3api put-object --bucket sis-first-run-artifacts-696644743351 --key traces/
 ```
 
 If `put-object` refuses, someone else wrote first: start again from `get-object`.
+
+A hand capture also scores into `runtime/episodic_scored.jsonl`. Those rows
+reach the bucket's series only if you fetch it first and write it back the
+same way (`--key series/episodic_scored.jsonl`, `--if-match`); otherwise the
+next Friday run scores those weeks again, which does no harm.
 
 ### What a capture does
 

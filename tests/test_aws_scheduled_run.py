@@ -93,15 +93,27 @@ case "$1 $2" in
     echo "aws s3 sync $3 $4" >> "$HOME/calls"
     src="$FAKE_BUCKET/${3#s3://*/}"
     if [ ! -d "$src" ]; then echo "fatal error: no such prefix" >&2; exit 1; fi
-    mkdir -p "$4" && cp -R "$src/." "$4" ;;
+    # --exclude '*' --include <pattern>: only the files the patterns name, as aws does.
+    include=$(printf '%s\\n' "$@" | sed -n '/^--include$/{n;p}')
+    mkdir -p "$4"
+    if [ -z "$include" ]; then cp -R "$src/." "$4"; exit 0; fi
+    (cd "$src" && find . -type f | sed 's|^\\./||') | while read -r rel; do
+      while read -r pattern; do
+        # shellcheck disable=SC2053
+        if [[ $rel == $pattern ]]; then
+          mkdir -p "$4/$(dirname "$rel")" && cp "$src/$rel" "$4/$rel"
+        fi
+      done <<< "$include"
+    done ;;
   "s3api "*)
     # The bucket's trace (OMNI-214): an ETag per content, --if-match honoured.
-    op=$2; shift 2; key="" match="" body="" out=""
+    op=$2; shift 2; key="" match="" none="" body="" out=""
     while [ $# -gt 0 ]; do
       case "$1" in
         --bucket|--query|--output) shift 2 ;;
         --key) key=$2; shift 2 ;;
         --if-match) match=$2; shift 2 ;;
+        --if-none-match) none=$2; shift 2 ;;
         --body) body=$2; shift 2 ;;
         *) out=$1; shift ;;
       esac
@@ -109,11 +121,25 @@ case "$1 $2" in
     echo "aws s3api $op $key" >> "$HOME/calls"
     obj="$FAKE_BUCKET/$key"
     tag() { echo "\"$(md5sum < "$obj" | cut -c1-32)\""; }
+    if [ -n "${FAKE_SERIES_DENIED:-}" ] && [ "$key" = series/episodic_scored.jsonl ]; then
+      echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2
+      exit 254
+    fi
+    if [ "$op" = put-object ] && [ -n "$none" ]; then
+      mkdir -p "$(dirname "$obj")"
+      if [ -n "${FAKE_RACE_NEW:-}" ]; then echo "$FAKE_RACE_NEW" > "$obj"; fi
+      if [ -f "$obj" ]; then
+        echo "An error occurred (PreconditionFailed) when calling the put-object operation" >&2
+        exit 254
+      fi
+      cp "$body" "$obj"; exit 0
+    fi
     if [ ! -f "$obj" ]; then
       echo "An error occurred (404) when calling the HeadObject operation: Not Found" >&2
       exit 254
     fi
-    if [ "$op" = put-object ] && [ -n "${FAKE_RACE:-}" ]; then echo "$FAKE_RACE" >> "$obj"; fi
+    if [ "$op" = put-object ] && [ -n "${FAKE_RACE:-}" ] \\
+        && [ "$key" = "${FAKE_RACE_KEY:-traces/eia.jsonl}" ]; then echo "$FAKE_RACE" >> "$obj"; fi
     if [ -n "$match" ] && [ "$match" != "$(tag)" ]; then
       echo "An error occurred (PreconditionFailed) when calling the $op operation" >&2
       exit 254
@@ -137,7 +163,16 @@ case "$*" in
       echo '{"kind": "reading", "value": 4.321}' >> "$trace"
     fi
     echo "capture: 1 new value"
+    for _ in $(seq "${FAKE_SCORED:-0}"); do
+      echo '{"target": "LA", "actual": 4.321}' >> runtime/episodic_scored.jsonl
+    done
+    if [ -n "${FAKE_SHRINK:-}" ]; then : > runtime/episodic_scored.jsonl; fi
     exit "${FAKE_CAPTURE_EXIT:-0}" ;;
+  *"run python -c"*ScoredWeek*)
+    if grep -q torn runtime/episodic_scored.jsonl; then
+      echo "JSONDecodeError: Expecting value" >&2; exit 1
+    fi
+    grep -c . runtime/episodic_scored.jsonl || true ;;
   *"run python -c"*)
     if [ -n "${FAKE_UNREADABLE:-}" ]; then echo "TraceRefused: line 3 is not JSON" >&2; exit 1; fi
     echo "$(wc -l < "$trace") readings and 0 stated absences read back" ;;
@@ -168,6 +203,7 @@ def _box(tmp_path: pathlib.Path, *, uploaded: dict[str, bytes] | None,
     earlier = tmp_path / "bucket" / "runs" / "20261113-1500"
     earlier.mkdir(parents=True)
     (earlier / "episodic.jsonl").write_text('{"cycle_id": "c1"}\n')
+    (earlier / "episodic_scored.jsonl").write_text('{"target": "LA"}\n')
     tools = tmp_path / "bin"
     tools.mkdir()
     for name, text in (("aws", _FAKE_AWS), ("poetry", _FAKE_POETRY)):
@@ -345,6 +381,168 @@ def test_without_a_bucket_nothing_is_captured(tmp_path: pathlib.Path) -> None:
     code, log, calls = _run_box(tmp_path, home, contract="roman", bucket=None)
     assert code == 0, log
     assert "s3api" not in calls and "capture_sensor.py" not in calls
+
+
+# --- the scored error series outlives the box (OMNI-232) -----------------------
+
+# The bucket's series before this week: rows hold licensed actuals the log must never show.
+_SERIES = b'{"target": "LA", "week": "2026-11-09", "actual": 5.555}\n' \
+          b'{"target": "LA", "week": "2026-11-16", "actual": 6.666}\n'
+_SERIES_KEY_CALL = "s3api get-object series/episodic_scored.jsonl"
+
+
+def _seed_series(tmp_path: pathlib.Path, body: bytes = _SERIES) -> pathlib.Path:
+    series = tmp_path / "bucket" / "series" / "episodic_scored.jsonl"
+    series.parent.mkdir(parents=True)
+    series.write_bytes(body)
+    return series
+
+
+def test_the_scored_series_is_fetched_before_the_capture_and_kept_after(
+        tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    series = _seed_series(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_SCORED": "1"})
+    assert code == 0, log
+    # The capture scores on top of the history, and the history grows by its rows.
+    assert series.read_bytes().startswith(_SERIES) and series.read_bytes().count(b"\n") == 3
+    assert (home / "omnibase" / sr.SERIES_PATH).read_bytes() == series.read_bytes()
+    assert "scored series: 2 row(s) fetched from the bucket" in log
+    assert "scored series: 2 -> 3 row(s), written back to the bucket" in log
+    assert calls.index(_SERIES_KEY_CALL) < calls.index("capture_sensor.py")
+    assert calls.index("capture_sensor.py") < calls.index(
+        "s3api put-object series/episodic_scored.jsonl")
+    assert calls.index("s3api put-object series/episodic_scored.jsonl") < calls.index(
+        "check_connections.py")
+    assert "sns publish" not in calls
+    # Licensed actuals stay in the bucket and on the box: counts only in the log.
+    assert "5.555" not in log and "6.666" not in log and "4.321" not in log
+
+
+def test_the_first_run_seeds_the_series_without_overwriting_one(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_SCORED": "2"})
+    assert code == 0, log
+    series = tmp_path / "bucket" / "series" / "episodic_scored.jsonl"
+    assert series.read_bytes().count(b"\n") == 2
+    assert "none at s3://the-bucket/series/episodic_scored.jsonl yet; this run's scoring seeds it" \
+        in log
+    assert "scored series: 0 -> 2 row(s), written back to the bucket" in log
+    assert "sns publish" not in calls
+
+
+def test_nothing_new_scored_writes_nothing_and_pages_no_one(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    series = _seed_series(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra=_TOPIC)
+    assert code == 0, log
+    assert series.read_bytes() == _SERIES
+    assert "scored series: no new row(s), 2 kept" in log
+    assert "put-object series/" not in calls and "sns publish" not in calls
+
+
+@pytest.mark.parametrize("extra, body, says", [
+    ({"FAKE_RACE": "another writer", "FAKE_RACE_KEY": "series/episodic_scored.jsonl"}, _SERIES,
+     "could not write the series back"),
+    ({"FAKE_SHRINK": "1"}, _SERIES, "the series shrank from 2 to 0 row(s)"),
+    ({}, _SERIES + b'{"torn\n', "the bucket's series does not read back: JSONDecodeError"),
+    ({"FAKE_SERIES_DENIED": "1"}, _SERIES,
+     "could not read the bucket's series: An error occurred (403)"),
+], ids=["changed-meanwhile", "shrank", "torn", "unreadable-key"])
+def test_a_series_that_cannot_be_kept_pages_and_leaves_the_bucket_alone(
+        tmp_path: pathlib.Path, extra: dict[str, str], body: bytes, says: str) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    series = _seed_series(tmp_path, body)
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_SCORED": "1", **extra})
+    assert says in log and "the bucket's series is unchanged" in log
+    raced = extra.get("FAKE_RACE")
+    assert series.read_bytes() == body + (f"{raced}\n".encode() if raced else b"")
+    assert "sis: the scored error series was not kept" in calls or "sns publish" in calls
+    # Neither this box's rows alone nor a damaged file ever replaces the history.
+    assert calls.count("put-object series/") <= (1 if raced else 0)
+    # The loop's run goes on.
+    assert code == 0, log
+    assert "main.py --contract roman" in calls
+
+
+def test_a_series_that_cannot_be_fetched_says_the_trigger_sees_only_this_box(
+        tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    _seed_series(tmp_path)
+    code, log, _ = _run_box(tmp_path, home, contract="roman",
+                            extra={"FAKE_SERIES_DENIED": "1", "FAKE_SCORED": "1"})
+    assert code == 0, log
+    assert "the model-error trigger sees only this box's scored weeks" in log
+
+
+def test_a_series_created_meanwhile_is_not_overwritten(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_SCORED": "1",
+                                       "FAKE_RACE_NEW": "another box's series"})
+    assert code == 0, log
+    series = tmp_path / "bucket" / "series" / "episodic_scored.jsonl"
+    assert series.read_text() == "another box's series\n"
+    assert "could not write the series back" in log and "sns publish" in calls
+
+
+def test_the_scored_series_never_reaches_the_holdout_history(tmp_path: pathlib.Path) -> None:
+    # holdout.history_events reads every episodic*.jsonl under runtime/history/
+    # as cycle records: an earlier run's scored rows must not land there.
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    _seed_series(tmp_path)
+    code, log, _ = _run_box(tmp_path, home, contract="roman", extra={"FAKE_SCORED": "1"})
+    assert code == 0, log
+    history = home / "omnibase" / "runtime" / "history"
+    assert sorted(p.name for p in history.rglob("*.jsonl")) == ["episodic.jsonl"]
+    assert not sr.SERIES_PATH.startswith("runtime/history/")
+
+
+def test_without_a_bucket_the_series_is_left_alone(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed_series(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman", bucket=None)
+    assert code == 0, log
+    assert "series/" not in calls and "scored series" not in log
+
+
+def test_the_series_read_back_refuses_a_row_that_is_not_a_scored_week(
+        tmp_path: pathlib.Path) -> None:
+    # The real one-liner, run against the real ScoredWeek: counts rows, refuses damage.
+    from dataclasses import asdict
+
+    from sis.episodic import ScoredWeek
+    row = ScoredWeek(target="LA", predictor="abc", capture="c", week="2026-11-16",
+                     at="2026-11-17", next_week="2026-11-23", predicted=4.0, actual=4.1,
+                     actual_known_at="2026-11-24", error=-0.1, climatology=4.2,
+                     climatology_error=0.1, skill=0.5)
+    path = tmp_path / sr.SERIES_PATH
+    path.parent.mkdir(parents=True)
+    repo = pathlib.Path(__file__).resolve().parent.parent
+    env = {**os.environ, "PYTHONPATH": str(repo)}
+
+    def read_back() -> subprocess.CompletedProcess[str]:
+        return subprocess.run([sys.executable, "-c", sr._SERIES_READ_BACK], cwd=tmp_path,
+                              env=env, capture_output=True, text=True, check=False)
+
+    path.write_text(json.dumps({**asdict(row), "later_field": 1}) + "\n\n"
+                    + json.dumps(asdict(row)) + "\n")
+    done = read_back()
+    assert (done.returncode, done.stdout.strip()) == (0, "2"), done.stderr
+    assert "4.1" not in done.stdout
+    for damaged in ('{"torn', json.dumps({"target": "LA"})):
+        path.write_text(json.dumps(asdict(row)) + "\n" + damaged + "\n")
+        assert read_back().returncode != 0
 
 
 def test_the_fixture_fetch_refuses_a_name_that_is_not_a_contract() -> None:

@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-232: the scored error series outlives the AWS box. The Friday run fetches
+  `series/episodic_scored.jsonl` from the artifacts bucket before the capture
+  and writes it back after, only if it grew, with `--if-match` (or
+  `--if-none-match` on the first run), after every row reads back as a
+  `ScoredWeek`. So the model-error trigger and the futility stop judge the
+  whole history, not one box's. A failure pages, leaves the bucket's copy
+  alone and the run goes on; the log carries counts only.
 - OMNI-84 (L40): CI installs the `analytics` (duckdb) and `ui` (panel) groups,
   so the tests that `importorskip` them run instead of passing as skipped:
   the duckdb episodic store and error series, the operator UI and the twin
