@@ -13,6 +13,16 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+## v0.10.1 — 2026-12-02
+
+First batch of the hardening cycle (epic OMNI-233): the benchmark decides over
+short runs on fresh workers (OMNI-223), and four fixes from the 2026-12-02
+external review. A held-out failure no longer shows the candidate's own text,
+and a resubmission is a typed field (OMNI-236). A refused cycle ends the loop
+instead of paging on every tick (OMNI-240). Climatology survives the 53-week
+2026 (OMNI-238). The live error series asks when the fixture asks
+(OMNI-239).
+
 - OMNI-223 (M40): the benchmark decides over five short runs, each on a fresh
   pair of sandbox workers, instead of one run's paired bootstrap. Each run
   scores its total-time ratio; the median run score must clear the margin, and
