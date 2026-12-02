@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-172: the scheduled runner's policy launches only the box's size
+  (`ec2:InstanceType` `m7i.xlarge`), and `docs/AWS_RUN.md` and the runner's
+  docstring say what its keys can still reach through SSM. The rest of L57
+  (a custom SSM document) is OMNI-249. The policy is applied by hand.
+
 - OMNI-237 (H15): a cycle the model-error trigger starts is a retrain. It
   skips the "already built" shortcut, and the SWE proposes from the merged
   twin; a proposal identical to it is "no change" and spends no held-out

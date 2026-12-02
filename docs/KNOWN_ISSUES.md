@@ -91,19 +91,16 @@ None open.
   each identical but for one log line; `-2238` reads as a third run that never
   happened. Fix: keep the manual sync for a single `main.py` run only, or aim
   it at the folder the loop printed.
-- [OMNI-172] **L57** — The scheduled-run principal can reach every run
-  secret and launch any instance size *(found 2026-10-26 by the weekly code
-  review)*. `infra/aws/scheduled_runner_policy.json` grants
+- [OMNI-249] **L57** — The scheduled-run keys can read every run secret
+  through the box *(found 2026-10-26 by the weekly code review; narrowed
+  2026-12-02)*. `infra/aws/scheduled_runner_policy.json` grants
   `ssm:SendCommand` with `AWS-RunShellScript` (root) on the tagged box, and
   `ec2:RunInstances` plus `iam:PassRole` for the instance role, which reads
-  the run secret. So whoever holds the principal can start the box and read
+  the run secret. So whoever holds those keys can start the box and read
   the Atlassian, GitHub and Anthropic credentials as root, although
-  `scripts/aws_scheduled_run.py` never does and its docstring says the caller
-  never handles them. `LaunchOnlyTheTaggedRunBox` also caps neither
-  `ec2:InstanceType` nor the count; only the AWS Budget alarm would notice,
-  afterwards. Fix: a custom SSM document that accepts only the runner's
-  commands, an `ec2:InstanceType` condition matching `infra/aws`, and a check
-  that `ec2:Owner` `"amazon"` cannot boot any Amazon-owned image.
+  `scripts/aws_scheduled_run.py` never does. Fix: a custom SSM document that
+  accepts only the runner's named steps, and the policy restricted to it.
+  The launch is capped to the box's size since OMNI-172.
 - [OMNI-141] **L58** — `tests/test_adversarial.py::
   test_fast_on_typical_inputs_but_slower_in_total_is_rejected` once came out
   `benchmark inconclusive` instead of `no improvement` under `-n auto`
@@ -437,6 +434,7 @@ None open.
 [OMNI-170]: https://olafzumpe.atlassian.net/browse/OMNI-170
 [OMNI-171]: https://olafzumpe.atlassian.net/browse/OMNI-171
 [OMNI-172]: https://olafzumpe.atlassian.net/browse/OMNI-172
+[OMNI-249]: https://olafzumpe.atlassian.net/browse/OMNI-249
 [OMNI-173]: https://olafzumpe.atlassian.net/browse/OMNI-173
 [OMNI-174]: https://olafzumpe.atlassian.net/browse/OMNI-174
 [OMNI-176]: https://olafzumpe.atlassian.net/browse/OMNI-176

@@ -560,14 +560,23 @@ stays yours, the box becomes the task's.
    Both now survive every scheduled run, because no run destroys the base.
 3. Give the task's IAM user `infra/aws/scheduled_runner_policy.json`. It can
    launch an instance only with the tags `Name=sis-first-run` and
-   `sis:created-by=scheduled-run`, only from Canonical's images and into the
-   egress-only group, and terminate only that tagged box. It can pass the box
+   `sis:created-by=scheduled-run`, only of the box's size (`m7i.xlarge`, the
+   `instance_type` default; OMNI-172), only from Canonical's images and into
+   the egress-only group, and terminate only that tagged box. It can pass the box
    its one role and write the box stack's state under `tofu/` in the
    artifacts bucket. It can create no role or user, and it cannot read the
    secret itself. Canonical's Ubuntu AMIs carry the owner alias `amazon`, and
    IAM evaluates `ec2:Owner` as that alias, so the image statement allows
    `amazon` as well as Canonical's account id: with the account id alone,
    the first trial's `RunInstances` was denied on the image (2026-10-25).
+   The alias is AWS's own, which no ordinary account can publish under, so
+   it admits Amazon's and Canonical's images, not anyone's. **What the keys
+   can still reach:** `ssm:SendCommand` with `AWS-RunShellScript` runs any
+   command as root on the tagged box, whose role reads the run secret, so
+   whoever holds these keys can read the Anthropic, GitHub and Atlassian
+   credentials. The script never does; narrowing the keys to the runner's
+   own steps is L57 (OMNI-249). Changing the instance size means changing
+   the policy's `ec2:InstanceType` too, or the launch is denied.
 
 An ephemeral run downloads OpenTofu 1.10.6 and refuses it unless its sha256 is
 the one pinned in the script. It keeps the box stack's state at
