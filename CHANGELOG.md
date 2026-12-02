@@ -34,6 +34,13 @@ release renames that heading to the new tag.
   included), not a flat $0.60, and a cycle the spend cap refuses ends the run.
   Before, with less than a workbench cycle (about $1.6) left of the weekly
   budget, every tick was refused and paged CRITICAL until `max_cycles`.
+- OMNI-238 (M44): climatology finds "the same week last year" 52 weeks back
+  (`prediction_error.SEASON`), not by ISO week. ISO 2026 has 53 weeks, so from
+  2027-01-04 last year's ISO week would be 53 weeks back, outside the 52-week
+  view the predictor and climatology share: all of 2027 would have had no
+  climatology and no skill, and the skill trigger would have gone silent (as
+  2021 did after 53-week 2020). Skill figures for weeks after a 53-week year
+  change; others are the same.
 
 ## v0.10.0 — 2026-12-02
 
