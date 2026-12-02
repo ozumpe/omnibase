@@ -142,6 +142,11 @@ class EpisodicEvent:
     trigger: str | None = None
     trigger_mae: float | None = None
     trigger_basis: str | None = None
+    # Whether a rejected candidate was a resubmission its gauntlet did not run
+    # again (OMNI-127), which the holdout budget does not count (OMNI-236).
+    # True or False on every cycle row since; None on older rows and on
+    # records that are not cycles, where sis.holdout falls back to the reason.
+    resubmitted: bool | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -414,6 +419,7 @@ _DUCK_TYPES: dict[str, str] = {
     "holdout_digest": "VARCHAR",
     "baseline_sha": "VARCHAR",
     "trigger": "VARCHAR", "trigger_mae": "DOUBLE", "trigger_basis": "VARCHAR",
+    "resubmitted": "BOOLEAN",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 
@@ -633,6 +639,7 @@ def event_from_cycle_result(
         stop_reason=_opt_str(usage.get("stop_reason")),
         holdout_digest=_opt_str(result.get("holdout_digest")),
         baseline_sha=_opt_str(result.get("baseline_sha")),
+        resubmitted=result.get("resubmitted") is True,
     )
 
 

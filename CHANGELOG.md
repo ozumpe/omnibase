@@ -13,6 +13,16 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-236 (H14): on a held-out episode the backtest gate no longer shows what
+  the candidate wrote. An exception's message and class name, and the type named
+  in a "not a plain value" failure, are replaced by a fixed sentence, as the
+  comparator's detail already was (M31): the candidate wrote them with the
+  held-out input in hand, and the reason reaches the episodic log, Jira and the
+  next proposer prompt. A resubmission (OMNI-127) is now a field on the cycle's
+  episodic row (`resubmitted`), and the holdout budget reads that field instead
+  of looking for "[resubmitted:" in a reason the candidate can write. Rows from
+  before the field are still read from their reason.
+
 ## v0.10.0 — 2026-12-02
 
 Phase B (epic OMNI-194) is complete on the box: the error series scores the
