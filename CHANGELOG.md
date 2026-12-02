@@ -29,6 +29,11 @@ release renames that heading to the new tag.
   episodic row (`resubmitted`), and the holdout budget reads that field instead
   of looking for "[resubmitted:" in a reason the candidate can write. Rows from
   before the field are still read from their reason.
+- OMNI-240 (M43): the loop's poll checks the budget against what the next cycle
+  will reserve (`org.planned_estimate_usd`, the workbench's reservation
+  included), not a flat $0.60, and a cycle the spend cap refuses ends the run.
+  Before, with less than a workbench cycle (about $1.6) left of the weekly
+  budget, every tick was refused and paged CRITICAL until `max_cycles`.
 
 ## v0.10.0 — 2026-12-02
 

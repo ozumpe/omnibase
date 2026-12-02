@@ -101,6 +101,32 @@ def workbench_estimate_usd(spend_usd: float, model: str | None = None) -> float:
     return spend_usd + review_usd
 
 
+def reserved_usd(spec: Any, estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
+    """What the CEO reserves for a cycle on *spec*. Reads the configuration.
+
+    *estimate_usd*, or the workbench's reservation if a proposal for *spec*
+    uses the workbench (OMNI-206) and that is larger. One function for the
+    cycle and for the loop's poll, which must not let a cycle start that the
+    cycle's own reservation refuses (OMNI-240).
+    """
+    backend, runs = str(config.get("proposer.backend")), int(config.get("proposer.workbench_runs"))
+    if not workbench.applies(spec, backend, runs):
+        return estimate_usd
+    return max(estimate_usd, workbench_estimate_usd(
+        float(config.get("proposer.workbench_spend_usd")), llm.configured_model()))
+
+
+def planned_estimate_usd(handles: dict[str, Any], contract_name: str | None = None,
+                         estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
+    """What :func:`run_cycle` will reserve for a cycle on *contract_name* (OMNI-240).
+
+    None means the configured default contract, as for ``run_cycle``.
+    """
+    named = contract_name or config.get("contracts.default")
+    spec = ray.get(handles["SelfModel"].contract_by_name.remote(named)) if named else None
+    return reserved_usd(spec, estimate_usd)
+
+
 def cut_off_retry_limit(impl: Mapping[str, Any], retry_limit: int) -> int | None:
     """The limit to retry a step's proposal at, or None for no retry. Pure.
 
@@ -862,9 +888,7 @@ def run_cycle(
     if (why := workbench.refusal(named_spec, backend, runs, gauntlet.sandbox_mode())) is not None:
         raise RuntimeError(why)
     uses_workbench = workbench.applies(named_spec, backend, runs)
-    if uses_workbench:
-        estimate_usd = max(estimate_usd, workbench_estimate_usd(
-            float(config.get("proposer.workbench_spend_usd")), llm.configured_model()))
+    estimate_usd = reserved_usd(named_spec, estimate_usd)
     ceo, pm, cto, designer, swe, qa, devops = (
         handles["CEO"], handles["PM"], handles["CTO"],
         handles["Designer"], handles["SWE"], handles["QA"], handles["DevOps"],
