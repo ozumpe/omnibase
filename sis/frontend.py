@@ -44,9 +44,10 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from typing import TYPE_CHECKING, Any, cast
 
-from sis import config, episodic, operator, settings
+from sis import brand, config, episodic, operator, settings
 from sis.config import ConfigTier, Source
 from sis.operator import Approval, Edit, EditRefused, KeyView
+from sis.paths import PROJECT_ROOT
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import panel as pn
@@ -55,10 +56,13 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 TITLE = "omnibase — operator"
 
 _TIER_BADGE = {
-    ConfigTier.FORBIDDEN: "🔒 forbidden",
-    ConfigTier.STRICT: "⚠️ strict",
-    ConfigTier.SOFT: "✏️ soft",
+    ConfigTier.FORBIDDEN: brand.badge_html("forbidden"),
+    ConfigTier.STRICT: brand.badge_html("strict"),
+    ConfigTier.SOFT: brand.badge_html("soft"),
 }
+HEADER_NOTE = "Edits are written to config.yml and apply on restart"
+# The marks scripts/brand_assets.py draws from sis.brand.
+BRAND_DIR = PROJECT_ROOT / "docs" / "brand"
 
 
 # --------------------------------------------------------------------------
@@ -252,7 +256,8 @@ def _widget_for(view: KeyView) -> pn.widgets.Widget:
     from sis.config import Kind
 
     key, value = view.key, view.value
-    common: dict[str, Any] = {"label": key.yaml_key, "disabled": not view.editable}
+    common: dict[str, Any] = {"label": key.yaml_key, "disabled": not view.editable,
+                              "stylesheets": [brand.WIDGET_CSS]}
 
     if key.choices:
         return pn.widgets.Select(options=list(key.choices), value=value, **common)
@@ -293,16 +298,17 @@ def build_config_panel() -> pn.viewable.Viewable:
         by_section.setdefault(view.key.section, []).append(view)
 
     widgets: dict[str, Any] = {}
-    status = pn.pane.Alert("", alert_type="light", visible=False)
+    status = pn.pane.Alert("", alert_type="light", visible=False,
+                           stylesheets=[brand.COMPONENT_CSS])
     confirm = pn.widgets.Checkbox(
         label="I confirm the strict_ changes below — each one weakens a check",
-        value=False,
+        value=False, stylesheets=[brand.WIDGET_CSS],
     )
     justification = pn.widgets.TextAreaInput(
         label="Why (required for strict_ changes)",
         placeholder="e.g. canary is flaky against the new target; disabling for "
         "this week's runs while OMNI-31 is investigated",
-        height=70,
+        height=70, sizing_mode="stretch_width", stylesheets=[brand.WIDGET_CSS],
     )
 
     def save(_event: Any) -> None:
@@ -337,7 +343,8 @@ def build_config_panel() -> pn.viewable.Viewable:
             "success",
         )
 
-    save_button = pn.widgets.Button(label="Save to config.yml", color="primary")
+    save_button = pn.widgets.Button(label="Save to config.yml", button_type="primary",
+                                    stylesheets=[brand.WIDGET_CSS])
     save_button.on_click(save)
 
     sections = []
@@ -346,22 +353,44 @@ def build_config_panel() -> pn.viewable.Viewable:
         for view in section_views:
             widget = _widget_for(view)
             widgets[view.key.path] = widget
-            rows.append(pn.Column(widget, pn.pane.Markdown(_describe(view))))
+            rows.append(pn.Column(widget, _markdown(_describe(view))))
         sections.append((section, pn.Column(*rows)))
 
-    return pn.Column(
-        pn.pane.Markdown(
+    return _card(
+        _markdown(
             "## Configuration\n"
             "Precedence is **CLI flag > environment variable > config.yml > "
             "built-in default**, so a key marked *shadowed* will save here and "
             "still not take effect. Edits apply on restart."
         ),
-        pn.Tabs(*sections),
-        confirm,
-        justification,
+        pn.Tabs(*sections, stylesheets=[brand.COMPONENT_CSS]),
+        # The strict_ confirmation and its reason, together on the teal tint.
+        pn.Column(confirm, justification, styles=brand.CONFIRM_STYLES,
+                  sizing_mode="stretch_width"),
         pn.Row(save_button),
         status,
     )
+
+
+def _markdown(text: str) -> pn.pane.Markdown:
+    """A Markdown pane in the console's brand (OMNI-217)."""
+    import panel as pn
+
+    return pn.pane.Markdown(text, stylesheets=[brand.COMPONENT_CSS])
+
+
+def _alert(text: str, kind: str) -> pn.pane.Alert:
+    """An alert in the console's brand: a warning is amber (OMNI-217)."""
+    import panel as pn
+
+    return pn.pane.Alert(text, alert_type=kind, stylesheets=[brand.COMPONENT_CSS])
+
+
+def _card(*items: Any) -> pn.Column:
+    """One independent section: a white card with a thin border (OMNI-217)."""
+    import panel as pn
+
+    return pn.Column(*items, styles=brand.CARD_STYLES, sizing_mode="stretch_width")
 
 
 def _pending_edits(views: list[KeyView], widgets: dict[str, Any]) -> list[Edit]:
@@ -412,63 +441,75 @@ def build_state_panel() -> pn.viewable.Viewable:
     """
     import panel as pn
 
-    items: list[Any] = [pn.pane.Markdown("## System state")]
-
+    state_items: list[Any] = [_markdown("## System state")]
     state = system_state()
     if not state["running"]:
-        items.append(
-            pn.pane.Alert(
+        state_items.append(
+            _alert(
                 f"Not connected to a running system — {state['detail']}.\n\n"
                 "Start one with `poetry run python main.py --loop`. This console "
                 "deliberately does not start the engine itself.",
-                alert_type="warning",
+                "warning",
             )
         )
     else:
-        items.append(pn.pane.JSON(state["snapshot"], depth=3, name="SelfModel"))
+        state_items.append(pn.pane.JSON(state["snapshot"], depth=3, name="SelfModel"))
 
-    items.append(pn.pane.Markdown("## Brakes"))
+    brake_items: list[Any] = [_markdown("## Brakes")]
     brakes = brake_state()
     if not brakes["running"]:
-        items.append(
-            pn.pane.Alert(f"No brake status — {brakes['detail']}.", alert_type="warning")
-        )
+        brake_items.append(_alert(f"No brake status — {brakes['detail']}.", "warning"))
     else:
         if brakes["breaker_open"]:
-            items.append(
-                pn.pane.Alert(
+            brake_items.append(
+                _alert(
                     "**The circuit breaker is open.** The loop is frozen and "
                     "will not spend again until a human resets it. Clearing the "
                     "breaker deliberately does not reset spend, so a cap trip "
                     "re-trips until the budget itself is raised.",
-                    alert_type="danger",
+                    "danger",
                 )
             )
-        items.append(pn.pane.Markdown(format_brakes(brakes)))
+        brake_items.append(_markdown(format_brakes(brakes)))
 
-    items.append(pn.pane.Markdown("## Episodic history"))
+    history_items: list[Any] = [_markdown("## Episodic history")]
     history = episodic_state()
     if not history["available"]:
-        items.append(
-            pn.pane.Alert(f"No history — {history['detail']}.", alert_type="warning")
-        )
+        history_items.append(_alert(f"No history — {history['detail']}.", "warning"))
     else:
-        items.append(pn.pane.Markdown(format_episodic(history["summary"])))
+        history_items.append(_markdown(format_episodic(history["summary"])))
 
-    return pn.Column(*items)
+    return pn.Column(_card(*state_items), _card(*brake_items), _card(*history_items),
+                     sizing_mode="stretch_width")
 
 
 def build_app() -> pn.viewable.Viewable:
     """The whole page. Called per session, so each visitor gets fresh state."""
-    import panel as pn
 
     refusal = session_refusal()
     if refusal is not None:
         return _refused_page(refusal)
-    return pn.template.FastListTemplate(
-        title=TITLE,
-        main=[build_state_panel(), build_config_panel()],
+    return themed(TITLE, [build_state_panel(), build_config_panel()], note=HEADER_NOTE)
+
+
+def themed(title: str, main: list[Any], *, note: str | None = None) -> pn.template.BaseTemplate:
+    """A page in the "Twin, teal" brand (OMNI-217): the mark, the title and *note*."""
+    import panel as pn
+
+    header = ([pn.pane.HTML(f'<span class="sis-header-note">{note}</span>',
+                            styles={"color": brand.WHITE, "margin-left": "auto"})]
+              if note else [])
+    page = pn.template.FastListTemplate(
+        title=title, main=main, header=header,
+        # Files, not data URIs: Panel's template cannot inline a data: favicon.
+        logo=str(BRAND_DIR / "mark-on-teal.svg"), favicon=str(BRAND_DIR / "favicon.svg"),
+        header_background=brand.DEEP_TEAL, header_color=brand.WHITE,
+        accent_base_color=brand.DEEP_TEAL, header_accent_base_color=brand.WHITE,
+        neutral_color=brand.PAGE, font=f"'{brand.BODY_FONT}', system-ui, sans-serif",
+        font_url=brand.FONT_URL, theme_toggle=False, shadow=False,
     )
+    page.config.raw_css.append(brand.PAGE_CSS)
+    return page
 
 
 # --------------------------------------------------------------------------

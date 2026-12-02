@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-217: the operator console and the twin viewer wear the "Twin, teal" brand
+  (`sis/brand.py`, `frontend.themed`). The header carries the mark and the restart note,
+  each section is a white card, and tier badges are in words (`locked here`,
+  `needs a reason`, `free`). Warnings are amber and controls are 44 px. Fonts are
+  Newsreader, Instrument Sans and IBM Plex Mono. The marks, favicon, avatar and the
+  1280x640 social preview are under `docs/brand/`, written by
+  `scripts/brand_assets.py`. A restyle only: no behaviour or copy changed.
+
 - OMNI-230: the error series scores the deployed twin, not the persistence
   stub. The predictor is the forecasting contract the run names (`--contract`
   on `capture_sensor.py` and `score_capture.py`; the AWS run passes its own),
