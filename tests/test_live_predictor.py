@@ -231,8 +231,9 @@ def test_main_reads_the_twin_through_the_workspace(monkeypatch: pytest.MonkeyPat
         live_target_source = Remote()
 
     monkeypatch.setattr(ray, "get", lambda ref: ref)
-    trigger = main._trigger({"Workspace": Workspace()}, "roman")
-    assert trigger() is None
+    intake = main._intake({"Workspace": Workspace()}, "roman")
+    assert intake.trigger() is None
+    assert intake.after_cycle is not None    # the futility stop records each retrain (OMNI-231)
     assert asked == ["runtime/ca_price_wholesale.py"]
     assert any("model-error trigger on ca_price_wholesale" in line for line in printed)
 
