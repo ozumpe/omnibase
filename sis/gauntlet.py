@@ -52,6 +52,7 @@ import re
 import secrets
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -1376,9 +1377,19 @@ class BenchmarkDecision:
     ci_high: float
     samples: int
     confidence: float
+    # One total-time ratio per run, in run order, when the decision was taken
+    # over runs (benchmark_runs_decision); then ``ratio`` is their reduced score.
+    runs: tuple[float, ...] = ()
 
     def describe(self) -> str:
         """One-line summary of the measurement, for a reject reason."""
+        if self.runs:
+            scores = ", ".join(f"{score:.4f}" for score in self.runs)
+            return (
+                f"run total-time ratio {self.ratio:.4f} ({len(self.runs)} runs: {scores}), "
+                f"{self.confidence:.0%} interval [{self.ci_low:.4f}, {self.ci_high:.4f}] "
+                f"over runs, {self.samples} paired samples in all"
+            )
         return (
             f"total-time ratio {self.ratio:.4f}, "
             f"{self.confidence:.0%} interval [{self.ci_low:.4f}, {self.ci_high:.4f}] "
@@ -1400,6 +1411,10 @@ def benchmark_decision(
     confidence: float = DEFAULT_BENCH_CONFIDENCE,
 ) -> BenchmarkDecision:
     """Decide from paired ``(candidate_seconds, baseline_seconds)`` timings. Pure.
+
+    One run's pairs only: the live canary's rule. The benchmark gate decides
+    over several runs on fresh workers (:func:`benchmark_runs_decision`),
+    because a bias that lasts a worker's life is invisible to this interval.
 
     Each pair times candidate and baseline back-to-back on the same fresh input,
     so load drifting across the run scales both halves and largely cancels.
@@ -1457,6 +1472,147 @@ def benchmark_decision(
     return BenchmarkDecision(
         verdict=verdict, ratio=ratio, ci_low=low, ci_high=high,
         samples=n, confidence=confidence,
+    )
+
+
+# The benchmark's samples are split over this many short runs, each on a fresh
+# pair of workers (OMNI-223, M40). Not a contract knob: it is how the gate
+# measures, like the bootstrap's resamples.
+_BENCH_RUNS = 5
+# A run with fewer usable pairs than this has no score; with fewer scored runs
+# than _MIN_DECIDABLE_RUNS the gate does not decide either way.
+_MIN_RUN_PAIRS = 3
+_MIN_DECIDABLE_RUNS = 3
+
+# How run scores are combined into one. A pure function passed to
+# benchmark_runs_decision, so choosing another (the minimum: "best possible
+# time") is a one-line change. Deliberately not a config option.
+RunReducer = Callable[[Sequence[float]], float]
+
+
+def median_score(scores: Sequence[float]) -> float:
+    """The median run score: "faster under normal conditions". Pure."""
+    return float(statistics.median(scores))
+
+
+def run_score(pairs: Sequence[tuple[float, float]]) -> float | None:
+    """One run's total-time ratio, ``sum(candidate) / sum(baseline)``. Pure.
+
+    Total cost inside a run, for the reason :func:`benchmark_decision` gives;
+    ``None`` when fewer than ``_MIN_RUN_PAIRS`` pairs are usable.
+    """
+    usable = [(c, b) for c, b in pairs
+              if math.isfinite(c) and math.isfinite(b) and c > 0.0 and b > 0.0]
+    if len(usable) < _MIN_RUN_PAIRS:
+        return None
+    return sum(c for c, _ in usable) / sum(b for _, b in usable)
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """Continued fraction for the regularised incomplete beta function."""
+    tiny = 1e-300
+    qab, qap, qam = a + b, a + 1.0, a - 1.0
+    c, d = 1.0, 1.0 - qab * x / qap
+    d = 1.0 / (d if abs(d) > tiny else tiny)
+    h = d
+    for m in range(1, 300):
+        m2 = 2 * m
+        for aa in (m * (b - m) * x / ((qam + m2) * (a + m2)),
+                   -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))):
+            d = 1.0 + aa * d
+            d = 1.0 / (d if abs(d) > tiny else tiny)
+            c = 1.0 + aa / c
+            c = c if abs(c) > tiny else tiny
+            h *= d * c
+        if abs(d * c - 1.0) < 1e-14:
+            break
+    return h
+
+
+def _betainc(a: float, b: float, x: float) -> float:
+    """Regularised incomplete beta ``I_x(a, b)``."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)
+                     + a * math.log(x) + b * math.log1p(-x))
+    if x < (a + 1.0) / (a + b + 2.0):
+        return front * _betacf(a, b, x) / a
+    return 1.0 - front * _betacf(b, a, 1.0 - x) / b
+
+
+def _t_quantile(p: float, df: int) -> float:
+    """The *p* quantile of Student's t with *df* degrees of freedom, p > 0.5."""
+    def upper_tail(t: float) -> float:
+        return 0.5 * _betainc(df / 2.0, 0.5, df / (df + t * t))
+
+    low, high = 0.0, 1.0
+    while upper_tail(high) > 1.0 - p:
+        high *= 2.0
+    for _ in range(100):
+        mid = (low + high) / 2.0
+        if upper_tail(mid) > 1.0 - p:
+            low = mid
+        else:
+            high = mid
+    return (low + high) / 2.0
+
+
+def benchmark_runs_decision(
+    runs: Sequence[Sequence[tuple[float, float]]],
+    *,
+    max_ratio: float,
+    confidence: float = DEFAULT_BENCH_CONFIDENCE,
+    reduce: RunReducer = median_score,
+) -> BenchmarkDecision:
+    """Decide from several short runs, each a list of paired timings. Pure.
+
+    A run is timed on its own fresh pair of workers, so what holds for one
+    worker process for its whole life (code and memory layout, hash seed, the
+    core it lands on) differs between runs and shows as spread between run
+    scores. :func:`benchmark_decision` bootstraps the pairs of one run, so such
+    a bias looks like many independent pieces of evidence: a candidate about
+    13% slower measured at 0.85 in one run in eight and was accepted (M40).
+
+    Each run scores its total-time ratio (:func:`run_score`); *reduce* (the
+    median by default) combines the scores; the interval is a Student-t
+    interval on the log scores, so the runs, not the pairs, are the evidence.
+
+    - ``ACCEPT``       — the reduced score and the interval's upper bound both
+      clear the margin.
+    - ``REJECT``       — the reduced score misses the margin.
+    - ``INCONCLUSIVE`` — the reduced score clears the margin, the interval
+      cannot confirm it. As before, a slow candidate cannot get here by noise.
+    - ``UNMEASURABLE`` — fewer than ``_MIN_DECIDABLE_RUNS`` runs scored, or
+      fewer than ``_MIN_DECIDABLE_PAIRS`` usable pairs in all.
+    """
+    scored = [score for score in (run_score(pairs) for pairs in runs) if score is not None]
+    samples = sum(
+        1 for pairs in runs for c, b in pairs
+        if math.isfinite(c) and math.isfinite(b) and c > 0.0 and b > 0.0
+    )
+    if len(scored) < _MIN_DECIDABLE_RUNS or samples < _MIN_DECIDABLE_PAIRS:
+        return BenchmarkDecision(
+            verdict=BenchmarkVerdict.UNMEASURABLE, ratio=float("nan"),
+            ci_low=float("nan"), ci_high=float("nan"), samples=samples,
+            confidence=confidence, runs=tuple(scored),
+        )
+    score = reduce(scored)
+    logs = [math.log(value) for value in scored]
+    k = len(logs)
+    mean = statistics.fmean(logs)
+    spread = _t_quantile(0.5 + confidence / 2.0, k - 1) * statistics.stdev(logs) / math.sqrt(k)
+    low, high = math.exp(mean - spread), math.exp(mean + spread)
+    if score > max_ratio:
+        verdict = BenchmarkVerdict.REJECT
+    elif high <= max_ratio:
+        verdict = BenchmarkVerdict.ACCEPT
+    else:
+        verdict = BenchmarkVerdict.INCONCLUSIVE
+    return BenchmarkDecision(
+        verdict=verdict, ratio=score, ci_low=low, ci_high=high,
+        samples=samples, confidence=confidence, runs=tuple(scored),
     )
 
 
@@ -1621,8 +1777,9 @@ def _gate_differential_benchmark(ctx: _GateContext) -> Result | None:
         the candidate cannot predict — catches a diff that special-cases the
         known test and benchmark inputs but is wrong elsewhere.
     (b) Candidate and baseline are timed back-to-back on the **same fresh**
-        inputs, many times, deciding from the paired ratios via
-        :func:`benchmark_decision` (OMNI-41). Fresh inputs matter as much as
+        inputs, many times, over ``_BENCH_RUNS`` short runs each on a fresh
+        pair of workers, deciding from the runs' total-time ratios via
+        :func:`benchmark_runs_decision` (OMNI-41, OMNI-223). Fresh inputs matter as much as
         pairing: a fixed workload timed repeatedly measures a cache, not an
         algorithm. **No input is timed twice, and none is timed after a worker
         has met it** (OMNI-152, :class:`_UnusedInputs`, :func:`_timed_work`):
@@ -1698,30 +1855,37 @@ def _gate_differential_benchmark(ctx: _GateContext) -> Result | None:
             return _harness(f"harness: the benchmark's workers cannot be "
                                                f"confined to a CPU each ({exc})")
     deadline = time.monotonic() + _timeout_seconds()
-    try:
-        cand = SandboxWorker(ctx.code_str, spec.entry, cpu=cand_cpu).start()
-    except WorkerStartError as exc:
-        # Probe before blame (OMNI-37), for the confinement too: if a trusted
-        # worker cannot start on that CPU either, the candidate was not judged.
-        fault = _confinement_fault(cand_cpu)
-        if fault is not None:
-            return _harness(f"harness: a benchmark worker cannot be "
-                                               f"confined to CPU {cand_cpu} ({fault})")
-        return _candidate_start_failure(exc, spec)
-    try:
+    baseline_code = ctx.baseline_code
+
+    def start_pair(run: int) -> tuple[Any, Any]:
+        """A fresh candidate worker and baseline worker for one run (OMNI-223).
+
+        Odd runs give each side the other's CPU, so which side starts on which
+        core differs from run to run too.
+        """
+        theirs, ours = (cand_cpu, base_cpu) if run % 2 == 0 else (base_cpu, cand_cpu)
         try:
-            base = SandboxWorker(ctx.baseline_code, spec.entry, cpu=base_cpu).start()
+            cand = SandboxWorker(ctx.code_str, spec.entry, cpu=theirs).start()
         except WorkerStartError as exc:
-            return _harness(f"harness: the baseline did not start in its "
-                                               f"worker ({exc}) — the benchmark cannot run")
+            # Probe before blame (OMNI-37), for the confinement too: if a trusted
+            # worker cannot start on that CPU either, the candidate was not judged.
+            fault = _confinement_fault(theirs)
+            if fault is not None:
+                raise _WorkerFailed(_harness(f"harness: a benchmark worker cannot be "
+                                             f"confined to CPU {theirs} ({fault})")) from exc
+            raise _WorkerFailed(_candidate_start_failure(exc, spec)) from exc
         try:
-            return _judge(ctx, oracle, cand, base, deadline)
-        except _WorkerFailed as failed:
-            return failed.result
-        finally:
-            base.close()
-    finally:
-        cand.close()
+            base = SandboxWorker(baseline_code, spec.entry, cpu=ours).start()
+        except WorkerStartError as exc:
+            cand.close()
+            raise _WorkerFailed(_harness(f"harness: the baseline did not start in its "
+                                         f"worker ({exc}) — the benchmark cannot run")) from exc
+        return cand, base
+
+    try:
+        return _judge(ctx, oracle, start_pair, deadline)
+    except _WorkerFailed as failed:
+        return failed.result
 
 
 def _confinement_fault(cpu: int | None) -> str | None:
@@ -1804,8 +1968,21 @@ def _mismatch(args: Any, why: str) -> _WorkerFailed:
     ))
 
 
-def _judge(ctx: _GateContext, oracle: Any, cand: Any, base: Any,
+def _judge(ctx: _GateContext, oracle: Any,
+           start_pair: Callable[[int], tuple[Any, Any]],
            deadline: float) -> Result | None:
+    """Correctness on the first pair of workers, then the timed runs."""
+    cand, base = start_pair(0)
+    try:
+        return _judge_on(ctx, oracle, cand, base, start_pair, deadline)
+    finally:
+        base.close()
+        cand.close()
+
+
+def _judge_on(ctx: _GateContext, oracle: Any, cand: Any, base: Any,
+              start_pair: Callable[[int], tuple[Any, Any]],
+              deadline: float) -> Result | None:
     import copy as _copy
 
     from sis.sandbox_worker import as_wire
@@ -1885,48 +2062,77 @@ def _judge(ctx: _GateContext, oracle: Any, cand: Any, base: Any,
         ", capped by the oracle's input range" if timed.capped else "")
     if cand.cpu is not None and base.cpu is not None:
         sized += (f", both workers on CPU {cand.cpu}" if cand.cpu == base.cpu else
-                  f", one CPU per worker ({cand.cpu} and {base.cpu}, swapped halfway)")
+                  f", one CPU per worker ({cand.cpu} and {base.cpu}, swapped halfway "
+                  "and between runs)")
     work = timed.batches
     for args in shapes:
         work[bench_rng.randrange(len(work))].append(args)
-
-    pairs: list[tuple[float, float]] = []
+    # Interleaved, so every run draws from the whole spread of batches.
+    run_count = min(_BENCH_RUNS, len(work))
+    sized += f", {run_count} runs on fresh worker pairs"
     base_calls = 0
     base_seconds = 0.0
-    for index, calls in enumerate(work):
-        if index == len(work) // 2:
-            _swap_cpus(cand, base, deadline)
-        # Alternating order, so neither side systematically runs second.
-        if index % 2 == 0:
-            c_reply = _exchange(cand, calls, deadline, "candidate")
-            b_reply = _exchange(base, calls, deadline, "baseline")
-        else:
-            b_reply = _exchange(base, calls, deadline, "baseline")
-            c_reply = _exchange(cand, calls, deadline, "candidate")
-        for args, got, theirs in zip(calls, c_reply.results, b_reply.results, strict=True):
-            if not got.ok:
-                raise _mismatch(args, f"the candidate raised while being timed: {got.error}")
-            if theirs.ok and got.value == theirs.value:
-                continue
-            if got.value != reference(args):
-                raise _mismatch(args, "the candidate answered wrongly while being timed")
-        pairs.append((c_reply.elapsed_s, b_reply.elapsed_s))
-        base_calls += len(calls)
-        base_seconds += b_reply.elapsed_s
 
-    decision = benchmark_decision(pairs, max_ratio=max_ratio, confidence=confidence)
+    def time_run(run: int, cand: Any, base: Any, calls_of_run: list[list[list[Any]]],
+                 ) -> list[tuple[float, float]]:
+        nonlocal base_calls, base_seconds
+        pairs: list[tuple[float, float]] = []
+        for index, calls in enumerate(calls_of_run):
+            if index == len(calls_of_run) // 2:
+                _swap_cpus(cand, base, deadline)
+            # Alternating order, so neither side systematically runs second, and
+            # each run starts with the other side than the run before.
+            if (index + run) % 2 == 0:
+                c_reply = _exchange(cand, calls, deadline, "candidate")
+                b_reply = _exchange(base, calls, deadline, "baseline")
+            else:
+                b_reply = _exchange(base, calls, deadline, "baseline")
+                c_reply = _exchange(cand, calls, deadline, "candidate")
+            for args, got, theirs in zip(calls, c_reply.results, b_reply.results, strict=True):
+                if not got.ok:
+                    raise _mismatch(args, f"the candidate raised while being timed: {got.error}")
+                if theirs.ok and got.value == theirs.value:
+                    continue
+                if got.value != reference(args):
+                    raise _mismatch(args, "the candidate answered wrongly while being timed")
+            pairs.append((c_reply.elapsed_s, b_reply.elapsed_s))
+            base_calls += len(calls)
+            base_seconds += b_reply.elapsed_s
+        return pairs
+
+    runs: list[list[tuple[float, float]]] = []
+    for run in range(run_count):
+        calls_of_run = work[run::run_count]
+        if run == 0:
+            runs.append(time_run(run, cand, base, calls_of_run))
+            continue
+        # A fresh pair: what holds for one worker process for its life is
+        # then a difference between runs, which the decision can see (M40).
+        run_cand, run_base = start_pair(run)
+        try:
+            for worker, who in ((run_cand, "candidate"), (run_base, "baseline")):
+                _exchange(worker, [], deadline, who)  # warm-up, untimed
+            runs.append(time_run(run, run_cand, run_base, calls_of_run))
+        finally:
+            run_base.close()
+            run_cand.close()
+    pair_count = sum(len(pairs) for pairs in runs)
+
+    decision = benchmark_runs_decision(runs, max_ratio=max_ratio, confidence=confidence)
     if decision.verdict is BenchmarkVerdict.UNMEASURABLE:
         return _reject(
             "benchmark_unmeasurable",
             f"benchmark unmeasurable: only {decision.samples} usable timing pairs "
-                   f"of {len(pairs)} (need {_MIN_DECIDABLE_PAIRS}); seed={bench_seed}",
+                   f"of {pair_count} in {len(decision.runs)} scored runs of {run_count} "
+                   f"(need {_MIN_DECIDABLE_PAIRS} pairs, {_MIN_DECIDABLE_RUNS} runs of "
+                   f"{_MIN_RUN_PAIRS}); seed={bench_seed}",
             seed=bench_seed,
         )
     # Per-call latencies are for display (the PR's evidence, the episodic log);
     # the verdict never uses them. The caller's measure_baseline() number when it
     # passed one, so a step's reported gain is measured on one workload.
     measured_baseline = ctx.baseline_latency if ctx.baseline_latency > 0 else max(
-        (base_seconds - len(pairs) * round_trip) / max(base_calls, 1), 1e-9)
+        (base_seconds - pair_count * round_trip) / max(base_calls, 1), 1e-9)
     candidate_latency = measured_baseline * decision.ratio
     ctx.candidate_latency = candidate_latency
     if decision.verdict is BenchmarkVerdict.ACCEPT:

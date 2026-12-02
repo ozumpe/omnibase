@@ -227,8 +227,9 @@ DEFAULT_DIFF_TRIALS = 300
 
 # --- Benchmark measurement (OMNI-41) -----------------------------------------
 # The benchmark gate times candidate and baseline in *interleaved pairs* over
-# freshly generated inputs and decides on total cost, sum(candidate) /
-# sum(baseline), with a paired-bootstrap interval (gauntlet.benchmark_decision).
+# freshly generated inputs, split over short runs on fresh worker pairs, and
+# decides on each run's total cost, sum(candidate) / sum(baseline), combined
+# over runs (gauntlet.benchmark_runs_decision, OMNI-223).
 # These knobs are the measurement, not the pass mark: ``max_latency_ratio``
 # above is still what "better" means.
 #
@@ -258,8 +259,8 @@ DEFAULT_BENCH_SAMPLES = 99
 # candidate measuring as fast (see the regression test in
 # tests/test_adversarial.py).
 DEFAULT_BENCH_BATCH = 1
-# Two-sided coverage of the bootstrap interval on the total-time ratio. The
-# gate accepts only when the interval's upper end clears the margin.
+# Two-sided coverage of the interval on the total-time ratio (over runs, for
+# the gate). The gate accepts only when the interval's upper end clears the margin.
 DEFAULT_BENCH_CONFIDENCE = 0.95
 
 

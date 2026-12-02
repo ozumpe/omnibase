@@ -216,12 +216,22 @@ touch the code a rule is about. History (what changed when) belongs in
     candidate and baseline are timed back-to-back on the *same fresh* input
     (alternating order, seeded, never reused — a replayed workload rewarded
     `functools.cache`, not speed), plus each `BENCH_INPUTS` entry timed at most once
-    for shape coverage. `gauntlet.benchmark_decision` (pure) decides on
-    **total cost** — `sum(candidate)/sum(baseline)` with a paired-bootstrap
-    interval — never a per-input median (a candidate fast on typical inputs
-    and 4x slower on large ones passed a median rule while ~2x slower
-    overall): **accept** if the interval clears the margin, **reject** if the
-    point estimate misses it, else **inconclusive** — reachable only by a
+    for shape coverage. **The samples are split over five short runs, each
+    on a fresh pair of workers** (OMNI-223, M40 fixed 2026-12-02;
+    `gauntlet._BENCH_RUNS`): a bias that lasts a worker's whole life (code
+    and memory layout, hash seed, the core it lands on) moved one run's ratio
+    by up to 0.33, and one run's paired bootstrap cannot see it, so a
+    candidate 13% slower measured 0.85 in one run in eight and was accepted.
+    Odd runs give each side the other's CPU and start with the other side.
+    Each run scores **total cost** — `sum(candidate)/sum(baseline)`
+    (`gauntlet.run_score`) — never a per-input median (a candidate fast on
+    typical inputs and 4x slower on large ones passed a median rule while ~2x
+    slower overall). `gauntlet.benchmark_runs_decision` (pure) combines the
+    run scores with a reducer passed in (`median_score`; the minimum would
+    mean "best possible time"; deliberately not a config option) and a
+    Student-t interval on the log run scores: **accept** if the reduced score
+    and the interval's upper bound clear the margin, **reject** if the
+    reduced score misses it, else **inconclusive** — reachable only by a
     candidate that *looks* faster, and neutral like a no-op at both the SWE
     and QA stage (`episodic.neutral_status`: no bug, no breaker increment,
     spend recorded). **The candidate never shares a process with the clock,
@@ -269,8 +279,11 @@ touch the code a rule is about. History (what changed when) belongs in
     Every timed answer is checked against the baseline's, and differences
     against the reference, so a candidate cannot be wrong only while timed.
     M7 — false-accept above nominal
-    under stalls — is won't-fix for now (OMNI-88). Too few usable timings is
+    under stalls — is won't-fix for now (OMNI-88). Too few usable timings
+    (under 10 pairs, or under 3 runs with 3 usable pairs each) is
     `benchmark unmeasurable`, a counted failure, never neutral.
+    `gauntlet.benchmark_decision` (one run's paired bootstrap) remains for the
+    live canary only.
   - **Class 2** (`FeatureContract` — build what a spec describes, no
     pre-existing version to diff against): `ast.parse` → `mypy --strict` →
     interface → acceptance → invariant gate → backtest gate → SLO gate. No
@@ -757,11 +770,12 @@ failure environment noise.
   OMNI-141) and L59 (`test_a_feature_is_planned_once_and_carried_on_after_a_restart`,
   OMNI-174), each seen once under `-n auto`. L69 (OMNI-186) is fixed: those
   tests build `roman` now, which has no benchmark.
-- `test_correct_but_not_faster_is_rejected` is **not** test-only: on a heavily
-  loaded machine the benchmark can accept its candidate, which is a few percent
-  slower than the baseline (M7,
-  [OMNI-88](https://olafzumpe.atlassian.net/browse/OMNI-88), won't-fix for
-  now). CI did so once, on 2026-10-08.
+- `test_correct_but_not_faster_is_rejected` and
+  `test_a_candidate_that_breaks_the_clock_breaks_only_its_own` are **not**
+  test-only: before the benchmark decided over runs on fresh workers
+  (OMNI-223, M40), each accepted its candidate, about 13% slower than the
+  baseline, in roughly one run in four to eight. If either goes red again,
+  keep the run ratios from the reason before anything else.
 - Before touching the benchmark gate, know what shaped it (OMNI-41): **a
   larger timing window makes pairing worse, not better.** Drift cancels in a
   ratio only as far as the two halves are adjacent in time: under 17× CPU

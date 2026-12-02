@@ -1002,9 +1002,10 @@ def test_the_benchmark_runs_the_candidate_in_a_worker_of_its_own(monkeypatch) ->
     fast = (PROJECT_ROOT / str(spec.stub_candidate_path)).read_text(encoding="utf-8")
     result = gauntlet.validate(fast, _BASELINE, baseline_source=baseline)
     assert result.passed, result.reason
-    # The interface gate's worker, then the benchmark's two. The acceptance
-    # gate's worker starts in its harness process (OMNI-146), unseen here.
-    assert started == [fast, fast, baseline]
+    # The interface gate's worker, then a fresh candidate/baseline pair for each
+    # of the benchmark's runs (OMNI-223). The acceptance gate's worker starts in
+    # its harness process (OMNI-146), unseen here.
+    assert started == [fast] + [fast, baseline] * gauntlet._BENCH_RUNS
 
 
 # --- OMNI-152 (KNOWN_ISSUES H7): no input is timed twice ---------------------

@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-223 (M40): the benchmark decides over five short runs, each on a fresh
+  pair of sandbox workers, instead of one run's paired bootstrap. Each run
+  scores its total-time ratio; the median run score must clear the margin, and
+  a Student-t interval over the run scores must confirm it. One run's
+  worker-lifetime bias had let a candidate about 13% slower pass in roughly one
+  run in four to eight. The reducer is a pure function passed in (median now,
+  minimum later if wanted); no config option. Same total sample budget.
+
 ## v0.10.0 — 2026-12-02
 
 Phase B (epic OMNI-194) is complete on the box: the error series scores the
