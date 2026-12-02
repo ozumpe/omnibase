@@ -19,7 +19,7 @@ remembered in a list. The contract chooses; the gauntlet implements.
 All execution happens in a subprocess so an infinite loop or bad import cannot
 hang or corrupt the main process.
 
-Gate 5 (sandbox) has two modes, chosen by ``SIS_SANDBOX``:
+The sandbox every gate runs in has two modes, chosen by ``SIS_SANDBOX``:
 
 - ``subprocess`` (default): each gate runs in a host subprocess with a
   **credential-scrubbed environment** (allowlist only — no AWS/Atlassian/
@@ -910,9 +910,8 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
     anti-gaming argument. Fixtures are few and fixed, so a candidate could in
     principle special-case them; unpredictable inputs are what make that not
     worth attempting. Backtest asks "does it match history", differential asks
-    "is it right in general", and the second is the moat. The design doc's order
-    places backtest after an invariant gate that does not exist yet (OMNI-18);
-    revisit once it does.
+    "is it right in general", and the second is the moat. The contract's gate
+    profile runs it after the invariant gate (``sis/invariant.py``).
 
     Fixtures are parsed **here**, in the main process, before anything is copied
     in. They are trusted data under ``specs/``, and validating them first means a

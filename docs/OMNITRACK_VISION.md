@@ -725,14 +725,17 @@ series with different anchor days, plus monthly and five-minute ones. The second
 application, Iowa's spirits supply chain, is filed as
 [OMNI-39](https://olafzumpe.atlassian.net/browse/OMNI-39).
 
-**The first gated contract is the PADD 5 inventory twin** (decided with Olaf 2026-10-13
-and 2026-10-15, [OMNI-163](https://olafzumpe.atlassian.net/browse/OMNI-163)). The backtest
-gate asks whether a candidate reproduces recorded reality within a tolerance, and its
-comparator sees only the answer and the record. A balance over West Coast gasoline
-stocks and flows can reproduce next week's stock closely; a price forecaster cannot, and
-persistence would fail its own exam in the jump week of autumn 2022. PADD 5 is mostly
-closed (about 16% of its supply comes from outside, against about 77% for PADD 1), so
-little of the balance is left unexplained. The sensor itself stays outside the loop's
-reach (§7: sensors are not SOFT targets); the twin is the target. So the California
-price fixture (OMNI-35) is recorded first, as data the persistence baseline's error is
-computed on (OMNI-36), and is not a gate for it.
+**The first gated contract is a price forecaster, `ca_price_wholesale`**
+([OMNI-163](https://olafzumpe.atlassian.net/browse/OMNI-163)). It was first planned as a
+PADD 5 inventory balance (2026-10-13 and 2026-10-15), on the argument that a price
+forecaster cannot pass a tolerance backtest: persistence would fail its own exam in the
+jump week of autumn 2022. It was re-scoped to price on 2026-10-30 because a skill check
+answers that objection. A per-week tolerance cannot separate a good forecast from
+persistence, since both miss the jump week alike; `BacktestSkill` asks the question that
+does: is the candidate's mean absolute error over the held-out weeks far enough below
+persistence's, run on the same weeks in the trusted harness?
+That judges what the twin is for, forecasting, on the series the project already
+records. The LA spot price it reads as input is licensed, so its fixture is private
+([SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md)). The sensor itself stays outside the loop's
+reach (§7: sensors are not SOFT targets); the twin is the target. A retrain must also
+beat the merged twin it replaces (OMNI-237).

@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-210 (L78): a docs drift pass. The docs no longer contradict the code
+  or each other on the loop's trigger, the first gated contract, Phase A/B
+  status or the benchmark rule; `docs/SERVE_CANARY.md` and
+  `docs/AWS_RUN.md` are cut to their current state.
+  `tests/test_doc_references.py` fails when a doc names a repo file, a `sis`
+  module attribute or a config key that does not exist.
+
 - OMNI-172: the scheduled runner's policy launches only the box's size
   (`ec2:InstanceType` `m7i.xlarge`), and `docs/AWS_RUN.md` and the runner's
   docstring say what its keys can still reach through SSM. The rest of L57
