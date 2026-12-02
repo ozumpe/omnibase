@@ -73,6 +73,7 @@ from sis.backtest import (
     EXIT_NO_BASELINE,
     EXIT_NO_COMPARATOR,
     EXIT_NO_ENTRY,
+    EXIT_NO_GAIN,
     EXIT_NO_SKILL,
     build_script,
     parse_expectation,
@@ -512,6 +513,9 @@ class _GateContext:
     # The caller's measure_baseline() number, when it passed one: what the
     # benchmark reports a candidate's latency against, for display only.
     baseline_latency: float = 0.0
+    # The merged model a retrain would replace (OMNI-237): the backtest's
+    # skill check also asks the candidate to beat it. None outside a retrain.
+    incumbent_code: str | None = None
 
     def put(self, rel: str, text: str) -> pathlib.Path:
         """Write a file the sandbox will trust, and remember what it must still say."""
@@ -971,6 +975,17 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
 
     nonce = secrets.token_hex(8)
     worker = _install_proxy(ctx)
+    # A retrain is also judged against the model it would replace (OMNI-237),
+    # which runs in a worker of its own, never in the harness.
+    incumbent: dict[str, Any] | None = None
+    if (spec.skill is not None and ctx.incumbent_code is not None
+            and ctx.incumbent_code.strip() != ctx.code_str.strip()):
+        from sis.sandbox_worker import DEFAULT_CALL_TIMEOUT_S
+
+        incumbent = {"source": str(ctx.put("incumbent.py", ctx.incumbent_code)),
+                     "root": str(PROJECT_ROOT),
+                     "timeout": min(DEFAULT_CALL_TIMEOUT_S, _timeout_seconds() / 4),
+                     "worker": f"sis-gate-{uuid.uuid4().hex[:12]}"}
     script = build_script(
         candidate_path=str(ctx.tmp / _HARNESS / "target.py"),
         canonical_path=str(_install_canonical(ctx)),
@@ -982,8 +997,11 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
         plan=plan,
         nonce=nonce,
         skill=spec.skill,
+        incumbent=incumbent,
     )
     result = _run_harness(ctx, ["-c", script], worker)
+    if incumbent is not None and result.returncode != 0 and sandbox_mode() == "docker":
+        _docker_kill(str(incumbent["worker"]))
     if failure := _worker_failure(result, "backtest", spec):
         return failure
     if result.returncode == EXIT_NO_ENTRY:
@@ -1007,6 +1025,14 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
             "backtest",
             "backtest failed: candidate did not beat the baseline on held-out "
                    f"history (mean absolute error not far enough below it) — {detail}",
+            errors=result.stdout.splitlines(),
+        )
+    if result.returncode == EXIT_NO_GAIN:
+        detail = result.stdout.strip().rpartition("NOGAIN")[2].strip()
+        return _reject(
+            "backtest",
+            "backtest failed: candidate did not beat the merged model it would replace on "
+                   f"held-out history (mean absolute error not below it) — {detail}",
             errors=result.stdout.splitlines(),
         )
     if result.returncode == EXIT_BAD_FIXTURE:
@@ -2250,6 +2276,7 @@ def validate(
     baseline_source: str | None = None,
     contract: Contract | None = None,
     seed: int | None = None,
+    incumbent_source: str | None = None,
 ) -> Result:
     """Validate *code_str* against *contract* and return a Result.
 
@@ -2267,6 +2294,10 @@ def validate(
     omitted it falls back to the contract's target file on disk, so direct
     callers and tests still work. Ignored entirely by a profile with no
     baseline-dependent gate.
+
+    *incumbent_source* is the merged model a retrain would replace (OMNI-237).
+    Given, the backtest's skill check also asks the candidate for a lower
+    held-out error than it; ignored by a contract with no skill check.
 
     *baseline_latency* is advisory only (kept for logging/compat); the pass/fail
     decision times candidate and baseline in-sandbox, back-to-back in pairs on
@@ -2306,7 +2337,7 @@ def validate(
             contract=spec, code_str=code_str, tmp=tmp, tmpdir=tmpdir,
             env=_sandbox_env(home=scratchdir, pythonpath=tmpdir), candidate=tmp / "target.py",
             baseline_code=baseline_code, seed=run_seed, scratch=pathlib.Path(scratchdir),
-            baseline_latency=baseline_latency,
+            baseline_latency=baseline_latency, incumbent_code=incumbent_source,
         )
         ctx.put("target.py", code_str)
 

@@ -331,7 +331,14 @@ touch the code a rule is about. History (what changed when) belongs in
     on its own copy of the arguments, and a rejection shows neither error (M31).
     Nor anything the candidate wrote on a held-out episode: its exception's
     message and class name are replaced by a fixed sentence (OMNI-236, H14).
-    Its first user is `ca_price_wholesale` (OMNI-163): next week's California
+    **A retrain must also beat the model it would replace** (OMNI-237): on a
+    model-error cycle the SWE passes the merged module to `validate` as
+    `incumbent_source`, and the candidate's held-out error must be strictly
+    below the incumbent's on the same episodes. The incumbent runs in a sandbox
+    worker of its own, never in the harness; a worker that will not start, or
+    an episode it answers with no number (raised, timed out, not a number), is
+    scored as the baseline's answer, so a broken incumbent is never the
+    candidate's fault. The rejection shows neither error. Its first user is `ca_price_wholesale` (OMNI-163): next week's California
     price from the LA spot price, stocks and the season, judged on every week
     from 2020 (each within 15%, and a mean absolute error at least 10% below
     persistence's). Its fixture is private, so the contract is registered only

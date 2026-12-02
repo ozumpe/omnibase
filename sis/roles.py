@@ -949,10 +949,11 @@ class SWE(Role):
             if standing.passed and retrain:
                 # The model-error trigger asks for a lower error, not a build
                 # (OMNI-237): the next step starts from the merged module.
-                feature = feature_mod.with_note(
+                feature = {**feature_mod.with_note(
                     feature_mod.new_feature(feature_mod.feature_branch(story_id), story_id),
                     "retrain: the merged module passes its gates, but its live error "
-                    "breached; propose one with a lower error")
+                    "breached; propose one with a lower error on held-out history"),
+                    "retrain": True}
             elif standing.passed:
                 # Usually caught before planning (already_built); a plan made
                 # anyway is closed, not left In Progress (OMNI-149).
@@ -1032,8 +1033,13 @@ class SWE(Role):
         else:
             # Benchmark the candidate against the source the cycle is based on (the
             # merged target), not the stale local file — see KNOWN_ISSUES.md H1.
+            # A retrain must also beat the merged model it would replace, on
+            # the same held-out weeks (OMNI-237, Olaf's choice 2026-12-02).
+            replaces = (judged_against or None) if building and (
+                retrain or bool(feature and feature.get("retrain"))) else None
             report = gauntlet.validate(
-                candidate, baseline, baseline_source=judged_against or None, contract=spec)
+                candidate, baseline, baseline_source=judged_against or None, contract=spec,
+                incumbent_source=replaces)
 
         if not report.passed:
             judged = verdict_mod.failure_of(report)

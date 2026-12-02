@@ -17,7 +17,11 @@ release renames that heading to the new tag.
   skips the "already built" shortcut, and the SWE proposes from the merged
   twin; a proposal identical to it is "no change" and spends no held-out
   judgement. The futility stop counts only retrains that asked for a
-  proposal, not refused or short-cut cycles.
+  proposal, not refused or short-cut cycles. A retrain must also beat the
+  merged model it would replace on the same held-out weeks, not only
+  persistence (chosen 2026-12-02): the backtest gate runs the
+  incumbent in a sandbox worker of its own and scores whatever it cannot
+  answer as the baseline's answer.
 
 ## v0.10.1 — 2026-12-02
 

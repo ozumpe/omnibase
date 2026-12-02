@@ -51,7 +51,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
   - Class 1 (make it faster): syntax → no-op → mypy → interface → acceptance → invariants → backtest → differential + paired benchmark.
   - Class 2 (build a feature): syntax → mypy → interface → acceptance → invariants → backtest → optional SLO.
 - **The benchmark decides on total cost with a paired-bootstrap interval.** No input is timed twice. Timed batches run no per-call Python. Each worker gets its own CPU. Before touching it, read the benchmark section of `docs/ENGINE_RULES.md`.
-- **A forecast must beat its baseline on held-out history** (`BacktestSkill`). A rejection shows neither error.
+- **A forecast must beat its baseline on held-out history** (`BacktestSkill`), and a retrain must also beat the merged model it replaces (OMNI-237). A rejection shows neither error.
 - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`, D5). Spent: the next cycle is refused before spend, as a neutral stop that pages.
 - **Rotation takes only fresh weeks** (`build_fixture.py --rotate`, OMNI-225): weeks after the held-out set become the new one, the old set joins the training split, one human promotion.
 - **A forecasting proposer may run code on its training split only** (`sis/workbench.py`, OMNI-206): docker only, never the held-out fixture, bounded by `proposer.workbench_*`.
