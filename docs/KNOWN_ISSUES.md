@@ -226,6 +226,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-239] **M45 — The live error series asked the wholesale twin a day before its fixture does, without that week's spot price**
 - [OMNI-231] **M42 — The futility stop was never called, so a model-error breach could start retrains without end**
 - [OMNI-224] **M41 — Each "already built" re-check of an unchanged, merged module used up a holdout judgement**
 - [OMNI-218] **M37 — The proposer's output limit was too small for its own thinking**
@@ -455,3 +456,4 @@ None open.
 [OMNI-222]: https://olafzumpe.atlassian.net/browse/OMNI-222
 [OMNI-224]: https://olafzumpe.atlassian.net/browse/OMNI-224
 [OMNI-231]: https://olafzumpe.atlassian.net/browse/OMNI-231
+[OMNI-239]: https://olafzumpe.atlassian.net/browse/OMNI-239

@@ -547,3 +547,24 @@ def test_a_wrong_predictor_fails_acceptance() -> None:
              "    return 4.0\n")
     result = gauntlet.validate(wrong, contract=CA_PRICE_PERSISTENCE)
     assert not result.passed
+
+
+def test_a_question_waits_as_long_as_its_fixture_does() -> None:
+    # OMNI-239: the wholesale fixture asks a day after the retail price is
+    # known, once the LA spot price is out; the live series asked at once,
+    # scoring the twin without an input its exam showed.
+    plain = prediction_error.questions(*_readings())
+    later = prediction_error.questions(*_readings(), ask_after=datetime.timedelta(days=1))
+    assert [q.week for q in later] == [q.week for q in plain]
+    for before, after in zip(plain, later, strict=True):
+        assert after.at == before.at + datetime.timedelta(days=1)
+        assert after.state["as_of"] == after.at.isoformat()
+        assert after.actual == before.actual and after.skip == before.skip
+
+
+def test_the_contract_asks_when_its_fixture_asks() -> None:
+    import scripts.build_fixture as build
+    from sis.contract import ca_price_wholesale
+
+    assert ca_price_wholesale().ask_after == \
+        build.FIXTURES["ca_price_wholesale"].question.ask_after > datetime.timedelta(0)

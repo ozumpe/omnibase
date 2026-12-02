@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-239 (M45): the live error series asks each week when the contract's
+  fixture does (`FeatureContract.ask_after`, a day after the retail price for
+  `ca_price_wholesale`, once the LA spot price is out). It asked at once, so
+  since OMNI-230 it scored the twin without that week's spot price, its error
+  looked worse than on the exam, and it could trip the breach trigger. A test
+  holds the contract and `scripts/build_fixture.py` to the same delay.
+
 ## v0.10.0 — 2026-12-02
 
 Phase B (epic OMNI-194) is complete on the box: the error series scores the
