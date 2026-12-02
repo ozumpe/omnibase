@@ -226,6 +226,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-238] **M44 — After a 53-week ISO year (2020, 2026) a whole year had no climatology, so the skill trigger went silent**
 - [OMNI-231] **M42 — The futility stop was never called, so a model-error breach could start retrains without end**
 - [OMNI-224] **M41 — Each "already built" re-check of an unchanged, merged module used up a holdout judgement**
 - [OMNI-218] **M37 — The proposer's output limit was too small for its own thinking**
@@ -455,3 +456,4 @@ None open.
 [OMNI-222]: https://olafzumpe.atlassian.net/browse/OMNI-222
 [OMNI-224]: https://olafzumpe.atlassian.net/browse/OMNI-224
 [OMNI-231]: https://olafzumpe.atlassian.net/browse/OMNI-231
+[OMNI-238]: https://olafzumpe.atlassian.net/browse/OMNI-238
