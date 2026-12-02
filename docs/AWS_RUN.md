@@ -23,7 +23,7 @@ This document has four parts:
 
 | | |
 |---|---|
-| Code | release tag **`v0.9.0`** (`var.repo_ref`), never a branch — see [Which code runs](#which-code-runs) |
+| Code | release tag **`v0.10.0`** (`var.repo_ref`), never a branch — see [Which code runs](#which-code-runs) |
 | Box | one `m7i.xlarge`, `us-east-1`, **no inbound ports**; shell via SSM only |
 | Contract | Class 1, one with room left: `sort` and `sum_of_divisors` have both converged, so re-seed a naive one on `ozumpe/testrun`'s `develop` first ([Before every run](#before-every-run-a-target-with-room-left)). Or Class 2: `roman` (built from its spec, no re-seed) or `ca_price_wholesale`, which the weekly scheduled run uses since `v0.6.0` (its private episodes must be in the artifacts bucket) |
 | Where artifacts land | Jira `TES`, GitHub `ozumpe/testrun` (PRs against `develop`) |
@@ -452,7 +452,7 @@ aws s3 cp runtime/sensor_traces/eia.jsonl \
 ```
 
 On the laptop, fetch it into `runtime/sensor_traces/eia.jsonl` and build the
-fixture there ("From a trace to a fixture" in `docs/SENSOR_RUNBOOK.md`). The
+fixture there ("Build a fixture" in `docs/SENSOR_RUNBOOK.md`). The
 instance role may already write anywhere in the artifacts bucket.
 
 ### 6. While it runs (box, a second session)
@@ -587,7 +587,10 @@ step 5a (OMNI-177), then the earlier runs' episodic logs for the holdout
 budget (OMNI-207), then this week's EIA capture into the bucket's canonical
 trace (`traces/eia.jsonl`, OMNI-214; a capture that fails pages and leaves the
 trace as it was, and the run goes on: see
-[SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#capture-eia-observations)), then
+[SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#weekly-nothing-to-do)), with the
+scored error series fetched from `series/episodic_scored.jsonl` before it and
+written back after it (OMNI-232; never into `runtime/history/`, which the
+holdout budget reads as cycle records), then
 `check_connections.py --deep` (a failure of any of the others
 ends the run before any spend; it checks the Anthropic key and model too,
 OMNI-82), then
@@ -746,7 +749,7 @@ human, one box: a remote state backend is ceremony this doesn't need yet.
 
 ### Which code runs
 
-The box runs the **release tag** in `var.repo_ref` — `v0.9.0` by default
+The box runs the **release tag** in `var.repo_ref` — `v0.10.0` by default
 (OMNI-63). A tag, not `develop`: a run's results are only worth something if
 they name the code that produced them, and a branch names whatever it pointed
 at when the box booted. `tofu plan` refuses a branch unless

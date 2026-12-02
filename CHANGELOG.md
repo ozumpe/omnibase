@@ -13,6 +13,55 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+## v0.10.0 — 2026-12-02
+
+Phase B (epic OMNI-194) is complete on the box: the error series scores the
+deployed twin (OMNI-230) and outlives each ephemeral AWS box (OMNI-232), the
+futility stop is wired into the model-error trigger (OMNI-231), and the
+milestone runs as one command (OMNI-199). Also: CI runs the analytics and ui
+tests (OMNI-84), the public landing page (OMNI-229), the operator console's
+brand (OMNI-217) and the delivery-contract design (OMNI-193, docs only).
+
+- OMNI-232: the scored error series outlives the AWS box. The Friday run fetches
+  `series/episodic_scored.jsonl` from the artifacts bucket before the capture
+  and writes it back after, only if it grew, with `--if-match` (or
+  `--if-none-match` on the first run), after every row reads back as a
+  `ScoredWeek`. So the model-error trigger and the futility stop judge the
+  whole history, not one box's. A failure pages, leaves the bucket's copy
+  alone and the run goes on; the log carries counts only.
+- OMNI-84 (L40): CI installs the `analytics` (duckdb) and `ui` (panel) groups,
+  so the tests that `importorskip` them run instead of passing as skipped:
+  the duckdb episodic store and error series, the operator UI and the twin
+  viewer. `tests/test_ci_groups.py` keeps it so.
+- OMNI-231 (M42): the futility stop is wired. `--loop --loop-trigger
+  model-error` asks `sis.futility.Guard` before each retrain and records each
+  one that ran (`loop.RetrainBrake`, `serve(after_cycle=...)`), so a breach no
+  retrain can fix starts `brakes.futility_retrains` cycles, pages "likely
+  missing input" once and starts no more. `sis.admin futility` now counts
+  them. The basis is the contract's training split (span and series).
+- OMNI-217: the operator console and the twin viewer wear the "Twin, teal" brand
+  (`sis/brand.py`, `frontend.themed`). The header carries the mark and the restart note,
+  each section is a white card, and tier badges are in words (`locked here`,
+  `needs a reason`, `free`). Warnings are amber and controls are 44 px. Fonts are
+  Newsreader, Instrument Sans and IBM Plex Mono. The marks, favicon, avatar and the
+  1280x640 social preview are under `docs/brand/`, written by
+  `scripts/brand_assets.py`. A restyle only: no behaviour or copy changed.
+- OMNI-230: the error series scores the deployed twin, not the persistence
+  stub. The predictor is the forecasting contract the run names (`--contract`
+  on `capture_sensor.py` and `score_capture.py`; the AWS run passes its own),
+  else the twin `ca_price_wholesale`, and its source is the one merged on the
+  VCS base branch, the source the "already built" check judges; else the one
+  built in the checkout, else the stub. A failed read of the base raises
+  instead of scoring the stub. Each scored row names its contract (a new
+  `contract` field; older rows read back with none). The model-error trigger
+  reads the same predictor through the Workspace, so it follows a new merge.
+- OMNI-229: a public landing page (`site/`, GitHub Pages): scoreboard, what the loop tried, what it cost. Its data goes through `sis/site_export.py` (FORBIDDEN), which refuses a licensed series and never copies a gate's reason.
+- OMNI-199: Phase B's milestone runs as one command,
+  `scripts/phase_b_demo.py`. A seeded supply shock breaches the error budget
+  for two windows, pages and starts a cycle through the `--loop` trigger; a
+  quiet market starts none. No credentials or LLM; `--cycle` also runs the
+  cycle with the stub proposer. `tests/test_phase_b_demo.py` pins the outcome.
+
 ## v0.9.0 — 2026-11-27
 
 Phase B (epic OMNI-194) reaches the box: the Friday run captures EIA's weekly

@@ -35,6 +35,8 @@ from sis.artifact_sync import ArtifactSync
 from sis.episodic import CONVERGED_STATUSES
 
 if TYPE_CHECKING:
+    from sis.contract import FeatureContract
+    from sis.futility import Guard
     from sis.model_error import BudgetRule, Decision, SkillRule
     from sis.ports import Cloud
     from sis.prediction_error import Step
@@ -386,6 +388,7 @@ def model_error_trigger(
     title: str,
     body: str,
     page: Callable[[str, str], None] | None = None,
+    may_start: Callable[[float | None], bool] | None = None,
 ) -> Callable[[], Work | None]:
     """The model-error monitor, in the shape ``serve()``'s ``trigger`` expects.
 
@@ -397,6 +400,11 @@ def model_error_trigger(
     nothing. A restarted process acts once more on a firing that still
     stands, since it cannot know an earlier process did. An error-budget
     firing pages through *page* before the cycle starts.
+
+    *may_start* is asked, with the firing window's MAE, before any cycle
+    starts (the futility stop, :class:`RetrainBrake`). When it refuses, the
+    firing is spent and neither a cycle nor the error-budget page follows:
+    the stop has paged already.
     """
     from sis import model_error
 
@@ -410,11 +418,74 @@ def model_error_trigger(
         if work is None:
             return None
         acted.update(f"{d.trigger.value}@{d.counted_through}" for d in fired)
+        if may_start is not None and not may_start(evidence_mae(work.evidence)):
+            return None
         if page is not None and (alert := model_error_page(fired)) is not None:
             page(*alert)
         return work
 
     return _trigger
+
+
+def evidence_mae(evidence: Mapping[str, Any]) -> float | None:
+    """The window MAE behind a model-error cycle, from its ``Work.evidence``. Pure.
+
+    The error budget's window when it fired, else the skill window's; None for
+    a cycle no model-error trigger started.
+    """
+    for name in ("error_budget", "skill_decay"):
+        window = evidence.get(name)
+        mae = window.get("mae") if isinstance(window, Mapping) else None
+        if isinstance(mae, int | float) and not isinstance(mae, bool):
+            return float(mae)
+    return None
+
+
+def futility_basis(contract: FeatureContract) -> str:
+    """The inputs *contract* has, as the futility stop counts retrains by. Pure.
+
+    Its training split's series and span: a new input series (an event signal,
+    another price) or a rotated split is a new basis, and retrains on it count
+    from zero without a human reset (OMNI-228). A contract with no training
+    split has the empty basis.
+    """
+    split = contract.training
+    if split is None:
+        return "training=none"
+    return (f"training={split.first}..{split.as_of.date().isoformat()};"
+            f"series={','.join(split.series())}")
+
+
+@dataclass(frozen=True)
+class RetrainBrake:
+    """The futility stop (:mod:`sis.futility`) around the model-error trigger (OMNI-231).
+
+    :meth:`may_start` is the trigger's *may_start*; :meth:`started` is
+    :func:`serve`'s *after_cycle*, and records each model-error cycle that ran
+    with the window MAE that started it.
+    """
+
+    guard: Guard
+    contract: str
+    basis: str
+    target: str | None = None
+
+    def may_start(self, mae: float | None) -> bool:
+        verdict = self.guard.may_start(self.contract, basis=self.basis, current_mae=mae,
+                                       target=self.target)
+        if verdict.stop:
+            print(f"[loop] retrain not started: {verdict.reason}", flush=True)
+        return not verdict.stop
+
+    def started(self, work: Work, result: Mapping[str, Any]) -> None:
+        if not work.trigger:
+            return
+        from sis.episodic import EpisodicEvent
+
+        self.guard.started(self.contract,
+                           cycle_id=str(result.get("spec_id") or EpisodicEvent.new_cycle_id()),
+                           trigger=work.trigger, basis=self.basis,
+                           mae=evidence_mae(work.evidence))
 
 
 def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
@@ -442,17 +513,16 @@ def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
 def scored_steps(store: Any, predictor: Any) -> Callable[[], Sequence[Step]]:
     """Reads the live predictor's scored series from the episodic *store*, each tick.
 
-    The predictor's version is taken from its source on every read, so once
-    a better predictor is merged, its own (fresh) series is judged, not the
-    one that started the cycle.
+    *predictor* returns an :class:`~sis.error_series.Predictor`. Its version
+    is taken from its source on every read, so once a better predictor is
+    merged, its own (fresh) series is judged, not the one that started the cycle.
     """
     from sis import error_series
     from sis.prediction_error import CALIFORNIA
 
     def _read() -> Sequence[Step]:
-        source = predictor().read_text(encoding="utf-8")
         return error_series.as_steps(store.scored(), target=CALIFORNIA,
-                                     predictor=error_series.version(source))
+                                     predictor=predictor().version)
 
     return _read
 
@@ -538,6 +608,7 @@ def serve(
     converged_after: int | None = None,
     artifacts: Callable[[], ArtifactSync | None] | None = None,
     artifact_sync_every: int | None = None,
+    after_cycle: Callable[[Work, Mapping[str, Any]], None] | None = None,
 ) -> list[dict[str, Any]]:
     """Run the loop against a live actor org, with graceful SIGINT/SIGTERM stop.
 
@@ -572,6 +643,9 @@ def serve(
     The loop still never merges and never decides to promote — it only notices
     that a human did. Pass ``watch_merges=False`` to hold until an operator
     calls ``retire_canary``/``observe_merge`` by hand.
+
+    ``after_cycle`` is told each cycle that ran and its result, before the
+    next poll: the model-error trigger's futility record (:class:`RetrainBrake`).
     """
     import ray
 
@@ -659,6 +733,8 @@ def serve(
         result = org.run_cycle(handles, work.title, work.body, estimate_usd=estimate,
                                canary_backend=canary_backend)
         print(org.cycle_summary(result), flush=True)  # OMNI-123: every cycle says why
+        if after_cycle is not None:
+            after_cycle(work, result)
         statuses.append(str(result.get("status")))
         if artifact_sync.due(len(statuses), sync_every):
             sync_artifacts(sync, workspace, final=False)

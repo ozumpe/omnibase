@@ -1,7 +1,8 @@
 name: Python + Poetry
 description: >-
   Python 3.14, Poetry, the cached Poetry virtualenv, and core + dev
-  dependencies. Shared by every CI job that runs the engine's own checks, so
+  dependencies plus the analytics (duckdb) and ui (panel) groups, whose tests
+  would otherwise skip without a word. Shared by every CI job that runs the engine's own checks, so
   the parallel jobs cannot drift into testing different environments.
 runs:
   using: composite
@@ -19,8 +20,9 @@ runs:
       uses: actions/cache@v6
       with:
         path: ~/.cache/pypoetry
-        key: poetry-${{ runner.os }}-py314-${{ hashFiles('poetry.lock') }}
+        key: poetry-${{ runner.os }}-py314-analytics-ui-${{ hashFiles('poetry.lock') }}
 
     - name: Install dependencies
       shell: bash
-      run: poetry install --no-interaction   # core + dev (ray, mypy, pytest, ruff)
+      # core + dev (ray, mypy, pytest, ruff), and the groups tests importorskip
+      run: poetry install --no-interaction --with analytics,ui

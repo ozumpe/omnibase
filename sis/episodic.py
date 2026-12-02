@@ -194,6 +194,7 @@ class ScoredWeek:
     revision: int = 0
     note: str = ""
     ts: str = ""                     # when it was scored (wall clock)
+    contract: str = ""               # whose predictor: the forecasting contract it implements
 
 
 _SCORED_FIELDS: tuple[str, ...] = tuple(f.name for f in fields(ScoredWeek))
@@ -421,7 +422,7 @@ _DUCK_SCORED_TYPES: dict[str, str] = {
     "at": "VARCHAR", "next_week": "VARCHAR", "predicted": "DOUBLE", "actual": "DOUBLE",
     "actual_known_at": "VARCHAR", "error": "DOUBLE", "climatology": "DOUBLE",
     "climatology_error": "DOUBLE", "skill": "DOUBLE", "revision": "BIGINT", "note": "VARCHAR",
-    "ts": "VARCHAR",
+    "ts": "VARCHAR", "contract": "VARCHAR",
 }
 assert tuple(_DUCK_SCORED_TYPES) == _SCORED_FIELDS, "DuckDB schema drifted from ScoredWeek"
 
@@ -453,6 +454,9 @@ class DuckDBEpisodicStore:
         # Quoted: ``at`` is an SQL keyword.
         scored = ", ".join(f'"{name}" {dtype}' for name, dtype in _DUCK_SCORED_TYPES.items())
         self._con.execute(f"CREATE TABLE IF NOT EXISTS scored_weeks (seq BIGINT, {scored})")
+        # A table from before `contract` was kept: its rows name no contract.
+        self._con.execute(
+            "ALTER TABLE scored_weeks ADD COLUMN IF NOT EXISTS \"contract\" VARCHAR DEFAULT ''")
 
     def append(self, event: EpisodicEvent) -> None:
         cols = ", ".join(_FIELD_NAMES)

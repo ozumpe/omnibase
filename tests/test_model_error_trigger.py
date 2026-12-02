@@ -202,7 +202,11 @@ def test_only_the_live_predictors_series_is_judged(tmp_path: pathlib.Path) -> No
     old = error_series.version(predictor.read_text())
     store.append_scored([_row(old, i, 0.25) for i in range(4)]
                         + [_row("someone-else", i, 0.01) for i in range(4)])
-    read = loop.scored_steps(store, lambda: predictor)
+    def live() -> error_series.Predictor:
+        return error_series.Predictor(contract="ca_price_persistence", entry="predict",
+                                      source=predictor.read_text(), origin="local")
+
+    read = loop.scored_steps(store, live)
     assert [s.error for s in read()] == [0.25] * 4
     predictor.write_text("def predict(x): return x + 0\n")
     assert list(read()) == []
@@ -213,11 +217,14 @@ def test_main_wires_the_trigger_the_config_names(monkeypatch: pytest.MonkeyPatch
 
     printed: list[str] = []
     monkeypatch.setattr("builtins.print", lambda *a, **k: printed.append(" ".join(map(str, a))))
-    trigger = main._trigger({"Workspace": None}, "roman")
-    assert isinstance(trigger(), loop.Work)            # repeat: never runs dry
+    intake = main._intake({"Workspace": None}, "roman")
+    assert isinstance(intake.trigger(), loop.Work)     # repeat: never runs dry
+    assert intake.after_cycle is None                  # and no futility stop to tell
     monkeypatch.setenv("SIS_LOOP_TRIGGER", "model-error")
     monkeypatch.setattr(episodic, "get_episodic_store",
                         lambda *a, **k: episodic.NullEpisodicStore())
-    trigger = main._trigger({"Workspace": None}, "roman")
-    assert trigger() is None                           # no series: nothing to act on
-    assert any("model-error trigger: MAE budget 0.15" in line for line in printed)
+    intake = main._intake({"Workspace": None}, "roman")
+    assert intake.trigger() is None                    # no series: nothing to act on
+    assert intake.after_cycle is not None
+    assert any("model-error trigger on " in line and ": MAE budget 0.15" in line
+               for line in printed)

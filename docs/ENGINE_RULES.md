@@ -358,6 +358,12 @@ touch the code a rule is about. History (what changed when) belongs in
     "..."`. It is not the breaker: it trips nothing, and the breaker still
     applies. The records are read like the holdout budget's, so a new box
     remembers a stop; none of them costs anything or is a holdout judgement.
+    The wiring is `loop.RetrainBrake` (OMNI-231): `main.py --loop --loop-trigger
+    model-error` asks it before each firing starts a cycle (a refused firing
+    starts nothing and sends no error-budget page, since the stop has paged) and
+    records each cycle that ran through `serve(after_cycle=...)`. The basis is
+    the contract's training split, its span and series (`loop.futility_basis`),
+    so a rotation or a new input series starts a fresh count.
   - **A held-out set is replaced only by weeks no candidate has seen judged**
     (`holdout.plan_rotation`, OMNI-225, D5's rotation). `scripts/build_fixture.py
     --fixture <name> --rotate` takes the unbroken run of weeks after the
@@ -463,7 +469,9 @@ touch the code a rule is about. History (what changed when) belongs in
     held-out fixture are counted (`sis/holdout.py`, OMNI-207), what the
     proposer's workbench may reach and spend (`sis/workbench.py`, OMNI-206),
     the contract-author approval gate
-    (`sis/contract_author.py`),
+    (`sis/contract_author.py`), the door to the public landing page
+    (`sis/site_export.py`, OMNI-229: only public series, and a rejection's
+    verdict without its reason),
     `specs/` (the exam itself — oracles, acceptance tests, domain laws, backtest
     fixtures), cost accounting (`sis/cost.py` — the breaker/threshold logic
     itself lives in `sis/roles.py`, which is only STRICT; see KNOWN_ISSUES
@@ -599,7 +607,11 @@ touch the code a rule is about. History (what changed when) belongs in
   workflow never reports `test`, and the PR waits on it forever. Decisions in
   `scripts/ci_gate.py` (pure, `tests/test_ci_gate.py`); shape pinned by
   `tests/test_test_layout.py`. **A test that reads repo Markdown must be
-  marked `docs`** — the layout test flags an unmarked one.
+  marked `docs`** — the layout test flags an unmarked one. Every job installs
+  the `analytics` and `ui` groups (`.github/actions/setup`, OMNI-84): a test
+  that `importorskip`s duckdb or panel would otherwise pass as skipped.
+  `tests/test_ci_groups.py` fails when a test skips without a package only an
+  uninstalled group brings.
 - Commit-lint (`.github/workflows/commit-lint.yml`): every non-merge commit newly
   introduced by a PR needs an `OMNI-N` key or a `No-Ticket:` trailer — the
   server-side backstop for the Jira-key convention above, for when
@@ -644,7 +656,7 @@ touch the code a rule is about. History (what changed when) belongs in
   unauthenticated on any non-loopback bind. Panel is only partly annotated, so
   it is `follow_imports = "skip"` in the mypy overrides: otherwise the type
   gate would mean something different on a machine that has the `ui` group
-  installed than in CI, which does not.
+  installed than on one that does not.
 - Twin viewer (OMNI-40): `poetry run python -m sis.viewer` replays the
   autumn-2022 fixture (`specs/ca_price_next_week`) week by week; `--trace
   PATH` replays a capture instead, and a second tab drives generated

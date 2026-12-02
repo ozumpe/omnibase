@@ -153,6 +153,22 @@ flow itself (GitHub, Google, Azure AD, Okta) — no separate auth library to
 integrate. Otherwise it's the same reactive Python-dashboard model as
 Streamlit, so the widget/layout side of the decision doesn't change.
 
+## Look: the "Twin, teal" brand (OMNI-217)
+
+The console and the twin viewer share one theme, `frontend.themed`. It sets a deep-teal
+header with the mark and title, the page ground, and the fonts: Newsreader for headings,
+Instrument Sans for body text, IBM Plex Mono for keys, env vars and gate names. Its colours,
+fonts and CSS live in `sis/brand.py`. Each section (System state, Brakes, Episodic history,
+Configuration) is its own white card. Tier badges say what the operator may do in words:
+`forbidden_ · locked here`, `strict_ · needs a reason` and `soft_ · free`. Warnings are
+amber. Controls are at least 44 px tall, and text pairs meet 4.5:1 contrast
+(`tests/test_brand.py`). Panel renders each component in its own shadow root, so the CSS is
+passed to each pane and widget (`stylesheets=`), not only to the page.
+
+The marks, favicon, avatar and GitHub social preview are under `docs/brand/`. They are
+written by `scripts/brand_assets.py` from `sis.brand`, and a test fails if they differ. The
+favicon and logo are files, because Panel's template cannot inline a `data:` favicon.
+
 ## Auth: GitHub OAuth
 
 Single-operator tool, so identity reduces to "is this GitHub account on a

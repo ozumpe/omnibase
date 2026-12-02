@@ -11,6 +11,7 @@ never here and never in a docstring.
 - `docs/CODE_TOUR.md`: Python + Ray walkthrough. `CONTRIBUTING.md`: contributor flow.
 - `docs/CLASS2_CONTRACT.md`: feature contracts. `docs/STAGED_DELIVERY.md`: feature → develop → main, the sandbox worker, develop blue/green, the agent's own review.
 - `docs/OMNITRACK_VISION.md`: what comes next and decisions D0–D12. Read it before designing anything the twin touches.
+- `docs/DELIVERY_CONTRACT.md`: design (not built) for delivering a Jira ticket's acceptance criteria as a contract (OMNI-193).
 - `docs/SENSOR_RUNBOOK.md`: capture, replay and fixtures. `docs/AWS_RUN.md`: the AWS box. `docs/SERVE_CANARY.md`: the Serve canary.
 - `docs/KNOWN_ISSUES.md`: open defects (H/M/L IDs). `CHANGELOG.md`: what each release carried.
 
@@ -59,7 +60,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, `specs/`, cost, config, settings, adapters, `Dockerfile.gauntlet` and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, `Dockerfile.gauntlet` and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.
@@ -115,12 +116,12 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - Planning lives in Jira project `OMNI` (cloudId `760ca470-0091-4601-9704-a56633b5e9b6`), the source of truth for what to work on next. `TES` is the loop's own scratch project. Confluence space SD mirrors the docs.
 
 ## Current status
-Latest release: **v0.9.0** (2026-11-27). The AWS box runs the latest release
+Latest release: **v0.10.0** (2026-12-02). The AWS box runs the latest release
 tag, not `develop`. What to work on next is in Jira, not here; defects are in
 `docs/KNOWN_ISSUES.md`.
 - omnitrack Phase A is done.
 - `ca_price_wholesale` (OMNI-163) is the first gated omnitrack contract; its private fixture is promoted.
-- Phase B is epic OMNI-194.
+- Phase B is epic OMNI-194; its milestone runs as `scripts/phase_b_demo.py` (OMNI-199).
 - Engine work continues under staged delivery (OMNI-128).
 
 Two traps worth knowing before writing similar code:

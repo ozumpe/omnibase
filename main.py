@@ -23,7 +23,8 @@ gracefully on SIGINT/SIGTERM (or after ``SIS_LOOP_MAX_CYCLES`` cycles).
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 import ray
@@ -113,26 +114,62 @@ def run_org_cycle(contract_name: str | None = None, canary_backend: str | None =
         raise SystemExit(1)
 
 
-def _trigger(handles: dict[str, Any], contract_name: str | None) -> Callable[[], loop.Work | None]:
-    """What starts each cycle in --loop mode: ``loop.trigger`` (OMNI-197)."""
+@dataclass(frozen=True)
+class Intake:
+    """What starts each cycle in --loop mode, and what is told each cycle that ran."""
+
+    trigger: Callable[[], loop.Work | None]
+    after_cycle: Callable[[loop.Work, Mapping[str, Any]], None] | None = None
+
+
+def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
+    """``loop.trigger`` (OMNI-197); the model-error one behind the futility stop (OMNI-231)."""
     settings = config.config()
     title, body = _proposal(contract_name)
     if settings.loop.trigger != "model-error":
-        return loop.repeat(title, body)
-    from sis import error_series
+        return Intake(loop.repeat(title, body))
+    from sis import error_series, futility
     from sis.ports import Severity
+    from sis.prediction_error import CALIFORNIA
 
     budget, floor, window = loop.model_error_rules(settings.model_error)
     store = episodic.get_episodic_store()
-    print(f"[main] model-error trigger: MAE budget {budget.mae_budget:g}, skill floor "
-          f"{floor.skill_floor:+g}, {budget.windows} window(s) of {window} week(s) in a row")
+    watched = error_series.forecast_contract(contract_name or settings.contracts.default)
+    print(f"[main] model-error trigger on {watched.name}: MAE budget {budget.mae_budget:g}, "
+          f"skill floor {floor.skill_floor:+g}, {budget.windows} window(s) of {window} "
+          "week(s) in a row")
+    workspace: Any = handles.get("Workspace")
+
+    def merged(path: str) -> str:
+        # The deployed twin is on the VCS base, as the "already built" check reads it.
+        return str(ray.get(workspace.live_target_source.remote(path)))
+
+    def predictor() -> error_series.Predictor:
+        if workspace is None:
+            return error_series.live_predictor(watched.name)
+        return error_series.live_predictor(watched.name, merged=merged)
 
     def page(alert_title: str, alert_body: str) -> None:
         org.page(handles["Workspace"], store, Severity.WARNING, alert_title, alert_body)
 
-    return loop.model_error_trigger(
-        loop.scored_steps(store, error_series.live_predictor), budget=budget, floor=floor,
-        window_weeks=window, title=title, body=body, page=page)
+    class Pager:
+        """The futility stop's notifier: the same page, through the Workspace."""
+
+        def notify(self, severity: Severity, title: str, body: str) -> str:
+            outcome = org.page(handles["Workspace"], store, severity, title, body)
+            return outcome.get("delivered", "")
+
+    brakes = settings.brakes
+    rule = futility.Rule(retrains=int(brakes.futility_retrains),
+                         min_improvement=float(brakes.futility_min_improvement))
+    brake = loop.RetrainBrake(futility.Guard(store, Pager(), rule), watched.name,
+                              loop.futility_basis(watched), target=CALIFORNIA)
+    print(f"[main] futility stop: {rule.retrains} retrain(s) in a row that cut the error by "
+          f"less than {rule.min_improvement:.0%} stop retraining {watched.name}")
+    return Intake(loop.model_error_trigger(
+        loop.scored_steps(store, predictor), budget=budget, floor=floor,
+        window_weeks=window, title=title, body=body, page=page,
+        may_start=brake.may_start), brake.started)
 
 
 def run_server_loop(
@@ -146,9 +183,11 @@ def run_server_loop(
     # The contract itself reaches every cycle through contracts.default, which
     # --contract set before bootstrap (the role actors read it at creation).
     # loop.serve prints each cycle's outcome and why it stopped (OMNI-123).
+    intake = _intake(handles, contract_name)
     loop.serve(
         handles,
-        _trigger(handles, contract_name),
+        intake.trigger,
+        after_cycle=intake.after_cycle,
         interval_s=pacing.interval_seconds,
         max_cycles=pacing.max_cycles,
         canary_backend=canary_backend,
