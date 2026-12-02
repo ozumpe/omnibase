@@ -358,6 +358,12 @@ touch the code a rule is about. History (what changed when) belongs in
     "..."`. It is not the breaker: it trips nothing, and the breaker still
     applies. The records are read like the holdout budget's, so a new box
     remembers a stop; none of them costs anything or is a holdout judgement.
+    The wiring is `loop.RetrainBrake` (OMNI-231): `main.py --loop --loop-trigger
+    model-error` asks it before each firing starts a cycle (a refused firing
+    starts nothing and sends no error-budget page, since the stop has paged) and
+    records each cycle that ran through `serve(after_cycle=...)`. The basis is
+    the contract's training split, its span and series (`loop.futility_basis`),
+    so a rotation or a new input series starts a fresh count.
   - **A held-out set is replaced only by weeks no candidate has seen judged**
     (`holdout.plan_rotation`, OMNI-225, D5's rotation). `scripts/build_fixture.py
     --fixture <name> --rotate` takes the unbroken run of weeks after the
