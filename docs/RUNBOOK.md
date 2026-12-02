@@ -7,7 +7,7 @@ climb only as far as you need.
 > TL;DR: **Level 0 needs nothing** (`poetry install && poetry run python main.py`).
 > The first *real* run is **Level 2** (your Confluence/Jira/GitHub) — validated
 > end-to-end against a live tenant, including re-runs. Running it as a continuous
-> **autonomous server (Level 4)** is still development work, not just
+> **always-on autonomous server (Level 4)** is still development work, not just
 > configuration.
 
 ---
@@ -436,34 +436,28 @@ in-process egress block).
 
 ## Level 4 — autonomous self-improving server on AWS (NOT yet built)
 
-This is development work, not configuration. Currently missing:
+This is development work, not configuration. What exists today:
 
-- **A real monitor trigger.** The long-running loop exists — `poetry run python
-  main.py --loop` runs cycles via `sis/loop.py` (pure `decide()` policy +
-  injectable trigger, graceful SIGINT/SIGTERM stop, `SIS_LOOP_MAX_CYCLES` /
-  `SIS_LOOP_INTERVAL`). What's still simulated is the *trigger* `--loop` wires
-  in: a demo `repeat()`/`once()` intake. The **sustained-SLO-breach detector**
-  itself now exists — `loop.breach_trigger()` reads a served endpoint's rolling
-  window (OMNI-10) and is unit-tested — but no entry point uses it yet; wiring
-  it into `--loop` is what's left.
-- ~~**Ray Serve canary.**~~ **Done** — `DevOps.canary(canary_backend="serve")`
-  deploys the candidate behind a real Serve router, drives real traffic
-  through it, and lets `evaluate_canary()` decide (OMNI-14; Level 0e). Opt-in
-  (`--canary serve` / `SIS_CANARY=serve`); the in-memory recording stays the
-  default. The **atomic actor swap**, for internal never-served actors, is
-  still unbuilt — a different mechanism (DESIGN.md §4), no design doc yet.
-- ~~**AWS provisioning.**~~ **Implemented and exercised (OMNI-29)** —
-  `infra/aws/` stands up
-  the one-node run box (no-ingress SG, SSM-only access, instance role + one
-  Secrets Manager secret, artifacts bucket, budget alarm), and
-  `docs/AWS_RUN.md` records seven *supervised* runs and their operating procedure.
-  Deliberately not this Level's autonomous server: a human starts it,
-  watches it, stops it. The DevOps "provisions AWS" *role* (the actor doing it
-  itself) remains a stub.
-- **Error-driven cycles.** Fixing exceptions (vs. optimizing speed) isn't wired;
-  the STRICT-tier policy path exists but nothing triggers it.
+- **The loop and its trigger.** `poetry run python main.py --loop
+  --loop-trigger model-error` starts a cycle only when the twin's scored
+  forecast error is in sustained breach, behind the futility stop
+  (`docs/ENGINE_RULES.md`). The default `--loop` intake repeats the contract's
+  proposal. The Serve SLO breach trigger (`loop.breach_trigger`) exists and is
+  unit-tested, but no entry point uses it.
+- **The Serve canary** (Level 0e, `docs/SERVE_CANARY.md`). Opt-in. The atomic
+  actor swap for internal, never-served actors has no design yet.
+- **AWS.** `infra/aws/` stands up a one-node box, and the weekly scheduled run
+  starts, runs and stops it (`docs/AWS_RUN.md`). A human or a schedule starts
+  it; nothing runs always-on.
 
-When built, the cloud switch is: `export SIS_ENV=aws SIS_ADAPTERS=real
+What is missing:
+
+- **An always-on server.** Deliberately waiting on OMNI-193.
+- **The DevOps role provisioning AWS itself.** Still a stub.
+- **Error-driven cycles** (fixing exceptions rather than optimising or
+  retraining). The STRICT-tier policy path exists but nothing triggers it.
+
+The cloud switch is `export SIS_ENV=aws SIS_ADAPTERS=real
 SIS_AWS_SECRET_ID=sis/prod/credentials` (region via `SIS_AWS_REGION`).
 
 ---

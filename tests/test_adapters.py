@@ -85,7 +85,7 @@ def test_destructive_actions_are_gated() -> None:
 def test_promotion_is_gated_by_the_merge_the_agent_cannot_perform() -> None:
     # `promote()` used to be in the list above, raising unconditionally — which
     # made promotion unreachable, so the "human gate" was really just an absent
-    # feature (docs/SERVE_CANARY.md: "nothing calls promote() today").
+    # feature (see docs/SERVE_CANARY.md, promotion follows an observed merge).
     #
     # OMNI-15 moved the gate to where the evidence is. What must stay true is
     # the *chain*: promotion only ever follows an observed merge, and the agent

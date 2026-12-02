@@ -450,7 +450,7 @@ Open bugs and limitations are tracked with stable IDs in
 | – | Env-configurable CEO spend brakes (`SIS_BUDGET_USD`, …) (M5) | ✅ |
 | – | Shared Ray namespace + persisted CEO brake/spend state (M2/L9) | ✅ |
 | – | Provider-agnostic LLM interface (`sis/llm.py`; not locked to one vendor) | ✅ |
-| – | Long-running server loop (`main.py --loop`) — the sustained-breach trigger exists (`loop.breach_trigger`, OMNI-10) but `--loop` still drives the demo `repeat()` intake | ✅ partial |
+| – | Long-running server loop (`main.py --loop`); `--loop-trigger model-error` starts a cycle only on sustained forecast error (OMNI-197). The Serve breach trigger (`loop.breach_trigger`, OMNI-10) exists but no entry point uses it | ✅ |
 | – | Served target + load generator + `ServeCloud` (weighted split, shadow dispatch, live windows) | ✅ (2026-08-08) |
 | – | Observe the human merge: `promote()` has a caller, green is released, the loop resumes | ✅ (2026-08-09) |
 | – | `DevOps.canary()` judges a candidate against real traffic (`canary_backend="serve"`, OMNI-14); a live rejection changes the cycle's outcome | ✅ (2026-08-09) |
@@ -458,10 +458,10 @@ Open bugs and limitations are tracked with stable IDs in
 | – | One config schema: `config.yml` + env var + CLI flag (OMNI-27) | ✅ (2026-08-16) |
 | – | Operator console: state, brakes, episodic history, tier-gated config edits (OMNI-28) | ✅ (2026-08-28) |
 | – | Supervised AWS runs: one node, real proposer, adapters and sandbox (OMNI-29) | ✅ seven runs documented |
-| – | Sensor port, sanitising boundary and EIA capture/replay (OMNI-31/32/33) | ✅ on `develop` (2026-10-13), unreleased |
-| – | Replay on `known_at` + fixture builder for the first recorded fixture (OMNI-35) | in progress: tooling on `develop`; the real fixture waits for the box's first capture and a human promotion |
+| – | Sensor port, sanitising boundary and EIA capture/replay (OMNI-31/32/33) | ✅ |
+| – | Replay on `known_at` + fixture builder for the first recorded fixture (OMNI-35) | ✅ (v0.5.0) |
 | 5 | Language-agnostic `ToolchainAdapter` (build/verify non-Python targets, e.g. Java) (OMNI-20) | parked |
-| 6 | Model an external slice of the real world — omnitrack; first domain the California gasoline market (Phase A: OMNI-30), second Iowa's spirits supply chain (OMNI-39) | next |
+| 6 | Model an external slice of the real world — omnitrack; first domain the California gasoline market, second Iowa's spirits supply chain (OMNI-39) | Phase A ✅, Phase B ✅ (v0.10.0); next phase in [`docs/OMNITRACK_VISION.md`](docs/OMNITRACK_VISION.md) |
 
 The live plan is the Jira board ([`OMNI`](https://olafzumpe.atlassian.net/browse/OMNI));
 what comes after Class 2 is in [`docs/OMNITRACK_VISION.md`](docs/OMNITRACK_VISION.md).

@@ -25,7 +25,7 @@ This document has four parts:
 |---|---|
 | Code | release tag **`v0.10.1`** (`var.repo_ref`), never a branch — see [Which code runs](#which-code-runs) |
 | Box | one `m7i.xlarge`, `us-east-1`, **no inbound ports**; shell via SSM only |
-| Contract | Class 1, one with room left: `sort` and `sum_of_divisors` have both converged, so re-seed a naive one on `ozumpe/testrun`'s `develop` first ([Before every run](#before-every-run-a-target-with-room-left)). Or Class 2: `roman` (built from its spec, no re-seed) or `ca_price_wholesale`, which the weekly scheduled run uses since `v0.6.0` (its private episodes must be in the artifacts bucket) |
+| Contract | Class 1, one with room left: `sort` and `sum_of_divisors` have both converged, so re-seed a naive one on `ozumpe/testrun`'s `develop` first ([Before every run](#before-every-run-a-target-with-room-left)). Or Class 2: `roman` (built from its spec, no re-seed) or `ca_price_wholesale`, which the weekly scheduled run uses (its private episodes must be in the artifacts bucket) |
 | Where artifacts land | Jira `TES`, GitHub `ozumpe/testrun` (PRs against `develop`) |
 | Spend brakes | `SIS_BUDGET_USD=2.50` in the loop; an AWS Budget alarm (default $25/month) on the account |
 | Cost | about $0.20 an hour while the instance runs |
@@ -96,7 +96,7 @@ git commit -am "Re-seed the naive targets" && git push origin develop
 Then run the contract you re-seeded (`--contract sum_of_divisors` or
 `--contract sort`) in [step 5c](#5-the-run-itself-box).
 
-**Or build a feature** (Class 2, from `v0.3.5`, OMNI-147):
+**Or build a feature** (Class 2, OMNI-147):
 `--contract roman` writes `runtime/roman.py` from its spec and needs no
 re-seed, only that `develop` has no `runtime/roman.py` yet and no loop PR is
 open:
@@ -223,7 +223,7 @@ tail -f /var/log/sis-bootstrap.log
 ### 5. The run itself (box)
 
 All of it as `ubuntu`, in `~/omnibase`, in one shell, **and that shell lives in
-tmux** (OMNI-139, in `v0.3.3`; see the note below):
+tmux** (OMNI-139; see the note below):
 
 ```bash
 tmux new-session -A -s sis
@@ -243,18 +243,8 @@ shell's foreground, with it. tmux keeps the shell on the box instead.
 
 What this does not survive: the instance stopping or rebooting, and possibly
 the SSM agent restarting itself (unverified). If the loop is gone, start it
-again. A feature in progress is carried on from its branch (OMNI-135). What the
-loop had recorded is in S3 only if it had synced: on a box that runs `v0.3.2`
-or earlier, sync by hand ([step 5d](#5-the-run-itself-box)) before anything
-replaces the box.
-
-A box built from `v0.3.2` or earlier has no tmux. Install it from the
-`ssm-user` session, before `sudo -iu ubuntu`:
-
-```bash
-sudo apt-get -o DPkg::Lock::Timeout=600 update
-sudo apt-get -o DPkg::Lock::Timeout=600 install -y tmux
-```
+again. A feature in progress is carried on from its branch (OMNI-135), and
+the loop's records are in S3 up to its last sync ([step 5d](#5-the-run-itself-box)).
 
 **a. Set the environment.** Export everything **before** the first
 `poetry run`: the role actors are detached Ray processes that snapshot the
@@ -321,23 +311,21 @@ poetry run python -u main.py --contract sum_of_divisors --loop --loop-max-cycles
   2>&1 | tee -i -a runtime/loop.log
 ```
 
-Or, to build the Class-2 feature (from `v0.3.5`):
+Or, to build the Class-2 feature:
 
 ```bash
 poetry run python -u main.py --contract roman --brakes-breaker-threshold 5 \
   --loop --loop-max-cycles 10 2>&1 | tee -i -a runtime/loop.log
 ```
 
-`--brakes-breaker-threshold 5` is the setting for the `roman` run (decided
-2026-09-29). The reason is in "What to expect, Class 2" below: every rejected
+`--brakes-breaker-threshold 5` is the setting for the `roman` run. The reason is in "What to expect, Class 2" below: every rejected
 attempt counts toward the circuit breaker, and at the default of 3, three
 misses in a row would stop the run. `--show-config` in step 5b does not see
 the flag; the loop's own startup applies it to the CEO.
 
 `tee` keeps the console output on disk, where a new session can follow it
-without attaching (`tail -f ~/omnibase/runtime/loop.log`) and, from `v0.3.3`,
-where the loop's syncs upload it (before that, the by-hand sync in
-[step 5d](#5-the-run-itself-box) does). `-u` sends each line as it is
+without attaching (`tail -f ~/omnibase/runtime/loop.log`), and where the
+loop's syncs upload it. `-u` sends each line as it is
 printed, because a pipe, unlike a terminal, is buffered. `-i` makes tee ignore
 Ctrl-C, so that Ctrl-C stops the loop and tee still writes what the loop
 prints on its way out.
@@ -358,15 +346,12 @@ What to expect, Class 1 (`sum_of_divisors`, `sort`):
 - A feature's steps share one Confluence spec, one epic and one story in
   `TES`, however many cycles it takes (OMNI-135).
 - A restart, or a new box, carries on a feature in progress from its branch:
-  `[sis] carrying on feature/tes-… (2 step(s) committed) …` (OMNI-135, in
-  `v0.3.2`). On `v0.3.1` and earlier, keep one process running: the feature
-  lives in memory there, and a restart starts a new one beside the old branch.
+  `[sis] carrying on feature/tes-… (2 step(s) committed) …` (OMNI-135).
 - When the target has **converged** — `loop.converged_after` (default 3)
   attempts in a row find nothing to improve — the loop stops itself:
   `[loop] stopped …: <contract> has converged`, and a WARNING page. Nothing
   is broken and there is nothing to reset; choose another contract or target
-  (OMNI-138). Before that fix, the same situation filed a bug per attempt and
-  tripped the circuit breaker.
+  (OMNI-138).
 
 What to expect, Class 2 (`roman`, OMNI-147):
 
@@ -392,14 +377,12 @@ What to expect, Class 2 (`roman`, OMNI-147):
 - The loop then **holds** until you merge or close the PR, as for Class 1.
 - After the merge, the next cycles judge the merged `runtime/roman.py` again.
   Each is `[cycle] no_gain: built: already built: runtime/roman.py passes
-  every gate`, with no LLM call and no spend. From `v0.3.6` these
-  cycles also file no Confluence page or Jira issue (OMNI-149);
-  on `v0.3.5` the first of them files a plan whose story stays In Progress. After `loop.converged_after` (default
-  3) of them, the loop stops: `roman has converged`, with a WARNING page.
+  every gate`, with no LLM call, no spend, and no Confluence page or Jira
+  issue (OMNI-149). After `loop.converged_after` (default 3) of them, the loop stops: `roman has converged`, with a WARNING page.
 - A closed (declined) PR releases the hold; the next cycle builds again from
   scratch.
 
-**d. The dataset keeps itself** (OMNI-140, in `v0.3.3`). The loop uploads
+**d. The dataset keeps itself** (OMNI-140). The loop uploads
 the episodic log, its state, the operator audit and the console log
 (`runtime/loop.log`, from step c) to
 `s3://<bucket>/runs/<start time>/` after every cycle
@@ -428,8 +411,8 @@ tail -c +$(( $(jq '.files["episodic.jsonl"].from_byte' run.json) + 1 )) episodic
 Folders from before the manifest have no `run.json`; slice those by
 `cycle_id` against the previous folder.
 
-By hand, for `v0.3.2` and earlier, for a single `main.py` run (only `--loop`
-syncs), or after a process was killed:
+By hand, for a single `main.py` run (only `--loop` syncs), or after a process
+was killed:
 
 ```bash
 aws s3 sync runtime/ "s3://$ARTIFACTS_BUCKET/runs/$(date +%Y%m%d-%H%M)/" \
@@ -437,8 +420,9 @@ aws s3 sync runtime/ "s3://$ARTIFACTS_BUCKET/runs/$(date +%Y%m%d-%H%M)/" \
   --include "loop*.log"
 ```
 
-**e. Capture the sensor, when a run calls for it** (OMNI-35; a release that
-has `scripts/capture_sensor.py`, so from `v0.4.0`). Not part of the loop, and
+**e. Capture the sensor, when a run calls for it** (OMNI-35). A scheduled run
+captures into the bucket's canonical trace itself (OMNI-214,
+`docs/SENSOR_RUNBOOK.md`); this is for a run by hand. Not part of the loop, and
 independent of its cycles. The first capture downloads EIA's public
 `PET.zip` (about 56 MB, no key) and backfills every declared series; it prints
 what it received, appended and refused (exit 1 can still have appended, see
@@ -473,8 +457,7 @@ Every change is appended to `runtime/operator_audit.jsonl`, which step 5d
 syncs. `pause` idles the loop without exiting; to stop it outright, reattach
 (`tmux new-session -A -s sis`), press `q` if the pane is scrolled back, then
 Ctrl-C, and wait for `[loop] stopped` (the loop finishes the cycle in flight
-first). Closing the tmux session or its pane also stops the loop, the same way,
-from `v0.3.3`; before that it kills it on the spot.
+first). Closing the tmux session or its pane also stops the loop, the same way.
 
 **One loop at a time, and no `nohup`.** tmux already keeps the loop alive when
 a session drops; `nohup` inside it only hides the loop from the stop above
@@ -484,9 +467,8 @@ a session drops; `nohup` inside it only hides the loop from the stop above
 pgrep -af 'main.py'      # must print nothing
 ```
 
-Two loops on one box would not share the spend cap (M28). From `v0.3.7`
-a second `main.py` refuses to start (exit 3) and names the
-running one (OMNI-151).
+Two loops on one box would not share the spend cap (M28), so a second
+`main.py` refuses to start (exit 3) and names the running one (OMNI-151).
 
 **The operator console** stays bound to loopback on the box and is reached
 over port forwarding:
@@ -570,13 +552,9 @@ stays yours, the box becomes the task's.
    `amazon` as well as Canonical's account id: with the account id alone,
    the first trial's `RunInstances` was denied on the image (2026-10-25).
    The alias is AWS's own, which no ordinary account can publish under, so
-   it admits Amazon's and Canonical's images, not anyone's. **What the keys
-   can still reach:** `ssm:SendCommand` with `AWS-RunShellScript` runs any
-   command as root on the tagged box, whose role reads the run secret, so
-   whoever holds these keys can read the Anthropic, GitHub and Atlassian
-   credentials. The script never does; narrowing the keys to the runner's
-   own steps is L57 (OMNI-249). Changing the instance size means changing
-   the policy's `ec2:InstanceType` too, or the launch is denied.
+   it admits Amazon's and Canonical's images, not anyone's. Changing the
+   instance size means changing the policy's `ec2:InstanceType` too, or the
+   launch is denied. What the keys can still reach is below.
 
 An ephemeral run downloads OpenTofu 1.10.6 and refuses it unless its sha256 is
 the one pinned in the script. It keeps the box stack's state at
@@ -617,8 +595,9 @@ What it will not do:
 - **Touch a box that is not stopped** (`stopped`), or **any box at all that it
   did not build** (`ephemeral`). That box may be yours, so the run is refused
   (exit 3) and nothing changes. A second loop on the box is refused too (M28).
-- **Handle the run's credentials.** The box reads the Anthropic key from the
-  secret with its instance role, inside tmux, as in step 5a.
+- **Read the run's credentials.** The box reads the Anthropic key from the
+  secret with its instance role, inside tmux, as in step 5a. Its keys could,
+  though: see below.
 - **Merge or close a PR, apply or destroy the base, or re-seed a target.**
   Those stay yours. The base's OpenTofu state lives on the laptop. A new
   release needs only `--repo-ref` on an ephemeral run, and step 1 on a stopped
@@ -627,9 +606,11 @@ What it will not do:
 The caller's AWS keys get `infra/aws/scheduled_runner_policy.json` and
 nothing else. Everything in it is scoped to the one tagged instance, its role,
 its group and the artifacts bucket, apart from the read-only describes.
-`ssm:SendCommand` is a root shell on a box that can read the run's secret,
-and so is launching a box with that role. So keep the keys scoped to these
-grants, and do not add `ec2:ModifyInstanceAttribute`, which could rewrite a
+`ssm:SendCommand` with `AWS-RunShellScript` is a root shell on a box that can
+read the run's secret, and so is launching a box with that role: whoever holds
+these keys can read the Anthropic, GitHub and Atlassian credentials. Narrowing
+them to the runner's own steps is L57 (OMNI-249). Until then keep the keys
+scoped to these grants, and do not add `ec2:ModifyInstanceAttribute`, which could rewrite a
 box's user data. Nobody watches a scheduled run as it happens: the
 pager ([step 3](#3-confirm-the-pager-laptop--dont-click-the-link)) and the
 brakes (spend cap, breaker, max cycles, time limit) do, and every PR still
@@ -753,8 +734,11 @@ a debugging session nobody needs yet. Revisit when runs are routine.
 | `aws_sns_topic` + email subscription | the pager (OMNI-62) |
 | `aws_budgets_budget` | the infra-side spend alarm (80% and 100% of a monthly cap) |
 
-State stays local (`*.tfstate` is gitignored, like `terraform.tfvars`). One
-human, one box: a remote state backend is ceremony this doesn't need yet.
+The base stack's state stays local, on the laptop that applies it
+(`*.tfstate` is gitignored, like `terraform.tfvars`). The scheduled runs' box
+stack (`infra/aws/box`) keeps its state in the artifacts bucket instead, with a
+lock, because a task on another machine applies and destroys it
+([Scheduled runs](#scheduled-runs-omni-168-omni-169)).
 
 ### Which code runs
 
@@ -887,9 +871,8 @@ and no spend record.
 
 The most durable thing a run produces is the episodic log, "the dataset the
 system learns from" (CLAUDE.md). The instance is disposable; the log is not.
-From `v0.3.3` the loop syncs it itself (step 5d): every cycle, and when it
-stops. Before that, and for anything that is not `--loop`,
-sync by hand at the end of any session, as `ubuntu` (`ssm-user` has no
+The loop syncs it itself (step 5d): every cycle, and when it stops. For
+anything that is not `--loop`, sync by hand at the end of any session, as `ubuntu` (`ssm-user` has no
 checkout to sync):
 
 ```bash
@@ -934,8 +917,8 @@ Its header lists the few ways the container deliberately differs from EC2.
 ### Deliberately not in this milestone
 
 No always-on service, no autostart, no autoscaling, no multi-node Ray, no
-public operator frontend, no remote Terraform state, no NAT-gateway private
-subnet. The box sits in the default VPC with a public IP for *egress*; with
+public operator frontend, no remote state for the base stack, no NAT-gateway
+private subnet. The box sits in the default VPC with a public IP for *egress*; with
 zero ingress rules that is equivalent in exposure to a private subnet, and
 $32+ a month cheaper than the NAT gateway. Each of these becomes worth
 revisiting only when the thing it serves exists: an autonomous Level-4 loop, a
