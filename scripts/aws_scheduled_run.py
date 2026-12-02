@@ -218,6 +218,24 @@ _READ_BACK = ("from sis import sensor_trace; from sis.adapters_real import EIA_R
               "r, a = sensor_trace.read_back(sensor_trace.load(EIA_TRACE), EIA_RULES); "
               "print(len(r), 'readings and', len(a), 'stated absences read back')")
 
+# Where the canonical scored error series lives (OMNI-232). Fetched to the
+# jsonl store's own file, never into runtime/history/: holdout.history_events
+# reads every episodic*.jsonl there as cycle records.
+SERIES_KEY = "series/episodic_scored.jsonl"
+SERIES_PATH = "runtime/episodic_scored.jsonl"
+
+# Reads every row of the series back as a ScoredWeek (unknown keys dropped, as
+# the store does) and prints the count only: the rows hold licensed actuals.
+# Unlike the store's own reader it refuses a torn line, so a damaged file is
+# never written back. Inline for the same reason as _READ_BACK.
+_SERIES_READ_BACK = (
+    "import dataclasses, json, pathlib; from sis.episodic import ScoredWeek; "
+    "names = {f.name for f in dataclasses.fields(ScoredWeek)}; "
+    f"lines = [x for x in pathlib.Path('{SERIES_PATH}').read_text(encoding='utf-8')"
+    ".splitlines() if x.strip()]; "
+    "[ScoredWeek(**{k: v for k, v in json.loads(x).items() if k in names}) for x in lines]; "
+    "print(len(lines))")
+
 
 def trace_lines(run_id: str, contract: str) -> str:
     """Shell that captures EIA's week into the bucket's trace (OMNI-214). Never ends the run.
@@ -233,6 +251,15 @@ def trace_lines(run_id: str, contract: str) -> str:
     bucket's trace as it was, says why in the log and pages through the SNS
     topic: the loop's run goes on, since its contract judges on its own
     fixtures. Without ARTIFACTS_BUCKET (not an AWS box) it does nothing.
+
+    The scored error series the capture appends to (OMNI-232) is kept the same
+    way under :data:`SERIES_KEY`: fetched with its ETag before the capture, so
+    a new box scores only new weeks and revisions and the model-error trigger
+    judges the whole history; read back row by row; written back only if it
+    grew and the bucket still holds what was read, or created with
+    ``--if-none-match`` on the first run. A series that cannot be fetched is
+    never written back (this box's rows alone would replace the history), and
+    any failure pages and leaves the bucket's copy as it was.
     """
     if not _RUN_ID.match(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
@@ -292,7 +319,81 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
       capture_failed "capture_sensor.py exited $code (what it accepted was kept and written back)"
     fi
   }}
+  series_failed() {{
+    echo "[scheduled] scored series: $1; the bucket's series is unchanged" | tee -a "$log"
+    if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
+      aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \\
+          --subject "sis: the scored error series was not kept" \\
+          --message "Run {run_id}: $1. The loop's run goes on." >/dev/null 2>&1 \\
+        || echo "[scheduled] scored series: the page could not be sent" | tee -a "$log"
+    fi
+  }}
+  series_etag="" series_before=0 series_kept=0
+  fetch_series() {{
+    local err="$HOME/.sis-series.err"
+    mkdir -p "$(dirname {SERIES_PATH})"
+    if ! series_etag=$(aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key {SERIES_KEY} \\
+        --query ETag --output text 2>"$err"); then
+      series_etag=""
+      if grep -qE "Not Found|404" "$err"; then
+        series_kept=1
+        echo "[scheduled] scored series: none at s3://$ARTIFACTS_BUCKET/{SERIES_KEY} yet;" \\
+          "this run's scoring seeds it" | tee -a "$log"
+      else
+        series_failed "could not read the bucket's series: \\
+$(tr '\\n' ' ' < "$err" | tail -c 300); the model-error trigger sees only this box's scored weeks"
+      fi
+      return 0
+    fi
+    if ! aws s3api get-object --bucket "$ARTIFACTS_BUCKET" --key {SERIES_KEY} \\
+        --if-match "$series_etag" {SERIES_PATH} >/dev/null 2>"$err"; then
+      series_failed "could not fetch the series: $(tr '\\n' ' ' < "$err" | tail -c 300); \\
+the model-error trigger sees only this box's scored weeks"
+      return 0
+    fi
+    if ! series_before=$(poetry run python -c "{_SERIES_READ_BACK}" 2>"$err"); then
+      series_failed "the bucket's series does not read back: $(tail -n 1 "$err" | tail -c 300)"
+      return 0
+    fi
+    series_kept=1
+    echo "[scheduled] scored series: $series_before row(s) fetched from the bucket" | tee -a "$log"
+  }}
+  keep_series() {{
+    local err="$HOME/.sis-series.err" after
+    [ "$series_kept" = 1 ] || return 0
+    if [ ! -f {SERIES_PATH} ]; then
+      echo "[scheduled] scored series: nothing scored" | tee -a "$log"; return 0
+    fi
+    if ! after=$(poetry run python -c "{_SERIES_READ_BACK}" 2>"$err"); then
+      series_failed "the series does not read back after the capture: \\
+$(tail -n 1 "$err" | tail -c 300)"
+      return 0
+    fi
+    if [ "$after" -lt "$series_before" ]; then
+      series_failed "the series shrank from $series_before to $after row(s)"
+      return 0
+    fi
+    if [ "$after" -eq "$series_before" ]; then
+      echo "[scheduled] scored series: no new row(s), $after kept" | tee -a "$log"
+      return 0
+    fi
+    if [ -n "$series_etag" ]; then
+      set -- --if-match "$series_etag"
+    else
+      set -- --if-none-match '*'
+    fi
+    if ! aws s3api put-object --bucket "$ARTIFACTS_BUCKET" --key {SERIES_KEY} \\
+        --body {SERIES_PATH} "$@" >/dev/null 2>"$err"; then
+      series_failed "could not write the series back (changed in the bucket since it was read?): \\
+$(tr '\\n' ' ' < "$err" | tail -c 300)"
+      return 0
+    fi
+    echo "[scheduled] scored series: $series_before -> $after row(s), written back to the bucket" \\
+      | tee -a "$log"
+  }}
+  fetch_series
   capture_trace
+  keep_series
 fi
 """
 
