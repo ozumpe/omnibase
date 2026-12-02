@@ -37,7 +37,8 @@ def handles(workdir: pathlib.Path) -> Iterator[dict[str, Any]]:
     # actors when they are created.
     before = os.environ.get("SIS_TARGET_PATHS")
     os.environ["SIS_TARGET_PATHS"] = ",".join(
-        [*DEFAULT_TARGET_PATHS, str(workdir / "roman_broken.py")])
+        [*DEFAULT_TARGET_PATHS, str(workdir / "roman_broken.py"),
+         str(workdir / "roman_retrained.py")])
     ray.shutdown()
     try:
         yield org.bootstrap()
@@ -151,6 +152,36 @@ def test_a_built_feature_that_now_fails_its_spec_is_rebuilt(
     pr = ray.get(handles["Workspace"].get_pr.remote(result["pr_id"],
                                                     str(workdir / f"{name}.py")))
     assert pr.title.startswith(f"Build {name}: 1 step") and pr.artifact == _STUB
+
+
+def test_a_retrain_of_a_built_feature_proposes_rather_than_converging(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    # OMNI-237: the model-error trigger asks for a better model. A built one
+    # that passes its gates is where the retrain starts, not "nothing to build".
+    retrained = _STUB + "\n# retrained\n"
+    name = _register(handles, workdir, "roman_retrained", built=_STUB, answer=retrained)
+    plain = org.run_cycle(handles, "Roman numerals", "As specified.", contract_name=name)
+    assert plain["status"] == "no_gain" and plain["proposed"] is False
+    result = org.run_cycle(handles, "Roman numerals", "Retrain.", contract_name=name,
+                           retrain=True)
+    assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
+    assert result["proposed"] is True
+    pr = ray.get(handles["Workspace"].get_pr.remote(result["pr_id"],
+                                                    str(workdir / f"{name}.py")))
+    assert pr.artifact == retrained
+
+
+def test_a_retrain_that_proposes_the_built_module_again_is_no_change(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    name = _register(handles, workdir, "roman_same", built=_STUB)
+    result = org.run_cycle(handles, "Roman numerals", "Retrain.", contract_name=name,
+                           retrain=True)
+    assert result["proposed"] is True
+    assert result["reason"].startswith("no change: the retrain proposed the merged module"), \
+        result["reason"]
+    assert result["status"] not in ("verified_awaiting_human_merge", "error")
 
 
 def test_the_serve_canary_is_refused_for_a_feature(handles: dict[str, Any]) -> None:

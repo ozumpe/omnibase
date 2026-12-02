@@ -301,7 +301,10 @@ touch the code a rule is about. History (what changed when) belongs in
     next cycle, before anything is planned (OMNI-149): passing, it is the
     neutral `no_gain` ("already built"), filing nothing, so the loop's
     convergence stop ends the run; failing (its spec changed), the
-    reason starts a rebuild. No timings anywhere, and `--canary serve` is
+    reason starts a rebuild. A cycle the model-error trigger started is a
+    retrain (OMNI-237): it skips that check, the SWE proposes from the merged
+    module, and a proposal identical to it is `noop` ("no change"), judged by
+    no gate. No timings anywhere, and `--canary serve` is
     refused for a Class-2 contract.
   - **SLO gate** (`sis/slo.py`, OMNI-24): an optional latency *budget* from
     the spec (`FeatureContract.slo = DomainSLO(...)`), explicitly **not** a
@@ -378,7 +381,9 @@ touch the code a rule is about. History (what changed when) belongs in
     The wiring is `loop.RetrainBrake` (OMNI-231): `main.py --loop --loop-trigger
     model-error` asks it before each firing starts a cycle (a refused firing
     starts nothing and sends no error-budget page, since the stop has paged) and
-    records each cycle that ran through `serve(after_cycle=...)`. The basis is
+    records each cycle that asked for a proposal through
+    `serve(after_cycle=...)`; a refused cycle retrained nothing and is not
+    counted (OMNI-237). The basis is
     the contract's training split, its span and series (`loop.futility_basis`),
     so a rotation or a new input series starts a fresh count.
   - **A held-out set is replaced only by weeks no candidate has seen judged**

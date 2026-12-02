@@ -806,6 +806,7 @@ class SWE(Role):
         self, story_id: str, contract_name: str | None = None,
         output_limit: int | None = None,
         earlier: Sequence[Mapping[str, Any]] = (),
+        retrain: bool = False,
     ) -> dict[str, Any]:
         """One step of the story: propose, judge, commit, and open the PR when due.
 
@@ -814,6 +815,10 @@ class SWE(Role):
         *earlier* is what earlier runs' logs say was rejected
         (:func:`sis.feature.earlier_rejections`): a new box remembers it as if
         it had judged it itself (OMNI-189).
+        *retrain* is a cycle the model-error trigger started (OMNI-237): a
+        built feature that still passes its gates is not "nothing to build",
+        since lowering its error is the point; the result's ``proposed`` says
+        whether a proposal was asked for at all.
 
         **What the proposal cost is never lost** (OMNI-55, M16). The cost is
         known only here, and the driver learns it from the return value. So
@@ -826,11 +831,14 @@ class SWE(Role):
         paid: dict[str, Any] = {}
         proposer.reset_last_usage()  # a step that asks for no proposal reports none
         try:
-            result = self._implement(story_id, contract_name, paid, output_limit, earlier)
+            result = self._implement(story_id, contract_name, paid, output_limit, earlier,
+                                     retrain)
         except Exception as exc:  # noqa: BLE001 - reported with its cost, never lost
             if not paid:
                 raise
             result = self._failed_after_proposal(story_id, exc, paid)
+        # "proposing" is set once a proposal is asked for, and stays set.
+        result.setdefault("proposed", "proposing" in paid)
         if (usage := proposer.last_usage()) is not None:
             result["usage"] = usage  # token counts only, never text (OMNI-220)
         return result
@@ -873,6 +881,7 @@ class SWE(Role):
     def _implement(
         self, story_id: str, contract_name: str | None, paid: dict[str, Any],
         output_limit: int | None = None, earlier: Sequence[Mapping[str, Any]] = (),
+        retrain: bool = False,
     ) -> dict[str, Any]:
         # What this target is judged by — reference, inputs, margin. Resolved
         # FIRST, before any artifact is touched: a bad contract name is a
@@ -937,7 +946,14 @@ class SWE(Role):
             # changed. Passing, there is nothing to build, which is the target
             # converging (OMNI-138); failing, its reason starts the rebuild.
             standing = gauntlet.validate(current_source, contract=spec)
-            if standing.passed:
+            if standing.passed and retrain:
+                # The model-error trigger asks for a lower error, not a build
+                # (OMNI-237): the next step starts from the merged module.
+                feature = feature_mod.with_note(
+                    feature_mod.new_feature(feature_mod.feature_branch(story_id), story_id),
+                    "retrain: the merged module passes its gates, but its live error "
+                    "breached; propose one with a lower error")
+            elif standing.passed:
                 # Usually caught before planning (already_built); a plan made
                 # anyway is closed, not left In Progress (OMNI-149).
                 built = _built(spec, current_source)
@@ -945,9 +961,10 @@ class SWE(Role):
                     story_id, IssueStatus.DONE, f"Nothing to build: {built['reason']}"))
                 ray.get(self._sm.set_plan.remote(spec.name, None))
                 return built
-            feature = feature_mod.with_note(
-                feature_mod.new_feature(feature_mod.feature_branch(story_id), story_id),
-                f"the current module fails: {standing.reason}")
+            else:
+                feature = feature_mod.with_note(
+                    feature_mod.new_feature(feature_mod.feature_branch(story_id), story_id),
+                    f"the current module fails: {standing.reason}")
         baseline_sha = _sha(judged_against)
         if not revising and (feature is None or not feature["steps"]):
             # A step from the base: what earlier runs rejected against this
@@ -999,6 +1016,12 @@ class SWE(Role):
             # The head the review sent back, unchanged: nothing was revised.
             unchanged = verdict_mod.Verdict.of(
                 "noop", "no change: the revision is identical to the head the review sent back")
+            report = gauntlet.Result(passed=False, reason=unchanged.detail, verdict=unchanged)
+        elif retrain and building and candidate_sha == _sha(current_source):
+            # The merged module, proposed back: no retrain, and no held-out
+            # judgement spent on it (OMNI-237).
+            unchanged = verdict_mod.Verdict.of(
+                "noop", "no change: the retrain proposed the merged module unchanged")
             report = gauntlet.Result(passed=False, reason=unchanged.detail, verdict=unchanged)
         elif judged_before is not None:
             ray.get(self._ws.emit.remote("candidate.resubmitted", story_id=story_id,

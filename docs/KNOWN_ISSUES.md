@@ -226,6 +226,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-237] **H15 — A model-error retrain of a built twin ended as "already built" and still counted toward the futility stop**
 - [OMNI-223] **M40 — The benchmark accepted a candidate no faster than the baseline; one run's interval missed a bias that differs from run to run**
 - [OMNI-236] **H14 — A candidate's exception text on a held-out episode reached the log, Jira and the next prompt, and could keep it out of the holdout count**
 - [OMNI-240] **M43 — Once a workbench cycle no longer fit the budget, the loop polled on and paged CRITICAL on every tick**
@@ -463,5 +464,6 @@ None open.
 [OMNI-231]: https://olafzumpe.atlassian.net/browse/OMNI-231
 [OMNI-236]: https://olafzumpe.atlassian.net/browse/OMNI-236
 [OMNI-240]: https://olafzumpe.atlassian.net/browse/OMNI-240
+[OMNI-237]: https://olafzumpe.atlassian.net/browse/OMNI-237
 [OMNI-238]: https://olafzumpe.atlassian.net/browse/OMNI-238
 [OMNI-239]: https://olafzumpe.atlassian.net/browse/OMNI-239

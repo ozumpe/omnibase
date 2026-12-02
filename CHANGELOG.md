@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-237 (H15): a cycle the model-error trigger starts is a retrain. It
+  skips the "already built" shortcut, and the SWE proposes from the merged
+  twin; a proposal identical to it is "no change" and spends no held-out
+  judgement. The futility stop counts only retrains that asked for a
+  proposal, not refused or short-cut cycles.
+
 ## v0.10.1 — 2026-12-02
 
 First batch of the hardening cycle (epic OMNI-233): the benchmark decides over
