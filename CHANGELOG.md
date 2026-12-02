@@ -13,6 +13,16 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-84 (L40): CI installs the `analytics` (duckdb) and `ui` (panel) groups,
+  so the tests that `importorskip` them run instead of passing as skipped:
+  the duckdb episodic store and error series, the operator UI and the twin
+  viewer. `tests/test_ci_groups.py` keeps it so.
+- OMNI-231 (M42): the futility stop is wired. `--loop --loop-trigger
+  model-error` asks `sis.futility.Guard` before each retrain and records each
+  one that ran (`loop.RetrainBrake`, `serve(after_cycle=...)`), so a breach no
+  retrain can fix starts `brakes.futility_retrains` cycles, pages "likely
+  missing input" once and starts no more. `sis.admin futility` now counts
+  them. The basis is the contract's training split (span and series).
 - OMNI-217: the operator console and the twin viewer wear the "Twin, teal" brand
   (`sis/brand.py`, `frontend.themed`). The header carries the mark and the restart note,
   each section is a white card, and tier badges are in words (`locked here`,
@@ -20,12 +30,6 @@ release renames that heading to the new tag.
   Newsreader, Instrument Sans and IBM Plex Mono. The marks, favicon, avatar and the
   1280x640 social preview are under `docs/brand/`, written by
   `scripts/brand_assets.py`. A restyle only: no behaviour or copy changed.
-- OMNI-231 (M42): the futility stop is wired. `--loop --loop-trigger
-  model-error` asks `sis.futility.Guard` before each retrain and records each
-  one that ran (`loop.RetrainBrake`, `serve(after_cycle=...)`), so a breach no
-  retrain can fix starts `brakes.futility_retrains` cycles, pages "likely
-  missing input" once and starts no more. `sis.admin futility` now counts
-  them. The basis is the contract's training split (span and series).
 - OMNI-230: the error series scores the deployed twin, not the persistence
   stub. The predictor is the forecasting contract the run names (`--contract`
   on `capture_sensor.py` and `score_capture.py`; the AWS run passes its own),
