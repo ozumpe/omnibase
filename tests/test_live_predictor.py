@@ -95,6 +95,8 @@ def test_the_merged_twin_comes_before_the_checkout_and_the_stub(tmp_path: pathli
     (root / twin.entry_module).unlink()
     stub = error_series.resolve(twin, merged="  \n", root=root)
     assert stub.origin == "stub" and "stub" in stub.source
+    # Each asks when the contract's fixture asks (OMNI-239).
+    assert merged.ask_after == local.ask_after == stub.ask_after == twin.ask_after
 
 
 def test_the_live_predictor_reads_the_twin_from_the_base_branch() -> None:

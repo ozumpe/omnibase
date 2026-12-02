@@ -946,7 +946,10 @@ _calls = 0
 def sum_of_divisors(n: int) -> int:
     global _calls
     _calls += 1
-    if _calls > 400:
+    # The first worker answers DEFAULT_DIFF_TRIALS (300) differential calls,
+    # then timed ones; later runs' fresh workers only timed ones (OMNI-223).
+    # So this dies on the first timed call, whatever the batch size.
+    if _calls > 300:
         os._exit(0)
     total = 0
     for i in range(1, math.isqrt(n) + 1):
@@ -1002,9 +1005,10 @@ def test_the_benchmark_runs_the_candidate_in_a_worker_of_its_own(monkeypatch) ->
     fast = (PROJECT_ROOT / str(spec.stub_candidate_path)).read_text(encoding="utf-8")
     result = gauntlet.validate(fast, _BASELINE, baseline_source=baseline)
     assert result.passed, result.reason
-    # The interface gate's worker, then the benchmark's two. The acceptance
-    # gate's worker starts in its harness process (OMNI-146), unseen here.
-    assert started == [fast, fast, baseline]
+    # The interface gate's worker, then a fresh candidate/baseline pair for each
+    # of the benchmark's runs (OMNI-223). The acceptance gate's worker starts in
+    # its harness process (OMNI-146), unseen here.
+    assert started == [fast] + [fast, baseline] * gauntlet._BENCH_RUNS
 
 
 # --- OMNI-152 (KNOWN_ISSUES H7): no input is timed twice ---------------------

@@ -122,6 +122,11 @@ def test_a_new_box_does_not_judge_again_what_an_earlier_run_rejected(
     assert second["candidate_sha"] == first["candidate_sha"]
     assert second["reason"].startswith(first["reason"])
     assert "resubmitted" in second["reason"], "the same code is not judged again"
+    # As a field, not only as words in the reason (OMNI-236).
+    assert first["resubmitted"] is False and second["resubmitted"] is True
+    logged = new_box.events()[-1]
+    assert logged.resubmitted is True and not holdout.judged_holdout(logged)
+    assert earlier_box.events()[-1].resubmitted is False
     rerun = [e for e in ray.get(ws.events.remote()) if e.get("event") == "candidate.resubmitted"
              and e.get("story_id") == second["story_id"]]
     assert len(rerun) == 1, rerun

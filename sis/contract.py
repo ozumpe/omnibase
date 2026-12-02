@@ -24,6 +24,7 @@ property, made structural rather than incidental.
 
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import sys
 import types
@@ -227,8 +228,9 @@ DEFAULT_DIFF_TRIALS = 300
 
 # --- Benchmark measurement (OMNI-41) -----------------------------------------
 # The benchmark gate times candidate and baseline in *interleaved pairs* over
-# freshly generated inputs and decides on total cost, sum(candidate) /
-# sum(baseline), with a paired-bootstrap interval (gauntlet.benchmark_decision).
+# freshly generated inputs, split over short runs on fresh worker pairs, and
+# decides on each run's total cost, sum(candidate) / sum(baseline), combined
+# over runs (gauntlet.benchmark_runs_decision, OMNI-223).
 # These knobs are the measurement, not the pass mark: ``max_latency_ratio``
 # above is still what "better" means.
 #
@@ -258,8 +260,8 @@ DEFAULT_BENCH_SAMPLES = 99
 # candidate measuring as fast (see the regression test in
 # tests/test_adversarial.py).
 DEFAULT_BENCH_BATCH = 1
-# Two-sided coverage of the bootstrap interval on the total-time ratio. The
-# gate accepts only when the interval's upper end clears the margin.
+# Two-sided coverage of the interval on the total-time ratio (over runs, for
+# the gate). The gate accepts only when the interval's upper end clears the margin.
 DEFAULT_BENCH_CONFIDENCE = 0.95
 
 
@@ -468,6 +470,11 @@ class FeatureContract:
     # History the proposer may see and fit on (OMNI-205): all of it known before
     # the first held-out episode. No gate reads it.
     training: TrainingSplit | None = None
+    # For a forecast: how long after the week's value first became known its
+    # question is asked, as its fixture asks it (fixture_builder.Question).
+    # The live error series asks the same moment (OMNI-239), or it scores the
+    # model without an input its exam showed.
+    ask_after: datetime.timedelta = datetime.timedelta(0)
     # How many candidates the held-out backtests may judge before the loop
     # stops on this contract (OMNI-207, D5); None takes brakes.holdout_budget.
     # Raised by a human's edit here, never by the loop. See sis.holdout.
@@ -665,6 +672,9 @@ def ca_price_wholesale(index: str = CA_PRICE_WHOLESALE_INDEX) -> FeatureContract
         backtests=private_backtests(index, tolerance=0.15),
         skill=BacktestSkill(baseline="persistence", margin=0.10),
         training=_training(CA_PRICE_WHOLESALE_TRAINING),
+        # The LA spot price for Monday is known a day after the retail price
+        # (scripts/build_fixture.py asks then; a test holds the two equal).
+        ask_after=datetime.timedelta(days=1),
     )
 
 

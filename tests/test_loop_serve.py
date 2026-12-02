@@ -87,3 +87,22 @@ def test_serve_can_opt_out_of_the_gate(handles) -> None:  # type: ignore[no-unty
 
     assert consulted  # consulted despite green being occupied
     ray.get(handles["SelfModel"].set_slot.remote("green", None))
+
+
+def test_a_refused_cycle_ends_the_run_rather_than_paging_on(handles, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-240: a cycle the spend cap refused paged CRITICAL, and the loop
+    # polled on into the same refusal (and the same page) until max_cycles.
+    calls: list[int] = []
+
+    def refused(*args, **kwargs):  # type: ignore[no-untyped-def]
+        calls.append(1)
+        return {"status": "budget_denied"}
+
+    monkeypatch.setattr(org, "run_cycle", refused)
+    results = loop.serve(handles, lambda: loop.Work("x", "y"), interval_s=0.0, max_cycles=5,
+                         watch_merges=False, one_canary_in_flight=False)
+    assert [r["status"] for r in results] == ["budget_denied"]
+    assert calls == [1]
+    note = loop.budget_stop_note({"status": "budget_denied"})
+    assert note is not None and "budget_usd" in note
+    assert loop.budget_stop_note({"status": "rolled_back"}) is None

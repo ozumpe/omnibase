@@ -552,8 +552,16 @@ def build_script(
                 actual = canon.canonical(entry_fn(*args))
             except canon.NotPlainError as exc:
                 ok, detail = False, f"output is not a plain builtin value ({{exc}})"
+                if bt["split"] == "holdout":
+                    # The message names a type the candidate chose (OMNI-236).
+                    detail = "output is not a plain builtin value (held out: no detail shown)"
             except canon.CandidateRaised as exc:
                 ok, detail = False, str(exc)
+                if bt["split"] == "holdout":
+                    # The candidate wrote this message, and the class name, on a
+                    # held-out input: either can carry the answer it was given
+                    # into the log, Jira and the next prompt (OMNI-236, M31).
+                    detail = "the candidate raised (held out: no message shown)"
             else:
                 ok, detail = compare(actual, expected, bt["tolerance"])
                 if not ok and bt["split"] == "holdout":
