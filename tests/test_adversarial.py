@@ -946,7 +946,10 @@ _calls = 0
 def sum_of_divisors(n: int) -> int:
     global _calls
     _calls += 1
-    if _calls > 400:
+    # The first worker answers DEFAULT_DIFF_TRIALS (300) differential calls,
+    # then timed ones; later runs' fresh workers only timed ones (OMNI-223).
+    # So this dies on the first timed call, whatever the batch size.
+    if _calls > 300:
         os._exit(0)
     total = 0
     for i in range(1, math.isqrt(n) + 1):
