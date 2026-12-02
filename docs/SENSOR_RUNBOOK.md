@@ -205,6 +205,8 @@ poetry run python scripts/score_capture.py --trace PATH --from 2022-08-01
 - The question: when California's price for a week first became known, what
   is next week's price? The predictor never sees a value before its `known_at`.
 - Error is predicted minus actual, in $/gal. The summary gives bias, MAE, RMSE.
+- Each week is asked when the contract's fixture asks it (`ask_after`: a day
+  later for `ca_price_wholesale`, once the spot price is out; OMNI-239).
 - Climatology is the latest price plus the change, 52 weeks back, from that week to the next.
 - `prediction_error.py` asks `runtime/ca_price_persistence.py` (or the shipped
   stub); `--predictor PATH` names another. It runs in the sandbox, never in-process.

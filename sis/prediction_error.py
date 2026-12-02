@@ -207,6 +207,7 @@ def _absent_record(item: Absent) -> dict[str, Any]:
 def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: str = CALIFORNIA,
               start: datetime.datetime | None = None, end: datetime.datetime | None = None,
               lookback: datetime.timedelta = DEFAULT_LOOKBACK,
+              ask_after: datetime.timedelta = datetime.timedelta(0),
               clock: ReplayClock | None = None) -> list[Question]:
     """Every question a replay of these vintages asks, in the order it asks them.
 
@@ -214,7 +215,9 @@ def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: 
     end)``, ordered by that moment. *clock*, if given, is advanced to each one
     as it is asked, as :func:`sis.ports.replay` does for a reading. The state
     holds what was known then, back to *lookback* before the week asked about,
-    and climatology is computed from the same readings.
+    and climatology is computed from the same readings. *ask_after* moves the
+    moment each question is asked past its week's first vintage, as a
+    fixture's ``Question.ask_after`` does (OMNI-239).
     """
     readings, absent = tuple(readings), tuple(absent)
     first: dict[datetime.datetime, datetime.datetime] = {}
@@ -223,11 +226,14 @@ def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: 
             known = first.get(reading.event_time)
             first[reading.event_time] = reading.known_at if known is None \
                 else min(known, reading.known_at)
+    # The moment each week is asked: as its fixture asks it (OMNI-239). The
+    # check below still refuses one whose next week is known by then (M34).
+    asked_at = {week: known + ask_after for week, known in first.items()}
     weeks = sorted(first)
     latest = as_of(readings, absent, datetime.datetime.max.replace(tzinfo=datetime.UTC))
     now = {r.event_time: r.value for r in latest.readings if r.series == target}
     out: list[Question] = []
-    for week, at in sorted(first.items(), key=lambda item: (item[1], item[0])):
+    for week, at in sorted(asked_at.items(), key=lambda item: (item[1], item[0])):
         if (start is not None and at < start) or (end is not None and at >= end):
             continue
         if clock is not None:

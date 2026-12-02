@@ -24,6 +24,7 @@ property, made structural rather than incidental.
 
 from __future__ import annotations
 
+import datetime
 import importlib.util
 import sys
 import types
@@ -469,6 +470,11 @@ class FeatureContract:
     # History the proposer may see and fit on (OMNI-205): all of it known before
     # the first held-out episode. No gate reads it.
     training: TrainingSplit | None = None
+    # For a forecast: how long after the week's value first became known its
+    # question is asked, as its fixture asks it (fixture_builder.Question).
+    # The live error series asks the same moment (OMNI-239), or it scores the
+    # model without an input its exam showed.
+    ask_after: datetime.timedelta = datetime.timedelta(0)
     # How many candidates the held-out backtests may judge before the loop
     # stops on this contract (OMNI-207, D5); None takes brakes.holdout_budget.
     # Raised by a human's edit here, never by the loop. See sis.holdout.
@@ -666,6 +672,9 @@ def ca_price_wholesale(index: str = CA_PRICE_WHOLESALE_INDEX) -> FeatureContract
         backtests=private_backtests(index, tolerance=0.15),
         skill=BacktestSkill(baseline="persistence", margin=0.10),
         training=_training(CA_PRICE_WHOLESALE_TRAINING),
+        # The LA spot price for Monday is known a day after the retail price
+        # (scripts/build_fixture.py asks then; a test holds the two equal).
+        ask_after=datetime.timedelta(days=1),
     )
 
 

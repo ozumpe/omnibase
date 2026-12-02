@@ -230,6 +230,7 @@ None open.
 - [OMNI-236] **H14 — A candidate's exception text on a held-out episode reached the log, Jira and the next prompt, and could keep it out of the holdout count**
 - [OMNI-240] **M43 — Once a workbench cycle no longer fit the budget, the loop polled on and paged CRITICAL on every tick**
 - [OMNI-238] **M44 — After a 53-week ISO year (2020, 2026) a whole year had no climatology, so the skill trigger went silent**
+- [OMNI-239] **M45 — The live error series asked the wholesale twin a day before its fixture does, without that week's spot price**
 - [OMNI-231] **M42 — The futility stop was never called, so a model-error breach could start retrains without end**
 - [OMNI-224] **M41 — Each "already built" re-check of an unchanged, merged module used up a holdout judgement**
 - [OMNI-218] **M37 — The proposer's output limit was too small for its own thinking**
@@ -463,3 +464,4 @@ None open.
 [OMNI-236]: https://olafzumpe.atlassian.net/browse/OMNI-236
 [OMNI-240]: https://olafzumpe.atlassian.net/browse/OMNI-240
 [OMNI-238]: https://olafzumpe.atlassian.net/browse/OMNI-238
+[OMNI-239]: https://olafzumpe.atlassian.net/browse/OMNI-239
