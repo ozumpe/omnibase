@@ -325,6 +325,8 @@ touch the code a rule is about. History (what changed when) belongs in
     that far below the baseline's. A per-episode tolerance cannot separate the
     two, because both miss a jump week alike. The baseline runs in the harness
     on its own copy of the arguments, and a rejection shows neither error (M31).
+    Nor anything the candidate wrote on a held-out episode: its exception's
+    message and class name are replaced by a fixed sentence (OMNI-236, H14).
     Its first user is `ca_price_wholesale` (OMNI-163): next week's California
     price from the LA spot price, stocks and the season, judged on every week
     from 2020 (each within 15%, and a mean absolute error at least 10% below
@@ -338,7 +340,8 @@ touch the code a rule is about. History (what changed when) belongs in
     record carries the digest of the held-out fixture (`holdout_digest`), and
     `holdout.judged_holdout` decides whether the backtest gate gave a verdict:
     a pass, a backtest rejection or anything after it counts; a rejection at an
-    earlier gate, a harness fault at or before the backtest, a resubmission and
+    earlier gate, a harness fault at or before the backtest, a resubmission
+    (the row's `resubmitted` field, never the reason's words, OMNI-236) and
     a cycle with no candidate do not; a timeout, tampering or exception that
     may have reached it counts (an over-count only stops sooner). Each
     candidate (`candidate_sha`) counts once per fixture (`holdout.counts`,

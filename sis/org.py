@@ -1164,6 +1164,7 @@ def run_cycle(
                             "spec_id": spec_id, "story_id": story_id,
                             "candidate_sha": impl.get("candidate_sha"),
                             "baseline_sha": impl.get("baseline_sha"),
+                            "resubmitted": impl.get("resubmitted"),
                             "breaker_bug_id": breaker_bug_id,
                             "economics": ray.get(ceo.economics.remote()),
                             "provenance": ray.get(sm.provenance.remote())}, cost_usd)
@@ -1193,6 +1194,7 @@ def run_cycle(
                             "spec_id": spec_id, "story_id": story_id,
                             "candidate_sha": impl.get("candidate_sha"),
                             "baseline_sha": impl.get("baseline_sha"),
+                            "resubmitted": impl.get("resubmitted"),
                             "bug_id": bug_id, "breaker_bug_id": breaker_bug_id,
                             "economics": ray.get(ceo.economics.remote()),
                             "provenance": ray.get(sm.provenance.remote())}, cost_usd)

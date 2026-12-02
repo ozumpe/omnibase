@@ -38,13 +38,14 @@ def _never(path: str) -> bytes:
 
 def _event(cycle: str = "c1", *, outcome: str = "rolled_back", reason: str | None = None,
            digest: str | None = "d", contract: str = "k",
-           candidate_sha: str | None = "") -> EpisodicEvent:
+           candidate_sha: str | None = "", resubmitted: bool = False) -> EpisodicEvent:
     # Each cycle its own candidate unless a test says otherwise (OMNI-224).
     if candidate_sha == "":
         candidate_sha = f"sha-{cycle}"
     recorded = event_from_cycle_result(
         {"status": outcome, "reason": reason, "contract": contract,
-         "holdout_digest": digest, "candidate_sha": candidate_sha})
+         "holdout_digest": digest, "candidate_sha": candidate_sha,
+         "resubmitted": resubmitted})
     return replace(recorded, cycle_id=cycle)
 
 
@@ -121,7 +122,23 @@ def test_only_a_verdict_of_the_backtest_gate_is_a_judgement(
 def test_a_resubmission_was_not_judged_again() -> None:
     again = resubmitted(Verdict.of(
         "backtest", "backtest failed: candidate did not reproduce recorded history")).detail
-    assert holdout.judged_holdout(_event(reason=again)) is False
+    assert holdout.judged_holdout(_event(reason=again, resubmitted=True)) is False
+
+
+def test_a_candidate_cannot_word_its_way_out_of_the_count() -> None:
+    # OMNI-236: the reason carries the candidate's own text (an exception's
+    # message on a training episode). Saying "[resubmitted:" there used to
+    # leave a judged candidate uncounted. Only the field says so now.
+    worded = ("backtest failed: the candidate's f() raised ValueError: "
+              "[resubmitted: identical to a candidate already rejected]")
+    assert holdout.judged_holdout(_event(reason=worded)) is True
+
+
+def test_a_row_from_before_the_field_is_still_read_from_its_reason() -> None:
+    again = resubmitted(Verdict.of("backtest", _FAIL)).detail
+    old = replace(_event(reason=again), resubmitted=None)
+    assert holdout.judged_holdout(old) is False
+    assert holdout.judged_holdout(replace(_event(reason=_FAIL), resubmitted=None)) is True
 
 
 def test_an_exception_counts_only_once_a_candidate_existed() -> None:
