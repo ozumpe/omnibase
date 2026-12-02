@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from sis import gauntlet, llm, org, proposer, workbench
+from sis import config, gauntlet, llm, org, proposer, workbench
 from sis.backtest import Backtest, load_training
 from sis.contract import ROMAN, SUM_OF_DIVISORS, FeatureContract
 from sis.paths import PROJECT_ROOT
@@ -271,3 +271,16 @@ def test_run_output_is_quoted_and_clipped() -> None:
 def test_a_cycle_with_the_workbench_reserves_its_spend_limit() -> None:
     assert org.workbench_estimate_usd(1.5) > 1.5
     assert org.workbench_estimate_usd(1.5) < 1.5 + org.DEFAULT_ESTIMATE_USD
+
+
+def test_the_loop_polls_with_what_the_cycle_will_reserve(monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-240: the poll checked $0.60 while a workbench cycle reserved about
+    # $1.6, so with less than that left every tick was refused and paged.
+    monkeypatch.setenv("SIS_PROPOSER", "claude")
+    wide = org.reserved_usd(_spec())
+    assert wide > org.DEFAULT_ESTIMATE_USD
+    assert wide == org.workbench_estimate_usd(
+        float(config.get("proposer.workbench_spend_usd")), llm.configured_model())
+    assert org.reserved_usd(ROMAN) == org.DEFAULT_ESTIMATE_USD, "no training split"
+    monkeypatch.setenv("SIS_PROPOSER", "stub")
+    assert org.reserved_usd(_spec()) == org.DEFAULT_ESTIMATE_USD

@@ -226,6 +226,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-240] **M43 — Once a workbench cycle no longer fit the budget, the loop polled on and paged CRITICAL on every tick**
 - [OMNI-231] **M42 — The futility stop was never called, so a model-error breach could start retrains without end**
 - [OMNI-224] **M41 — Each "already built" re-check of an unchanged, merged module used up a holdout judgement**
 - [OMNI-218] **M37 — The proposer's output limit was too small for its own thinking**
@@ -455,3 +456,4 @@ None open.
 [OMNI-222]: https://olafzumpe.atlassian.net/browse/OMNI-222
 [OMNI-224]: https://olafzumpe.atlassian.net/browse/OMNI-224
 [OMNI-231]: https://olafzumpe.atlassian.net/browse/OMNI-231
+[OMNI-240]: https://olafzumpe.atlassian.net/browse/OMNI-240

@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-240 (M43): the loop's poll checks the budget against what the next cycle
+  will reserve (`org.planned_estimate_usd`, the workbench's reservation
+  included), not a flat $0.60, and a cycle the spend cap refuses ends the run.
+  Before, with less than a workbench cycle (about $1.6) left of the weekly
+  budget, every tick was refused and paged CRITICAL until `max_cycles`.
+
 ## v0.10.0 — 2026-12-02
 
 Phase B (epic OMNI-194) is complete on the box: the error series scores the

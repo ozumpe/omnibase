@@ -530,7 +530,9 @@ touch the code a rule is about. History (what changed when) belongs in
   the real cost. The estimate (`org.DEFAULT_ESTIMATE_USD`) must cover a
   proposal and its review both run to their token limits
   (`proposer.output_limit`, `review.MAX_TOKENS`) on the default model; a test
-  pins it, so raising a limit means raising the estimate (OMNI-218).
+  pins it, so raising a limit means raising the estimate (OMNI-218). A
+  workbench cycle reserves more (`org.reserved_usd`); the loop's poll checks
+  the same figure, and a refused cycle ends the run with one page (OMNI-240).
   **A cut-off proposal is retried once, reserved like a cycle of its own**
   (OMNI-219): the driver charges the cut-off call, reserves
   `org.retry_estimate_usd` for the retry at `proposer.retry_output_limit`
