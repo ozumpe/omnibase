@@ -115,6 +115,19 @@ def holdout_stop_note(result: Mapping[str, Any]) -> str | None:
             + (f" ({used} judgement(s))" if used is not None else ""))
 
 
+def budget_stop_note(result: Mapping[str, Any]) -> str | None:
+    """Why the loop stops after a cycle the spend cap refused, else None. Pure.
+
+    The cycle already paged (CRITICAL). Before OMNI-240 the loop polled on,
+    and each later tick was refused and paged again, until max_cycles: the
+    poll checked a smaller estimate than the cycle reserves. Nothing changes
+    the budget inside a run, so one refusal ends it.
+    """
+    if result.get("status") != "budget_denied":
+        return None
+    return "the spend cap refused the next cycle (brakes.budget_usd)"
+
+
 def stop_alert(tick: Tick, cycles_run: int) -> tuple[str, str] | None:
     """The page a loop stop needs, as (title, body), or None. Pure (OMNI-62).
 
@@ -673,7 +686,9 @@ def serve(
 
     def poll() -> Tick:
         econ = ray.get(ceo.economics.remote())  # read-only; no telemetry side effects
-        budget_ok = econ["spent_usd"] + estimate <= econ["budget_usd"]
+        # What the cycle will reserve, the workbench's included (OMNI-240).
+        budget_ok = econ["spent_usd"] + org.planned_estimate_usd(handles, None, estimate) \
+            <= econ["budget_usd"]
         breaker_open = bool(ray.get(ceo.breaker_open.remote()))
         paused = ray.get(ceo.pause_reason.remote()) is not None
         held_by = None
@@ -738,9 +753,9 @@ def serve(
         statuses.append(str(result.get("status")))
         if artifact_sync.due(len(statuses), sync_every):
             sync_artifacts(sync, workspace, final=False)
-        if (note := holdout_stop_note(result)) is not None:
+        if (note := holdout_stop_note(result) or budget_stop_note(result)) is not None:
             # Refused before any spend, and already paged by run_cycle: every
-            # later cycle on this contract would be refused too (OMNI-207).
+            # later cycle would be refused too (OMNI-207, OMNI-240).
             spent_note[0] = note
             stop.set()
         elif converged(statuses, after):

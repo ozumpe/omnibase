@@ -250,19 +250,20 @@ def _monday(year: int, week: int) -> datetime.datetime:
 
 
 def test_climatology_is_the_latest_value_plus_the_mean_seasonal_change() -> None:
-    # Week 40 to 41 rose 0.10 in 2019 and 0.30 in 2020; 2021 sits at 4.00.
-    values = {_monday(2019, 40): 3.00, _monday(2019, 41): 3.10,
-              _monday(2020, 40): 2.00, _monday(2020, 41): 2.30,
-              _monday(2021, 40): 4.00}
-    assert prediction_error.climatology(values, _monday(2021, 40)) == pytest.approx(4.20)
+    # Week 40 to 41 rose 0.10 in 2022 and 0.30 in 2023; 2024 sits at 4.00.
+    # (No 53-week ISO year among them: see the OMNI-238 tests for that.)
+    values = {_monday(2022, 40): 3.00, _monday(2022, 41): 3.10,
+              _monday(2023, 40): 2.00, _monday(2023, 41): 2.30,
+              _monday(2024, 40): 4.00}
+    assert prediction_error.climatology(values, _monday(2024, 40)) == pytest.approx(4.20)
     # Only the latest year if asked for one.
-    assert prediction_error.climatology(values, _monday(2021, 40), years=1) \
+    assert prediction_error.climatology(values, _monday(2024, 40), years=1) \
         == pytest.approx(4.30)
     # No earlier year with the pair, or no value for the week: no forecast.
-    assert prediction_error.climatology(values, _monday(2019, 40)) is None
-    assert prediction_error.climatology(values, _monday(2021, 41)) is None
-    gap = {_monday(2020, 40): 2.0, _monday(2020, 43): 2.5, _monday(2021, 40): 4.0}
-    assert prediction_error.climatology(gap, _monday(2021, 40)) is None
+    assert prediction_error.climatology(values, _monday(2022, 40)) is None
+    assert prediction_error.climatology(values, _monday(2024, 41)) is None
+    gap = {_monday(2023, 40): 2.0, _monday(2023, 43): 2.5, _monday(2024, 40): 4.0}
+    assert prediction_error.climatology(gap, _monday(2024, 40)) is None
 
 
 def test_skill_is_one_minus_the_ratio_of_maes() -> None:
@@ -369,21 +370,41 @@ def test_climatology_sees_only_what_the_predictor_is_shown() -> None:
     assert moved == plain
 
 
-def test_after_a_53_week_year_last_years_week_is_out_of_reach() -> None:
-    # ISO 2020 has 53 weeks, so a 2021 week's twin is 53 weeks back, outside
-    # the 52 shown: no climatology, as the predictor could not see it either.
+def test_after_a_53_week_year_the_season_is_still_in_reach() -> None:
+    # OMNI-238: ISO 2020 and 2026 have 53 weeks, so the same ISO week a year
+    # back is 53 weeks away, outside the 52 shown. Matched by ISO week, every
+    # week of 2021 (and from 2027-01-04, of 2027) had no climatology and no
+    # skill, and the skill trigger went silent. Matched 52 weeks back, it has.
+    # (2027 itself is pinned below, without a trace: the release calendar
+    # the replay reads does not reach it yet.)
+    year = 2021
     prices: dict[datetime.date, float] = {}
-    for year in (2020, 2021):
-        start = datetime.date.fromisocalendar(year, 32, 1)
-        for i in range(6):
+    for y in (year - 1, year):
+        start = datetime.date.fromisocalendar(y, 1 if y == year else 2, 1)
+        for i in range(8):
             prices[start + datetime.timedelta(weeks=i)] = round(4.0 + 0.05 * i, 3)
-    asked = prediction_error.questions(*read_back(_trace(prices), EIA_RULES))
-    assert [q.climatology for q in asked if q.week.year == 2021] == [None] * 6
-    wide = prediction_error.questions(*read_back(_trace(prices), EIA_RULES),
-                                      lookback=datetime.timedelta(weeks=60))
-    # Shown 60 weeks, it learns from 2020 (the last week has no pair to learn from).
-    assert [q.climatology is not None for q in wide if q.week.year == 2021] \
-        == [True] * 5 + [False]
+    asked = [q for q in prediction_error.questions(*read_back(_trace(prices), EIA_RULES))
+             if q.week.year == year]
+    assert len(asked) == 8
+    # The last week asked has no later week a year back to learn the change from.
+    assert [q.climatology is not None for q in asked] == [True] * 7 + [False]
+    # The change it learns is the same week of the season, a year back.
+    first = asked[0]
+    assert first.climatology == pytest.approx(_shown(first)[first.week] + 0.05)
+
+
+def test_the_same_week_a_year_back_is_52_weeks_back() -> None:
+    week = datetime.datetime(2027, 1, 4, tzinfo=datetime.UTC)   # ISO 2027-W01
+    then = week - prediction_error.SEASON
+    seen = {then: 4.0, then + datetime.timedelta(weeks=1): 4.2, week: 5.0}
+    assert prediction_error.climatology(seen, week) == pytest.approx(5.2)
+    # A reading a day off still counts; one a week off is another week.
+    shifted = {then + datetime.timedelta(days=1): 4.0,
+               then + datetime.timedelta(days=8): 4.2, week: 5.0}
+    assert prediction_error.climatology(shifted, week) == pytest.approx(5.2)
+    assert prediction_error.climatology(
+        {then - datetime.timedelta(weeks=1): 4.0, then + datetime.timedelta(weeks=1): 4.2,
+         week: 5.0}, week) is None
 
 
 def test_skipped_weeks_stay_out_of_the_skill() -> None:
@@ -547,3 +568,24 @@ def test_a_wrong_predictor_fails_acceptance() -> None:
              "    return 4.0\n")
     result = gauntlet.validate(wrong, contract=CA_PRICE_PERSISTENCE)
     assert not result.passed
+
+
+def test_a_question_waits_as_long_as_its_fixture_does() -> None:
+    # OMNI-239: the wholesale fixture asks a day after the retail price is
+    # known, once the LA spot price is out; the live series asked at once,
+    # scoring the twin without an input its exam showed.
+    plain = prediction_error.questions(*_readings())
+    later = prediction_error.questions(*_readings(), ask_after=datetime.timedelta(days=1))
+    assert [q.week for q in later] == [q.week for q in plain]
+    for before, after in zip(plain, later, strict=True):
+        assert after.at == before.at + datetime.timedelta(days=1)
+        assert after.state["as_of"] == after.at.isoformat()
+        assert after.actual == before.actual and after.skip == before.skip
+
+
+def test_the_contract_asks_when_its_fixture_asks() -> None:
+    import scripts.build_fixture as build
+    from sis.contract import ca_price_wholesale
+
+    assert ca_price_wholesale().ask_after == \
+        build.FIXTURES["ca_price_wholesale"].question.ask_after > datetime.timedelta(0)

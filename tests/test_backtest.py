@@ -599,7 +599,9 @@ def test_a_candidate_that_raises_on_a_recorded_input_fails_the_backtest(
     expect = _write_expect(tmp_path / "e.json", 12)
     spec = replace(
         default_contract(),
-        backtests=(Backtest(name="six", fixture=fixture, expect=expect),),
+        # A training episode: its message may be shown (a held-out one's may
+        # not, see the next test).
+        backtests=(Backtest(name="six", fixture=fixture, expect=expect, split=Split.TRAIN),),
     )
     ctx = _ctx(
         tmp_path, spec,
@@ -612,6 +614,40 @@ def test_a_candidate_that_raises_on_a_recorded_input_fails_the_backtest(
     assert not result.reason.startswith("harness"), result.reason
     assert "did not reproduce recorded history" in result.reason
     assert "IndexError" in result.reason and "past the table" in result.reason
+
+
+# A candidate that puts its held-out input (or anything derived from it) into
+# its exception's message or its class name (OMNI-236).
+_RAISES_ITS_INPUT = (
+    "def sum_of_divisors(n: int) -> int:\n"
+    "    kind = type(f'Leak_{n}_4417', (ValueError,), {})\n"
+    "    raise kind(f'bad input {n * 1000 + 4417}')\n"
+)
+_RETURNS_ITS_INPUT = (
+    "def sum_of_divisors(n: int) -> int:\n"
+    "    return type(f'Leak_{n}_4417', (), {})()\n"
+)
+
+
+@pytest.mark.parametrize("source", [_RAISES_ITS_INPUT, _RETURNS_ITS_INPUT],
+                         ids=["raises", "not-plain"])
+def test_a_held_out_failure_shows_nothing_the_candidate_wrote(
+    tmp_path: pathlib.Path, source: str,
+) -> None:
+    # OMNI-236: the comparator's detail was redacted on held-out episodes
+    # (M31), but an exception's message and a type's name were not. Both are
+    # the candidate's text, written with the held-out input in hand, and the
+    # reason reaches the log, Jira and the next prompt.
+    fixture = _write_fixture(tmp_path / "f.json", [6])
+    expect = _write_expect(tmp_path / "e.json", 12)
+    spec = replace(default_contract(),
+                   backtests=(Backtest(name="six", fixture=fixture, expect=expect),))
+    result = gauntlet._gate_backtest(_ctx(tmp_path, spec, candidate_source=source))
+    assert result is not None and not result.passed
+    assert not result.reason.startswith("harness"), result.reason
+    assert gate_from_reason(result.reason) == "backtest"
+    assert "six" in result.reason and "held out" in result.reason
+    assert "4417" not in result.reason and "Leak" not in result.reason, result.reason
 
 
 # --- beating a baseline on average (OMNI-163) -------------------------------

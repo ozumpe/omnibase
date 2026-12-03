@@ -567,7 +567,8 @@ form that stays meaningful as the model improves.
 to the next over up to five earlier years, from the as-of view; the report carries the skill
 against it. The triggers themselves are OMNI-196/197.*
 → *Climatology sees only what the predictor is shown (L77, OMNI-222): the same 52-week view,
-so one earlier year, or none after a 53-week ISO year. A lead built on history the model is
+so one earlier year, matched 52 weeks back rather than by ISO week, which a
+53-week year put out of view (OMNI-238). A lead built on history the model is
 never shown is not headroom a code change could capture.*
 → *The two decisions are built (OMNI-196, `sis/model_error.py`): an error budget on a
 window's MAE and a floor on its skill, separate rules and separate streaks, both sustained

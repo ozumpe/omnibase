@@ -1044,6 +1044,10 @@ class SWE(Role):
                     # What it was judged against, for a later run on another box
                     # (OMNI-189). Not a revision's: its verdict answered a review.
                     "baseline_sha": None if revising else baseline_sha,
+                    # Not judged again (OMNI-127), as a field: the holdout
+                    # budget must not read it from the reason, which carries
+                    # the candidate's own text (OMNI-236).
+                    "resubmitted": judged_before is not None,
                     # Nothing beats the base: the target has converged (OMNI-138).
                     "no_gain": feature_mod.finds_no_gain(started, judged)}
 

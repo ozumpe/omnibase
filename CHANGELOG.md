@@ -13,6 +13,51 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+## v0.10.1 — 2026-12-02
+
+First batch of the hardening cycle (epic OMNI-233): the benchmark decides over
+short runs on fresh workers (OMNI-223), and four fixes from the 2026-12-02
+external review. A held-out failure no longer shows the candidate's own text,
+and a resubmission is a typed field (OMNI-236). A refused cycle ends the loop
+instead of paging on every tick (OMNI-240). Climatology survives the 53-week
+2026 (OMNI-238). The live error series asks when the fixture asks
+(OMNI-239).
+
+- OMNI-223 (M40): the benchmark decides over five short runs, each on a fresh
+  pair of sandbox workers, instead of one run's paired bootstrap. Each run
+  scores its total-time ratio; the median run score must clear the margin, and
+  a Student-t interval over the run scores must confirm it. One run's
+  worker-lifetime bias had let a candidate about 13% slower pass in roughly one
+  run in four to eight. The reducer is a pure function passed in (median now,
+  minimum later if wanted); no config option. Same total sample budget.
+- OMNI-236 (H14): on a held-out episode the backtest gate no longer shows what
+  the candidate wrote. An exception's message and class name, and the type named
+  in a "not a plain value" failure, are replaced by a fixed sentence, as the
+  comparator's detail already was (M31): the candidate wrote them with the
+  held-out input in hand, and the reason reaches the episodic log, Jira and the
+  next proposer prompt. A resubmission (OMNI-127) is now a field on the cycle's
+  episodic row (`resubmitted`), and the holdout budget reads that field instead
+  of looking for "[resubmitted:" in a reason the candidate can write. Rows from
+  before the field are still read from their reason.
+- OMNI-240 (M43): the loop's poll checks the budget against what the next cycle
+  will reserve (`org.planned_estimate_usd`, the workbench's reservation
+  included), not a flat $0.60, and a cycle the spend cap refuses ends the run.
+  Before, with less than a workbench cycle (about $1.6) left of the weekly
+  budget, every tick was refused and paged CRITICAL until `max_cycles`.
+- OMNI-238 (M44): climatology finds "the same week last year" 52 weeks back
+  (`prediction_error.SEASON`), not by ISO week. ISO 2026 has 53 weeks, so from
+  2027-01-04 last year's ISO week would be 53 weeks back, outside the 52-week
+  view the predictor and climatology share: all of 2027 would have had no
+  climatology and no skill, and the skill trigger would have gone silent (as
+  2021 did after 53-week 2020). Skill figures for weeks after a 53-week year
+  change; others are the same.
+- OMNI-239 (M45): the live error series asks each week when the contract's
+  fixture does (`FeatureContract.ask_after`, a day after the retail price for
+  `ca_price_wholesale`, once the LA spot price is out). It asked at once, so
+  since OMNI-230 it scored the twin without that week's spot price, its error
+  looked worse than on the exam, and it could trip the breach trigger. A test
+  holds the contract and `scripts/build_fixture.py` to the same delay.
+
 ## v0.10.0 — 2026-12-02
 
 Phase B (epic OMNI-194) is complete on the box: the error series scores the

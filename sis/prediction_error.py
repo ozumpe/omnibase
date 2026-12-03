@@ -9,11 +9,13 @@ that could (a test holds it to that).
 **Climatology** (OMNI-195, the baseline D9's skill trigger measures against)
 is asked every question too, on the host, never in a sandbox, and from exactly
 the readings the predictor is shown: the same as-of view, back to the same
-*lookback*. It is the latest value plus the mean change from the same ISO week
-to the next in up to :data:`CLIMATOLOGY_YEARS` earlier years that view holds
-(:func:`climatology`). With the default 52-week lookback that is the year
-before, and after a 53-week ISO year not even that: last year's week is 53
-weeks back, out of the predictor's sight and so out of the baseline's. A
+*lookback*. It is the latest value plus the mean change from the week 52
+weeks earlier to the one after it, in up to :data:`CLIMATOLOGY_YEARS` earlier
+years that view holds (:func:`climatology`). With the default 52-week lookback
+that is the year before. Not the same ISO week: after a 53-week ISO year (2020,
+2026) that is 53 weeks back, out of the predictor's sight, and a whole year
+had no climatology and no skill (OMNI-238). Fifty-two weeks is the same week
+of the season to within two days a year. A
 seasonal change rather than a seasonal level, so a market that moved a dollar
 since last year is not forecast to move back. A week with no earlier year in
 the view has no climatology, and no skill is claimed for it. The
@@ -49,6 +51,7 @@ how it is judged.
 
 from __future__ import annotations
 
+import bisect
 import datetime
 import math
 from collections.abc import Callable, Iterable, Sequence
@@ -62,6 +65,9 @@ from sis.sensor_input import Absent
 
 CALIFORNIA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
 DEFAULT_LOOKBACK = datetime.timedelta(weeks=52)
+# How far back climatology looks for "the same week last year": 52 weeks, not
+# the same ISO week, which is 53 weeks back after a 53-week year (OMNI-238).
+SEASON = datetime.timedelta(weeks=52)
 HORIZON = datetime.timedelta(weeks=1)
 # How many earlier years climatology averages the seasonal change over: enough
 # to smooth one odd year, few enough to follow a market whose seasons changed.
@@ -156,20 +162,19 @@ def climatology(values: dict[datetime.datetime, float], week: datetime.datetime,
 
     *values* is the target series as a model may see it (an as-of view):
     ``event_time -> value``. The forecast is *week*'s value plus the mean
-    change from the same ISO week to the following one over up to *years*
-    earlier years that have both. None when *week* has no value or no earlier
-    year has the pair. Pure: what it may see is the caller's to limit.
+    change from the week *n* times :data:`SEASON` earlier (within
+    ``_NEXT_WEEK_SLACK``) to the following one, for *n* up to *years*, over
+    the earlier years that have both. None when *week* has no value or no
+    earlier year has the pair. Pure: what it may see is the caller's to limit.
     """
     current = values.get(week)
     if current is None:
         return None
-    by_iso = {(day.isocalendar().year, day.isocalendar().week): day for day in values}
     ordered = sorted(values)
     position = {day: i for i, day in enumerate(ordered)}
-    iso = week.isocalendar()
     changes: list[float] = []
     for back in range(1, years + 1):
-        then = by_iso.get((iso.year - back, iso.week))
+        then = _nearest(ordered, week - back * SEASON)
         if then is None or position[then] + 1 >= len(ordered):
             continue
         after = ordered[position[then] + 1]
@@ -179,6 +184,15 @@ def climatology(values: dict[datetime.datetime, float], week: datetime.datetime,
     if not changes:
         return None
     return current + sum(changes) / len(changes)
+
+
+def _nearest(ordered: Sequence[datetime.datetime],
+             day: datetime.datetime) -> datetime.datetime | None:
+    """The entry of *ordered* nearest *day*, if within ``_NEXT_WEEK_SLACK``. Pure."""
+    at = bisect.bisect_left(ordered, day)
+    near = [ordered[i] for i in (at - 1, at) if 0 <= i < len(ordered)]
+    best = min(near, key=lambda d: abs(d - day), default=None)
+    return best if best is not None and abs(best - day) <= _NEXT_WEEK_SLACK else None
 
 
 def _record(reading: Reading) -> dict[str, Any]:
@@ -193,6 +207,7 @@ def _absent_record(item: Absent) -> dict[str, Any]:
 def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: str = CALIFORNIA,
               start: datetime.datetime | None = None, end: datetime.datetime | None = None,
               lookback: datetime.timedelta = DEFAULT_LOOKBACK,
+              ask_after: datetime.timedelta = datetime.timedelta(0),
               clock: ReplayClock | None = None) -> list[Question]:
     """Every question a replay of these vintages asks, in the order it asks them.
 
@@ -200,7 +215,9 @@ def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: 
     end)``, ordered by that moment. *clock*, if given, is advanced to each one
     as it is asked, as :func:`sis.ports.replay` does for a reading. The state
     holds what was known then, back to *lookback* before the week asked about,
-    and climatology is computed from the same readings.
+    and climatology is computed from the same readings. *ask_after* moves the
+    moment each question is asked past its week's first vintage, as a
+    fixture's ``Question.ask_after`` does (OMNI-239).
     """
     readings, absent = tuple(readings), tuple(absent)
     first: dict[datetime.datetime, datetime.datetime] = {}
@@ -209,11 +226,14 @@ def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: 
             known = first.get(reading.event_time)
             first[reading.event_time] = reading.known_at if known is None \
                 else min(known, reading.known_at)
+    # The moment each week is asked: as its fixture asks it (OMNI-239). The
+    # check below still refuses one whose next week is known by then (M34).
+    asked_at = {week: known + ask_after for week, known in first.items()}
     weeks = sorted(first)
     latest = as_of(readings, absent, datetime.datetime.max.replace(tzinfo=datetime.UTC))
     now = {r.event_time: r.value for r in latest.readings if r.series == target}
     out: list[Question] = []
-    for week, at in sorted(first.items(), key=lambda item: (item[1], item[0])):
+    for week, at in sorted(asked_at.items(), key=lambda item: (item[1], item[0])):
         if (start is not None and at < start) or (end is not None and at >= end):
             continue
         if clock is not None:

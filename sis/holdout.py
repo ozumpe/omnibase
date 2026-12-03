@@ -129,7 +129,13 @@ def judged_holdout(event: EpisodicEvent) -> bool:
     happened is not recorded.
     """
     reason = (event.reject_reason or "").lower()
-    if _RESUBMITTED in reason:
+    if event.resubmitted is None:
+        # A row from before the field (OMNI-236): only its reason can say.
+        # A newer row's reason is not asked: it carries the candidate's own
+        # text, which could say "[resubmitted:" to stay uncounted.
+        if _RESUBMITTED in reason:
+            return False
+    elif event.resubmitted:
         return False
     if event.outcome in ACCEPTED_OUTCOMES:
         return True
