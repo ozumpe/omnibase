@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-242: the weekly AWS run starts cycles only on a sustained model error
+  (`--loop-trigger model-error`), and ends at the first tick that starts
+  nothing (new `loop.stop_when_idle`, off by default) instead of polling
+  until its time limit. A week without a breach runs capture and scoring
+  only.
+
 - OMNI-210 (L78): a docs drift pass. The docs no longer contradict the code
   or each other on the loop's trigger, the first gated contract, Phase A/B
   status or the benchmark rule; `docs/SERVE_CANARY.md` and

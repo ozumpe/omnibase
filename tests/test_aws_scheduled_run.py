@@ -66,6 +66,9 @@ def test_the_runner_follows_step_5_with_the_docker_sandbox_and_the_cap() -> None
     assert ("main.py --contract roman --brakes-breaker-threshold 5 --loop --loop-max-cycles 7"
             in script)
     assert "tee -i -a" in script
+    # Phase B on the box (OMNI-242): only a sustained model error starts a
+    # cycle, and the run ends at the first tick that starts nothing.
+    assert "--loop-trigger model-error --loop-stop-when-idle true" in script
     # check_connections comes before the loop, and its failure ends the run.
     assert script.index("check_connections.py --deep") < script.index("main.py --contract")
     # Its lines reach the report, so a failed preflight says which check failed.

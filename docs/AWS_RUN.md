@@ -387,7 +387,7 @@ the episodic log, its state, the operator audit and the console log
 (`runtime/loop.log`, from step c) to
 `s3://<bucket>/runs/<start time>/` after every cycle
 (`loop.artifact_sync_every`), and once more when it stops for any reason:
-converged, breaker, `--loop-max-cycles`, Ctrl-C, or a crash. It ends with
+converged, breaker, `--loop-max-cycles`, nothing to do (`loop.stop_when_idle`), Ctrl-C, or a crash. It ends with
 `[sis] artifacts synced to s3://… (episodic.jsonl, …, run.json)`. A killed
 process or a replaced box loses at most the cycle in flight. A slow or failing
 bucket prints `[sis] WARNING: artifacts not synced …` and the loop carries on.
@@ -581,7 +581,10 @@ holdout budget reads as cycle records), then
 `check_connections.py --deep` (a failure of any of the others
 ends the run before any spend; it checks the Anthropic key and model too,
 OMNI-82), then
-`main.py … --loop --loop-max-cycles 10`, teed to `runtime/loop.log` between a
+`main.py … --loop --loop-max-cycles 10 --loop-trigger model-error
+--loop-stop-when-idle true` (OMNI-242: a cycle starts only on a sustained
+model error, and the loop stops at the first tick that starts nothing, so a
+week without a breach runs no cycle), teed to `runtime/loop.log` between a
 `[scheduled] <run id> start` and `exit` line. It reads this run's part of the
 log every minute, presses Ctrl-C in the pane once when the loop holds for a PR
 (it would only wait for you) or after `--limit-minutes` (60), gives the loop 15
