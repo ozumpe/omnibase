@@ -13,7 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
-- OMNI-247: CI has a `sandbox-docker` job. It builds `Dockerfile.gauntlet`
+- OMNI-248 (L80): `sis.admin pause|resume|reset-breaker|status` work with no
+  loop running: they change or read the saved CEO state, under the run lock,
+  as the CEO would. The viewer shows a forecast note as plain text. The
+  2018-2026 release calendar dates PADD 5 utilisation with the rest of the
+  Weekly Petroleum Status Report, so a fixture rebuild or rotation is no
+  longer refused. The docs no longer name the AWS account or a personal email.
+
+- OMNI-247 (L79): CI has a `sandbox-docker` job. It builds `Dockerfile.gauntlet`
   and runs the 39 docker-marked tests with `--require-docker`, so a missing
   image fails the job instead of skipping every docker test as before. The
   `test` check now waits for it. Ruff moves from 0.6 to 0.17 (target py314;
@@ -641,7 +648,7 @@ end: a real Claude proposer in the docker sandbox, real Confluence, Jira and
 GitHub artifacts (`TES-43`…`TES-53`), three cycles all rejected by the
 benchmark gate with tight intervals (ratios 1.34 / 0.93 / 1.04), the breaker
 tripping on the third, $0.107 of a $1.00 budget. Artifacts in
-`s3://sis-first-run-artifacts-696644743351/runs/20260927-0007/`.
+`s3://sis-first-run-artifacts-<account-id>/runs/20260927-0007/`.
 
 - OMNI-121 (H5): the run optimised the default contract, not `sort`.
 - OMNI-122 (H6): the pager preflight passed with 0 confirmed SNS

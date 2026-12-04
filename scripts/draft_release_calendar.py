@@ -11,9 +11,10 @@ day it was actually released (``sis/fixture_builder.py``), and that day comes
 from a checked calendar. This drafts one for OMNI-163's fixture, from public
 sources (no key):
 
-- **Stocks** (``PET.WGTSTP51.W``): EIA's Weekly Petroleum Status Report
-  archive, whose links name each release and whose second column names the
-  week it ended.
+- **Stocks and refinery utilisation** (``PET.WGTSTP51.W``,
+  ``PET.W_NA_YUP_R50_PER.W``): EIA's Weekly Petroleum Status Report archive,
+  whose links name each release and whose second column names the week it
+  ended. Both are in the same report, so they share its dates (OMNI-248).
 - **Retail prices** (the four ``EMM_EPMRR`` series), from two sources: ALFRED's
   release dates for release 183, the Gasoline and Diesel Fuel Update (a
   Monday's price maps to the first release on or after it), and ALFRED's
@@ -83,7 +84,10 @@ MANIFEST = "sources.json"
 CLAIM = "CI, sources sha256:"
 _PER_REQUEST = 12       # ALFRED draws at most 12 lines in one graph, so 12 per CSV
 
-STOCKS = ("PET.WGTSTP51.W",)
+# Every series of the Weekly Petroleum Status Report a fixture shows: one
+# release, one set of dates. PADD 5 utilisation joined for the refinery-outage
+# events (OMNI-227); without it a rebuild that shows it is refused (OMNI-248).
+STOCKS = ("PET.WGTSTP51.W", "PET.W_NA_YUP_R50_PER.W")
 RETAIL = ("PET.EMM_EPMRR_PTE_SCA_DPG.W", "PET.EMM_EPMRR_PTE_Y05LA_DPG.W",
           "PET.EMM_EPMRR_PTE_Y05SF_DPG.W", "PET.EMM_EPMRR_PTE_NUS_DPG.W")
 SPOT = ("PET.EER_EPMRR_PF4_Y05LA_DPG.D",)

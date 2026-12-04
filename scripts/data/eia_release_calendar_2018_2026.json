@@ -8,7 +8,8 @@
   "wpsr": {
    "name": "Weekly Petroleum Status Report",
    "series": [
-    "PET.WGTSTP51.W"
+    "PET.WGTSTP51.W",
+    "PET.W_NA_YUP_R50_PER.W"
    ],
    "source": "https://www.eia.gov/petroleum/supply/weekly/archive/ (each link names the release; the next column names the week's last day)",
    "releases": {

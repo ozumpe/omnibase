@@ -68,7 +68,7 @@ Already done if you have run this before; skip to
    ```
 4. **Set the alert address** (laptop). The file is gitignored:
    ```bash
-   echo 'alert_email = "olaf.zumpe@gmail.com"' > infra/aws/terraform.tfvars
+   echo 'alert_email = "you@example.com"' > infra/aws/terraform.tfvars
    ```
 
 ### Before every run: a target with room left
@@ -936,4 +936,4 @@ The run-by-run history (runs #1 to #7, 2026-08 to 2026-09-30) was removed on
 2026-11-10: each finding it recorded became a Jira ticket and a CHANGELOG
 line. The full text is in git history (`git show 0a86c58:docs/AWS_RUN.md`).
 Results of the scheduled runs are in the episodic logs under
-`s3://sis-first-run-artifacts-696644743351/runs/`.
+`s3://sis-first-run-artifacts-<account-id>/runs/`.
