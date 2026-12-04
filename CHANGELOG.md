@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-245 (M48): a gate keeps the first 4 MiB of each output stream and
+  drains the rest, so a candidate's output cannot fill the host's memory. A
+  docker sandbox gets `--memory-swap` equal to `--memory` and a 64 MiB
+  file-size limit on its one writable mount.
+
 - OMNI-243 (M47): `sis/serving.py` is FORBIDDEN, like `sis/serve_cloud.py`: it
   holds the replica's env scrub, its sandbox settings and the CanaryRouter.
 

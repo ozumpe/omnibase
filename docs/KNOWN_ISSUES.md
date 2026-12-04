@@ -223,6 +223,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
 - [OMNI-243] **M47 — `sis/serving.py` (the replica env scrub, sandbox settings and CanaryRouter) was only STRICT, while `sis/serve_cloud.py` was FORBIDDEN**
 - [OMNI-241] **M46 — The futility stop counted a retrain in the log twice, so a box that fetched its own uploaded log could stop retraining early**
 - [OMNI-210] **L78 — The docs contradicted the code: the vision doc's status and first-contract section, the loop's trigger in README/DESIGN/RUNBOOK, two stale comments in `sis/gauntlet.py`**
@@ -469,5 +470,6 @@ None open.
 [OMNI-210]: https://olafzumpe.atlassian.net/browse/OMNI-210
 [OMNI-241]: https://olafzumpe.atlassian.net/browse/OMNI-241
 [OMNI-243]: https://olafzumpe.atlassian.net/browse/OMNI-243
+[OMNI-245]: https://olafzumpe.atlassian.net/browse/OMNI-245
 [OMNI-238]: https://olafzumpe.atlassian.net/browse/OMNI-238
 [OMNI-239]: https://olafzumpe.atlassian.net/browse/OMNI-239
