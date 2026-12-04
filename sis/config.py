@@ -414,6 +414,13 @@ SCHEMA: tuple[Key, ...] = (
         "adapters.artifacts_bucket; a killed process or a replaced box loses at "
         "most this many. 0 syncs only when the loop stops (OMNI-140)."),
 
+    Key("loop", "stop_when_idle", ConfigTier.SOFT, Kind.BOOL, False,
+        "SIS_LOOP_STOP_WHEN_IDLE",
+        "Stop the loop at the first tick that starts no cycle (an operator's "
+        "pause still idles): a batch run, such as the weekly AWS run with the "
+        "model-error trigger, ends instead of polling for a breach that may be "
+        "weeks away (OMNI-242). Off: the loop idles and polls every interval."),
+
     # What starts a cycle in --loop mode (OMNI-197). Strict, unlike the pacing
     # above: the model-error trigger decides when LLM budget is spent.
     Key("loop", "trigger", ConfigTier.STRICT, Kind.STR, "repeat",
@@ -945,6 +952,7 @@ class LoopConfig:
     review_max_rounds: int
     converged_after: int
     artifact_sync_every: int
+    stop_when_idle: bool
     trigger: str
 
 

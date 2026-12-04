@@ -202,11 +202,17 @@ def run_loop(
     stop_event: threading.Event | None = None,
     sleep: Callable[[float], None] | None = None,
     on_stop: Callable[[Tick, int], None] | None = None,
+    stop_when_idle: bool = False,
 ) -> list[dict[str, Any]]:
     """Drive cycles until a stop condition. Returns the results of cycles run.
 
     Everything time/Ray-shaped is injected, so this is fully unit-testable and
     always terminates: pass ``max_cycles`` and/or a pre-set ``stop_event``.
+
+    ``stop_when_idle`` ends the loop at the first tick that starts no work and
+    is not an operator's pause: a batch run (the weekly AWS run with the
+    model-error trigger, OMNI-242) ends instead of polling for a breach that
+    may be weeks away. A pause still idles, since a resume is expected.
 
     ``on_stop`` is called with the tick that made :func:`decide` return STOP
     and the number of cycles run — not on ``max_cycles`` or a stop event, which
@@ -230,6 +236,8 @@ def run_loop(
             assert tick.work is not None  # decide() guarantees this
             results.append(run_cycle(tick.work))
             cycles += 1
+        elif stop_when_idle and not tick.paused:
+            break
         do_sleep(interval_s)
     return results
 
@@ -630,6 +638,7 @@ def serve(
     artifacts: Callable[[], ArtifactSync | None] | None = None,
     artifact_sync_every: int | None = None,
     after_cycle: Callable[[Work, Mapping[str, Any]], None] | None = None,
+    stop_when_idle: bool | None = None,
 ) -> list[dict[str, Any]]:
     """Run the loop against a live actor org, with graceful SIGINT/SIGTERM stop.
 
@@ -667,6 +676,8 @@ def serve(
 
     ``after_cycle`` is told each cycle that ran and its result, before the
     next poll: the model-error trigger's futility record (:class:`RetrainBrake`).
+
+    ``stop_when_idle`` (default ``loop.stop_when_idle``): see :func:`run_loop`.
     """
     import ray
 
@@ -677,6 +688,8 @@ def serve(
              else int(config.config().loop.converged_after))
     sync_every = (artifact_sync_every if artifact_sync_every is not None
                   else int(config.config().loop.artifact_sync_every))
+    idle_stops = (stop_when_idle if stop_when_idle is not None
+                  else bool(config.config().loop.stop_when_idle))
     sync = (artifacts or artifact_sync.from_config)()
     ceo = handles["CEO"]
     self_model = handles["SelfModel"]
@@ -784,7 +797,8 @@ def serve(
 
     try:
         results = run_loop(poll, run_cycle, interval_s=interval_s,
-                           max_cycles=max_cycles, stop_event=stop, on_stop=on_stop)
+                           max_cycles=max_cycles, stop_event=stop, on_stop=on_stop,
+                           stop_when_idle=idle_stops)
         econ = ray.get(ceo.economics.remote())
         if converged_note[0] is not None:
             # A human decides what to optimise next; the loop is not broken, so

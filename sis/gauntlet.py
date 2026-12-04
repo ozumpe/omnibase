@@ -229,6 +229,10 @@ def _docker_args(tmpdir: str, env: dict[str, str], image: str, name: str,
         # still reaches the caller; only `docker logs` is lost.
         "--log-driver", "none",
         "--memory", str(config.get("sandbox.memory")),
+        # No swap beyond --memory, and no file larger than the cap on the one
+        # writable mount, which is on the host's disk (OMNI-245).
+        "--memory-swap", str(config.get("sandbox.memory")),
+        "--ulimit", f"fsize={SANDBOX_FILE_BYTES}:{SANDBOX_FILE_BYTES}",
         "--cpus", str(config.get("sandbox.cpus")),
         *(("--cpuset-cpus", cpuset) if cpuset is not None else ()),
         *_mounts(tmpdir, env.get("HOME")),
@@ -368,6 +372,57 @@ def _timeout_seconds() -> float:
     return seconds
 
 
+# What a gate keeps of one stream, and the largest file a docker sandbox may
+# write (OMNI-245). Gate output is a verdict token and a short report; a
+# candidate printing more is cut, and the stream is still drained so it never
+# blocks on a full pipe.
+SANDBOX_OUTPUT_BYTES = 4 * 1024 * 1024
+SANDBOX_FILE_BYTES = 64 * 1024 * 1024
+_CUT_NOTE = "\n[sis: output cut at {limit} bytes]"
+
+
+def _drain(stream: Any, kept: list[bytes], limit: int) -> None:
+    """Read *stream* to its end, keeping its first *limit* bytes in *kept*."""
+    size = 0
+    while chunk := stream.read(65536):
+        if size < limit:
+            kept.append(chunk[:limit - size])
+        size += len(chunk)
+    if size > limit:
+        kept.append(_CUT_NOTE.format(limit=limit).encode())
+    stream.close()
+
+
+def _bounded_run(cmd: list[str], *, timeout: float, limit: int = SANDBOX_OUTPUT_BYTES,
+                 **popen: Any) -> subprocess.CompletedProcess[str]:
+    """``subprocess.run(capture_output=True, text=True)`` keeping *limit* bytes per stream.
+
+    Raises :class:`subprocess.TimeoutExpired` like ``run`` does, after killing
+    the process. Decoding replaces what is not UTF-8 rather than raising.
+    """
+    import threading
+
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                          **popen) as proc:
+        out: list[bytes] = []
+        err: list[bytes] = []
+        readers = [threading.Thread(target=_drain, args=(proc.stdout, out, limit), daemon=True),
+                   threading.Thread(target=_drain, args=(proc.stderr, err, limit), daemon=True)]
+        for reader in readers:
+            reader.start()
+        try:
+            code = proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            raise
+        finally:
+            for reader in readers:
+                reader.join(timeout=5)
+    return subprocess.CompletedProcess(cmd, code, b"".join(out).decode("utf-8", "replace"),
+                                       b"".join(err).decode("utf-8", "replace"))
+
+
 def _timeout_result(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
     return subprocess.CompletedProcess(
         cmd, 124, "", f"gauntlet sandbox timed out after {timeout:g}s"
@@ -396,15 +451,13 @@ def _run(
         cmd = _docker_args(tmpdir, env, image, name) + ["python", *inner[1:]]
         try:
             # docker isolates env/cwd itself; don't leak the host's.
-            return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+            return _bounded_run(cmd, timeout=timeout)
         except subprocess.TimeoutExpired:
             _docker_kill(name)  # SIGKILL hit the client, not the container
             return _timeout_result(cmd, timeout)
     cmd = [sys.executable, *inner[1:]]
     try:
-        return subprocess.run(
-            cmd, capture_output=True, text=True, timeout=timeout, cwd=tmpdir, env=env
-        )
+        return _bounded_run(cmd, timeout=timeout, cwd=tmpdir, env=env)
     except subprocess.TimeoutExpired:
         return _timeout_result(cmd, timeout)
 

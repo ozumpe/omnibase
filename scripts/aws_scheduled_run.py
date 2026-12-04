@@ -411,6 +411,9 @@ def runner_script(cfg: RunConfig) -> str:
     if cfg.breaker_threshold is not None:
         flags += f" --brakes-breaker-threshold {cfg.breaker_threshold}"
     flags += f" --loop --loop-max-cycles {cfg.max_cycles}"
+    # Phase B on the box (OMNI-242): a cycle starts only on a sustained model
+    # error, and the run ends at the first tick that starts nothing.
+    flags += " --loop-trigger model-error --loop-stop-when-idle true"
     start, end = start_marker(cfg.run_id), exit_marker(cfg.run_id)
     fetch = (private_fixture_lines(cfg.contract, end) + history_lines(end)
              + trace_lines(cfg.run_id, cfg.contract))

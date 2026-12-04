@@ -66,6 +66,9 @@ def test_the_runner_follows_step_5_with_the_docker_sandbox_and_the_cap() -> None
     assert ("main.py --contract roman --brakes-breaker-threshold 5 --loop --loop-max-cycles 7"
             in script)
     assert "tee -i -a" in script
+    # Phase B on the box (OMNI-242): only a sustained model error starts a
+    # cycle, and the run ends at the first tick that starts nothing.
+    assert "--loop-trigger model-error --loop-stop-when-idle true" in script
     # check_connections comes before the loop, and its failure ends the run.
     assert script.index("check_connections.py --deep") < script.index("main.py --contract")
     # Its lines reach the report, so a failed preflight says which check failed.
@@ -973,6 +976,20 @@ def test_both_stacks_build_the_box_from_one_module() -> None:
     assert "from = aws_instance.sis" in base   # the human's existing state moves, not replaces
     assert "default     = true" in (_INFRA / "variables.tf").read_text().split(
         'variable "create_instance"')[1]
+
+
+def test_the_box_writes_only_where_a_run_writes() -> None:
+    # OMNI-246: never the private fixtures (specs/) or the box stack's state (tofu/).
+    import re
+
+    base = (_INFRA / "main.tf").read_text()
+    write = base.split('Sid    = "WriteRunArtifacts"')[1].split("Sid")[0]
+    assert re.search(r'Action = "s3:PutObject"', write)
+    keys = set(re.findall(r'artifacts\.arn\}/([^"]*)"', write))
+    assert keys == {"runs/*", "traces/*", "series/*"}
+    assert sr.TRACE_KEY.startswith("traces/") and sr.SERIES_KEY.startswith("series/")
+    read = base.split('Sid      = "ReadArtifacts"')[1].split("Sid")[0]
+    assert "PutObject" not in read
 
 
 def test_the_box_stack_keeps_locked_state_in_s3() -> None:

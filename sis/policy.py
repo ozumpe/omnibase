@@ -126,6 +126,10 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     "sis/adapters.py",        # RequiresHumanApproval guardrails (in-memory)
     "sis/adapters_real.py",   # RequiresHumanApproval guardrails (real)
     "sis/serve_cloud.py",     # same guardrail, plus the green-replica env scrub
+    # What a Serve replica runs and with which environment (OMNI-243): the env
+    # scrub, the sandbox settings a replica forwards to its worker, and the
+    # CanaryRouter, the only place a live paired sample is recorded.
+    "sis/serving.py",
     # The configuration schema and the file it renders. Every knob above is
     # reachable from here — the sandbox mode, the spend brakes, this module's
     # own target list — so a loop able to write either one could widen the SOFT

@@ -113,9 +113,21 @@ def improved(before: float | None, after: float | None, min_improvement: float) 
 
 
 def _since_reset(events: Iterable[EpisodicEvent], contract: str) -> list[EpisodicEvent]:
-    """The contract's futility records after its latest reset, in time order."""
-    own = sorted((e for e in events if e.contract == contract and e.outcome in OUTCOMES),
-                 key=lambda e: e.ts)
+    """The contract's futility records after its latest reset, in time order.
+
+    Each record once (``cycle_id``), as the holdout tally counts (OMNI-241): a
+    box that kept its own log also fetches the copy it uploaded, and a retrain
+    counted twice would stop retraining early.
+    """
+    seen: set[str] = set()
+    unique = []
+    for event in events:
+        if event.contract != contract or event.outcome not in OUTCOMES \
+                or event.cycle_id in seen:
+            continue
+        seen.add(event.cycle_id)
+        unique.append(event)
+    own = sorted(unique, key=lambda e: e.ts)
     last = max((i for i, e in enumerate(own) if e.outcome == FUTILITY_RESET), default=-1)
     return own[last + 1:]
 

@@ -13,6 +13,35 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-246 (M50): the box's instance role may write only under `runs/`,
+  `traces/` and `series/` in the artifacts bucket, never `specs/` (the private
+  fixtures) or `tofu/` (the box stack's state). It reads as before. Takes
+  effect when the base stack is applied from your Mac.
+
+- OMNI-244 (M49): the agent review's rules also flag a private or unsafe
+  module member (`dataclasses.sys`, `random._os`, `from random import _os`),
+  `attrgetter`/`methodcaller` with a private or computed name, an I/O builtin
+  named without a call (`g = open`), a relative import, and a dunder named in
+  a string outside a docstring (`"{0.__class__}".format`).
+
+- OMNI-245 (M48): a gate keeps the first 4 MiB of each output stream and
+  drains the rest, so a candidate's output cannot fill the host's memory. A
+  docker sandbox gets `--memory-swap` equal to `--memory` and a 64 MiB
+  file-size limit on its one writable mount.
+
+- OMNI-243 (M47): `sis/serving.py` is FORBIDDEN, like `sis/serve_cloud.py`: it
+  holds the replica's env scrub, its sandbox settings and the CanaryRouter.
+
+- OMNI-241 (M46): the futility stop counts each record once by `cycle_id`,
+  as the holdout tally does, so a retrain in the log twice no longer brings
+  the stop forward.
+
+- OMNI-242: the weekly AWS run starts cycles only on a sustained model error
+  (`--loop-trigger model-error`), and ends at the first tick that starts
+  nothing (new `loop.stop_when_idle`, off by default) instead of polling
+  until its time limit. A week without a breach runs capture and scoring
+  only.
+
 - OMNI-210 (L78): a docs drift pass. The docs no longer contradict the code
   or each other on the loop's trigger, the first gated contract, Phase A/B
   status or the benchmark rule; `docs/SERVE_CANARY.md` and

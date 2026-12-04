@@ -32,6 +32,7 @@ import ast
 import difflib
 import json
 import re
+import sys
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -115,9 +116,47 @@ def _top_imports(tree: ast.AST) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+        elif isinstance(node, ast.ImportFrom) and node.level:
+            # A relative import reaches a sibling module, which no allowlist
+            # can vouch for (OMNI-244).
+            names.add("." * node.level + (node.module or ""))
+        elif isinstance(node, ast.ImportFrom) and node.module:
             names.add(node.module.split(".")[0])
     return names
+
+
+def _module_aliases(tree: ast.AST) -> set[str]:
+    """The names an ``import`` binds to a module (``import random as r`` binds ``r``)."""
+    return {alias.asname or alias.name.split(".")[0]
+            for node in ast.walk(tree) if isinstance(node, ast.Import)
+            for alias in node.names}
+
+
+def _unsafe_member(name: str) -> bool:
+    """A module member that is a way out: private, or another module not on the allowlist.
+
+    ``dataclasses.sys`` and ``random._os`` reach ``sys`` and ``os`` through a
+    module that is itself safe to import (OMNI-244).
+    """
+    if _is_dunder(name):
+        return name not in PLAIN_DUNDERS
+    return name.startswith("_") or (name in sys.stdlib_module_names
+                                     and name not in SAFE_MODULES)
+
+
+def _docstrings(tree: ast.AST) -> set[int]:
+    """``id()`` of each docstring constant: prose, not a name the code uses."""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+                and isinstance(body[0].value, ast.Constant):
+            found.add(id(body[0].value))
+    return found
+
+
+_DUNDER_IN_TEXT = re.compile(r"__[A-Za-z0-9_]+__")
+_NAME_GETTERS = frozenset({"attrgetter", "methodcaller"})
 
 
 def _called_names(tree: ast.AST) -> set[str]:
@@ -132,7 +171,33 @@ def _is_dunder(name: str) -> bool:
 def _indirect_reaches(tree: ast.AST) -> set[str]:
     """Ways to a builtin that name no import and call no I/O builtin by name."""
     found: set[str] = set()
+    modules = _module_aliases(tree)
+    docstrings = _docstrings(tree)
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
     for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in IO_CALLS and id(node) not in called:
+            found.add(f"names {node.id} without calling it")  # g = open; g(...)
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                and node.value.id in modules and not _is_dunder(node.attr) \
+                and _unsafe_member(node.attr):
+            found.add(f"reaches {node.value.id}.{node.attr}")
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            for alias in node.names:
+                if node.module != "__future__" and _unsafe_member(alias.name):
+                    found.add(f"imports {node.module}.{alias.name}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and id(node) not in docstrings:
+            for dunder in sorted(set(_DUNDER_IN_TEXT.findall(node.value)) - PLAIN_DUNDERS):
+                found.add(f"names {dunder} in a string")  # "{0.__class__}".format
+        if isinstance(node, ast.Call):
+            getter = (node.func.id if isinstance(node.func, ast.Name)
+                      else node.func.attr if isinstance(node.func, ast.Attribute) else None)
+            if getter in _NAME_GETTERS:
+                for arg in node.args[:1] if getter == "methodcaller" else node.args:
+                    if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                        found.add(f"{getter}() with a computed name")
+                    elif any(part.startswith("_") for part in arg.value.split(".")):
+                        found.add(f"{getter}() with a private name")
         if isinstance(node, ast.Name) and node.id == "__builtins__":
             found.add("reads __builtins__")
         elif isinstance(node, ast.Attribute) and _is_dunder(node.attr) \

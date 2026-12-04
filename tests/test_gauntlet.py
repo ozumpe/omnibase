@@ -3,6 +3,7 @@
 import pathlib
 import shutil
 import subprocess
+import sys
 from dataclasses import replace
 
 import pytest
@@ -147,6 +148,10 @@ def test_docker_args_are_locked_down(ordinary_user: None) -> None:
     assert "--name sis-gauntlet-abc123" in joined   # killable by name on timeout
     assert "--memory" in joined and "--cpus" in joined  # bounded resources
     assert "--log-driver none" in joined         # no daemon-side copy of its output (H11)
+    # No swap beyond --memory, and a cap on any one file it writes (OMNI-245).
+    memory = args[args.index("--memory") + 1]
+    assert args[args.index("--memory-swap") + 1] == memory
+    assert "--ulimit fsize=" in joined
     assert "-v /tmp/sandbox123:/tmp/sandbox123:rw" in joined  # only the temp dir
     assert args[-1] == "sis-gauntlet:latest"
     # PATH is left to the image; PYTHONPATH is forwarded for sitecustomize.
@@ -239,6 +244,9 @@ def test_docker_timeout_kills_the_container(monkeypatch, ordinary_user) -> None:
         return subprocess.CompletedProcess(cmd, 0, "", "")  # the docker kill
 
     monkeypatch.setattr(gauntlet.subprocess, "run", fake_run)
+    # The gate itself runs through the bounded reader (OMNI-245).
+    monkeypatch.setattr(gauntlet, "_bounded_run",
+                        lambda cmd, **kwargs: fake_run(cmd))
 
     result = gauntlet._run([gauntlet._PY, "-c", "pass"], "/tmp/x", {"PYTHONPATH": "/tmp/x"})
 
@@ -536,3 +544,26 @@ def test_a_gate_that_raises_is_a_harness_verdict_not_a_crash(monkeypatch) -> Non
     assert result.reason == "harness: the mypy gate raised (OSError: disk full)", result.reason
     assert gate_from_reason(result.reason) == "harness"
     assert any("OSError" in line for line in result.errors)
+
+
+# --- OMNI-245: a candidate's output cannot fill the host's memory -------------------
+
+
+def test_gate_output_is_cut_and_the_stream_drained() -> None:
+    from sis import gauntlet
+
+    loud = "import sys; sys.stdout.write('x' * 5_000_000); print('done', file=sys.stderr)"
+    done = gauntlet._bounded_run([sys.executable, "-c", loud], timeout=60, limit=1000)
+    assert done.returncode == 0                     # never blocked on a full pipe
+    assert done.stdout.startswith("x" * 1000)
+    assert done.stdout.endswith("[sis: output cut at 1000 bytes]")
+    assert len(done.stdout) < 1100
+    assert done.stderr.strip() == "done"
+
+
+def test_a_bounded_run_still_times_out() -> None:
+    from sis import gauntlet
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        gauntlet._bounded_run([sys.executable, "-c", "import time; time.sleep(30)"],
+                              timeout=0.5)
