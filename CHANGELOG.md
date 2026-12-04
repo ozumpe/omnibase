@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-246 (M50): the box's instance role may write only under `runs/`,
+  `traces/` and `series/` in the artifacts bucket, never `specs/` (the private
+  fixtures) or `tofu/` (the box stack's state). It reads as before. Takes
+  effect when the base stack is applied from your Mac.
+
 - OMNI-244 (M49): the agent review's rules also flag a private or unsafe
   module member (`dataclasses.sys`, `random._os`, `from random import _os`),
   `attrgetter`/`methodcaller` with a private or computed name, an I/O builtin

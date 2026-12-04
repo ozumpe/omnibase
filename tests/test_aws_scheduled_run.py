@@ -978,6 +978,20 @@ def test_both_stacks_build_the_box_from_one_module() -> None:
         'variable "create_instance"')[1]
 
 
+def test_the_box_writes_only_where_a_run_writes() -> None:
+    # OMNI-246: never the private fixtures (specs/) or the box stack's state (tofu/).
+    import re
+
+    base = (_INFRA / "main.tf").read_text()
+    write = base.split('Sid    = "WriteRunArtifacts"')[1].split("Sid")[0]
+    assert re.search(r'Action = "s3:PutObject"', write)
+    keys = set(re.findall(r'artifacts\.arn\}/([^"]*)"', write))
+    assert keys == {"runs/*", "traces/*", "series/*"}
+    assert sr.TRACE_KEY.startswith("traces/") and sr.SERIES_KEY.startswith("series/")
+    read = base.split('Sid      = "ReadArtifacts"')[1].split("Sid")[0]
+    assert "PutObject" not in read
+
+
 def test_the_box_stack_keeps_locked_state_in_s3() -> None:
     versions = (_INFRA / "box" / "versions.tf").read_text()
     assert 'backend "s3"' in versions and "use_lockfile = true" in versions

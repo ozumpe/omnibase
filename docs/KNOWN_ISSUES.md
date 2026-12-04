@@ -223,6 +223,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
 - [OMNI-243] **M47 — `sis/serving.py` (the replica env scrub, sandbox settings and CanaryRouter) was only STRICT, while `sis/serve_cloud.py` was FORBIDDEN**
@@ -473,5 +474,6 @@ None open.
 [OMNI-243]: https://olafzumpe.atlassian.net/browse/OMNI-243
 [OMNI-245]: https://olafzumpe.atlassian.net/browse/OMNI-245
 [OMNI-244]: https://olafzumpe.atlassian.net/browse/OMNI-244
+[OMNI-246]: https://olafzumpe.atlassian.net/browse/OMNI-246
 [OMNI-238]: https://olafzumpe.atlassian.net/browse/OMNI-238
 [OMNI-239]: https://olafzumpe.atlassian.net/browse/OMNI-239

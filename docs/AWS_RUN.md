@@ -437,7 +437,8 @@ aws s3 cp runtime/sensor_traces/eia.jsonl \
 
 On the laptop, fetch it into `runtime/sensor_traces/eia.jsonl` and build the
 fixture there ("Build a fixture" in `docs/SENSOR_RUNBOOK.md`). The
-instance role may already write anywhere in the artifacts bucket.
+instance role writes only under `runs/`, `traces/` and `series/` (OMNI-246);
+it reads the whole bucket.
 
 ### 6. While it runs (box, a second session)
 
