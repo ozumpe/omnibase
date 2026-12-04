@@ -86,6 +86,14 @@ def test_other_contracts_and_other_bases_do_not_count() -> None:
     assert not judge(events, C, basis=BASIS, current_mae=0.3, rule=RULE).stop
 
 
+def test_a_retrain_in_the_log_twice_counts_once() -> None:
+    # OMNI-241: a box that kept its log also fetches the copy it uploaded.
+    events = _started([0.30, 0.30])
+    verdict = judge([*events, *events], C, basis=BASIS, current_mae=0.31, rule=RULE)
+    assert not verdict.stop and verdict.streak < RULE.retrains
+    assert "2 retrain(s)" in futility.status([*events, *events], C)
+
+
 def test_a_reset_starts_the_count_again() -> None:
     events = [*_started([0.3, 0.3, 0.3]),
               EpisodicEvent(cycle_id="r", ts="2026-11-10T00:00:00+00:00",

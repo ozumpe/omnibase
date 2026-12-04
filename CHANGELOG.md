@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-241 (M46): the futility stop counts each record once by `cycle_id`,
+  as the holdout tally does, so a retrain in the log twice no longer brings
+  the stop forward.
+
 - OMNI-242: the weekly AWS run starts cycles only on a sustained model error
   (`--loop-trigger model-error`), and ends at the first tick that starts
   nothing (new `loop.stop_when_idle`, off by default) instead of polling
