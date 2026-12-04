@@ -13,6 +13,9 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-243 (M47): `sis/serving.py` is FORBIDDEN, like `sis/serve_cloud.py`: it
+  holds the replica's env scrub, its sandbox settings and the CanaryRouter.
+
 - OMNI-241 (M46): the futility stop counts each record once by `cycle_id`,
   as the holdout tally does, so a retrain in the log twice no longer brings
   the stop forward.

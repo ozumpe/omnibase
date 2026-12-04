@@ -505,7 +505,8 @@ touch the code a rule is about. History (what changed when) belongs in
     itself lives in `sis/roles.py`, which is only STRICT; see KNOWN_ISSUES
     L43), settings/secrets, **the configuration
     (`sis/config.py` + `config.yml`, OMNI-27)**, the adapters,
-    `Dockerfile.gauntlet`, and the policy itself.
+    what a Serve replica runs and with which environment (`sis/serve_cloud.py`,
+    `sis/serving.py`, OMNI-243), `Dockerfile.gauntlet`, and the policy itself.
   - STRICT (off-limits unless `policy.allow_strict_changes` /
     `SIS_ALLOW_STRICT_CHANGES=1`, then needs human approval + justification +
     passing checks): all other engine code.
