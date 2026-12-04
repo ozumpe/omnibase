@@ -2,15 +2,14 @@
 
 The isolation tests run in both sandbox modes. Docker is the one that counts
 (kernel-enforced, and what a real proposer requires); it is skipped where the
-``sis-gauntlet`` image is not built, as on CI. The subprocess mode is the soft
+``sis-gauntlet`` image is not built, and CI's sandbox-docker job builds it and
+runs these with ``--require-docker`` (OMNI-247). The subprocess mode is the soft
 sandbox, and ``ensure_sandbox_ready`` refuses it for a real proposer (M1).
 """
 
 from __future__ import annotations
 
-import functools
 import itertools
-import shutil
 import subprocess
 import threading
 import time
@@ -30,15 +29,7 @@ from sis.sandbox_worker import (
     WorkerTimeout,
     as_wire,
 )
-
-
-@functools.cache
-def _docker_ready() -> bool:
-    if shutil.which("docker") is None:
-        return False
-    image = str(config.get("sandbox.image"))
-    probe = subprocess.run(["docker", "image", "inspect", image], capture_output=True)
-    return probe.returncode == 0
+from tests.conftest import skip_without_docker
 
 
 @pytest.fixture(autouse=True)
@@ -48,10 +39,10 @@ def _fresh_config() -> Iterator[None]:
     config.reset_config_cache()
 
 
-@pytest.fixture(params=["subprocess", "docker"])
+@pytest.fixture(params=["subprocess", pytest.param("docker", marks=pytest.mark.docker)])
 def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
-    if request.param == "docker" and not _docker_ready():
-        pytest.skip("docker or the sis-gauntlet image is not available")
+    if request.param == "docker":
+        skip_without_docker()
     monkeypatch.setenv("SIS_SANDBOX", request.param)
     config.reset_config_cache()
     return str(request.param)
@@ -518,11 +509,11 @@ _REPORTS_ITS_CPUS = ("import os\n"
                      "    return sorted(os.sched_getaffinity(0))\n")
 
 
+@pytest.mark.docker
 def test_a_confined_worker_stays_on_its_cpu_whatever_it_asks_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    if not _docker_ready():
-        pytest.skip("docker or the sis-gauntlet image is not available")
+    skip_without_docker()
     monkeypatch.setenv("SIS_SANDBOX", "docker")
     config.reset_config_cache()
     cpus = gauntlet._sandbox_cpus()

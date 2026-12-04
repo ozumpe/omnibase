@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-247: CI has a `sandbox-docker` job. It builds `Dockerfile.gauntlet`
+  and runs the 39 docker-marked tests with `--require-docker`, so a missing
+  image fails the job instead of skipping every docker test as before. The
+  `test` check now waits for it. Ruff moves from 0.6 to 0.17 (target py314;
+  UP042 stays off because StrEnum would change how enum values print).
+
 - OMNI-246 (M50): the box's instance role may write only under `runs/`,
   `traces/` and `series/` in the artifacts bucket, never `specs/` (the private
   fixtures) or `tofu/` (the box stack's state). It reads as before. Takes

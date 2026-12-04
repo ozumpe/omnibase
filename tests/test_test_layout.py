@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import tomllib
 
+import pytest
+
 from sis.paths import PROJECT_ROOT
+from tests import conftest
 from tests.conftest import SERVE_FIXTURES, SERVE_MODULES
 
 CI_WORKFLOW = PROJECT_ROOT / ".github/workflows/ci.yml"
@@ -163,7 +166,7 @@ def test_the_required_check_waits_for_every_job_and_always_reports() -> None:
     """
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
     gate = _job_block(workflow, "test")
-    assert "needs: [changes, lint, fast, serve, docs]" in gate
+    assert "needs: [changes, lint, fast, serve, sandbox-docker, docs]" in gate
     assert "if: always()" in gate
     assert "scripts/ci_gate.py verdict" in gate
 
@@ -178,7 +181,7 @@ def test_the_workflow_is_never_skipped_by_path_filters() -> None:
 
 def test_the_suites_run_on_code_changes_and_the_docs_gate_on_docs_changes() -> None:
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
-    for job in ("lint", "fast", "serve"):
+    for job in ("lint", "fast", "serve", "sandbox-docker"):
         assert "if: needs.changes.outputs.docs_only != 'true'" in _job_block(workflow, job)
     docs = _job_block(workflow, "docs")
     assert "if: needs.changes.outputs.docs_only == 'true'" in docs
@@ -209,6 +212,53 @@ def test_every_test_that_reads_the_repos_markdown_is_marked_docs() -> None:
                 f"{path.name} reads the repo's Markdown but is not marked `docs`, so a "
                 "docs-only PR would skip it in CI"
             )
+
+
+# --- OMNI-247: the docker sandbox gate -----------------------------------------
+
+
+def test_the_docker_marker_is_registered() -> None:
+    markers = _pytest_config()["markers"]
+    assert isinstance(markers, list)
+    assert any(str(m).startswith("docker:") for m in markers)
+
+
+def test_ci_builds_the_sandbox_image_and_requires_the_docker_tests() -> None:
+    """A docker-marked test that skips in CI is the defect, so the job must not."""
+    job = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "sandbox-docker")
+    assert "docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet ." in job
+    run = next(line for line in job.splitlines() if "-m docker" in line)
+    assert "--require-docker" in run
+    assert "-n 0" in run
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_a_missing_sandbox_skips_unless_docker_is_required(
+    required: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(conftest, "docker_ready", lambda: False)
+    monkeypatch.setattr(conftest, "_REQUIRE_DOCKER", required)
+    expected = pytest.fail.Exception if required else pytest.skip.Exception
+    with pytest.raises(expected, match="sis-gauntlet image"):
+        conftest.skip_without_docker()
+
+
+def test_every_docker_test_is_marked_and_uses_the_one_probe() -> None:
+    """A module that skips without docker must mark those tests `docker`.
+
+    Unmarked, `-m docker` never selects them and CI's sandbox job runs nothing
+    of theirs. And the probe lives once, in conftest: a private copy would skip
+    where --require-docker should have failed.
+    """
+    for path in sorted(TESTS_DIR.glob("test_*.py")):
+        if path.name == "test_test_layout.py":
+            continue
+        source = path.read_text(encoding="utf-8")
+        assert "def _docker_ready(" not in source, (
+            f"{path.name} probes docker itself; use tests.conftest.skip_without_docker")
+        if "skip_without_docker()" in source:
+            assert "mark.docker" in source, (
+                f"{path.name} needs docker but marks no test `docker`")
 
 
 def test_commit_lint_lets_only_this_repos_release_pr_through() -> None:

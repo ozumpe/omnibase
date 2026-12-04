@@ -16,6 +16,7 @@ serve = pytest.importorskip("ray.serve")
 from sis import config, serving  # noqa: E402
 from sis.contract import SORT, SUM_OF_DIVISORS  # noqa: E402
 from sis.sandbox_worker import WorkerStartError  # noqa: E402
+from tests.conftest import skip_without_docker  # noqa: E402
 
 _BLUE_SRC = pathlib.Path(SORT.target_file).read_text(encoding="utf-8")
 _GREEN_SRC = pathlib.Path(str(SORT.stub_candidate_path)).read_text(encoding="utf-8")
@@ -92,7 +93,7 @@ class _Unstarted:
     def __init__(self, source: str, entry: str) -> None:
         pass
 
-    def start(self) -> "_Unstarted":
+    def start(self) -> _Unstarted:
         return self
 
 
@@ -214,6 +215,7 @@ def test_a_served_candidate_is_not_a_ray_worker(slots) -> None:  # type: ignore[
     assert in_ray is False, "candidate code ran inside the replica's Ray worker"
 
 
+@pytest.mark.docker
 def test_a_served_candidate_cannot_reach_a_role_actor_in_docker(slots) -> None:  # type: ignore[no-untyped-def]
     # The acceptance test of OMNI-48. Only docker can pass it: in the soft
     # sandbox Ray's gRPC client bypasses the Python-level egress block and
@@ -221,8 +223,7 @@ def test_a_served_candidate_cannot_reach_a_role_actor_in_docker(slots) -> None: 
     # refuses that sandbox for a real proposer (the only proposer whose
     # candidate is untrusted). The driver's mode reaches the replica through
     # sandbox_settings(), so setting it here is enough.
-    if not _docker_ready():
-        pytest.skip("docker or the sis-gauntlet image is not available")
+    skip_without_docker()
 
     @ray.remote
     class Workspace:
@@ -247,14 +248,3 @@ def test_a_served_candidate_cannot_reach_a_role_actor_in_docker(slots) -> None: 
         config.reset_config_cache()
         ray.kill(actor)
     assert "TOKEN" not in str(caught.value)
-
-
-def _docker_ready() -> bool:
-    import shutil
-    import subprocess
-
-    if shutil.which("docker") is None:
-        return False
-    image = str(config.get("sandbox.image"))
-    return subprocess.run(["docker", "image", "inspect", image],
-                          capture_output=True).returncode == 0

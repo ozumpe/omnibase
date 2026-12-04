@@ -80,10 +80,10 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **Never push to `develop`/`main` directly.** `git config core.hooksPath hooks` installs the guard; server rulesets enforce it too.
 - **Every commit needs an `OMNI-N` key or a `No-Ticket: <reason>` trailer.** `hooks/commit-msg` checks it locally; the `commit-lint` CI job is the backstop. The release PR is exempt.
 - CI (`ci.yml`) runs on every PR, whatever its base:
-  - `lint`, `fast` and `serve` run in parallel;
+  - `lint`, `fast`, `serve` and `sandbox-docker` run in parallel;
   - a docs-only PR (only `.md`/`.svg`/`.png`) runs just `docs`;
   - `test` aggregates them and is the required check.
-- **A test that reads repo Markdown must be marked `docs`.**
+- **A test that reads repo Markdown must be marked `docs`.** A test that needs the sandbox image is marked `docker` and calls `skip_without_docker()`.
 - After any `pyproject.toml` change, run `poetry lock`.
 - Cutting a release:
   - bump `pyproject.toml`'s version and the infra `repo_ref` defaults (`tests/test_release_ref.py` pins them);

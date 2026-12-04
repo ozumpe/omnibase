@@ -690,7 +690,7 @@ def test_summary_keeps_the_lines_worth_reporting() -> None:
 # --- one run, against fakes ---------------------------------------------------
 
 class _Waiter:
-    def __init__(self, ec2: "_FakeEC2", state: str) -> None:
+    def __init__(self, ec2: _FakeEC2, state: str) -> None:
         self.ec2, self.target = ec2, state
 
     def wait(self, **_: Any) -> None:
