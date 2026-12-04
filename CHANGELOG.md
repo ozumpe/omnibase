@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-244 (M49): the agent review's rules also flag a private or unsafe
+  module member (`dataclasses.sys`, `random._os`, `from random import _os`),
+  `attrgetter`/`methodcaller` with a private or computed name, an I/O builtin
+  named without a call (`g = open`), a relative import, and a dunder named in
+  a string outside a docstring (`"{0.__class__}".format`).
+
 - OMNI-245 (M48): a gate keeps the first 4 MiB of each output stream and
   drains the rest, so a candidate's output cannot fill the host's memory. A
   docker sandbox gets `--memory-swap` equal to `--memory` and a 64 MiB

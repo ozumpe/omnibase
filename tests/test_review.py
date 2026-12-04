@@ -92,6 +92,37 @@ def test_reaching_a_builtin_indirectly_is_a_finding(expr: str, finding: str) -> 
     assert f"no new I/O or egress: {finding}" in review.rule_findings(_subject(head))
 
 
+@pytest.mark.parametrize(("lines", "finding"), [
+    # OMNI-244: six ways past the rules, found by the 2026-12-02 review.
+    ("import dataclasses\nx = dataclasses.sys", "reaches dataclasses.sys"),
+    ("import random\nx = random._os", "reaches random._os"),
+    ("import operator\nx = operator.attrgetter('__class__.__base__')(0)",
+     "attrgetter() with a private name"),
+    ("g = open\nx = g('f')", "names open without calling it"),
+    ("from . import sibling", "imports ."),
+    ("x = '{0.__class__}'.format(0)", "names __class__ in a string"),
+    # Neighbours of the six.
+    ("from random import _os", "imports random._os"),
+    ("import random as r\nx = r._inst", "reaches r._inst"),
+    ("import operator\nname = 'x'\nx = operator.attrgetter(name)(0)",
+     "attrgetter() with a computed name"),
+])
+def test_the_rules_close_the_reviewed_bypasses(lines: str, finding: str) -> None:
+    found = review.rule_findings(_subject(f"{lines}\n{HEAD}", base=""))
+    assert f"no new I/O or egress: {finding}" in found, found
+
+
+@pytest.mark.parametrize("lines", [
+    "import operator\nx = operator.attrgetter('real')(0)",
+    "import random\nx = random.random()",
+    "import dataclasses\nx = dataclasses.field",
+    "def f() -> None:\n    \"\"\"Calls __init__ and mentions __class__ in prose.\"\"\"",
+    "x = '{0.real}'.format(1)",
+])
+def test_the_new_rules_leave_plain_code_alone(lines: str) -> None:
+    assert review.rule_findings(_subject(f"{lines}\n{HEAD}", base="")) == []
+
+
 @pytest.mark.parametrize("expr", [
     "getattr(int, 'real')", "hasattr(int, 'real')", "super().__init__()",
     "helper.__name__",
