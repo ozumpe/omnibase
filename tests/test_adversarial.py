@@ -1434,13 +1434,23 @@ def test_the_benchmarks_workers_get_one_cpu_each_and_swap_them_halfway(
     result = gauntlet.validate(fast, _BASELINE, baseline_source=baseline)
     assert result.passed, result.reason
 
-    # The interface gate's worker is not confined; the benchmark's two are.
+    # The interface gate's worker is not confined; the benchmark's are. Since
+    # OMNI-223 every run has a fresh pair, and odd runs start each side on the
+    # other's CPU (found by CI's first docker run, OMNI-247).
     assert started[0] == (fast, None)
-    (_, candidate_cpu), (_, baseline_cpu) = started[1:]
+    pairs = [started[i:i + 2] for i in range(1, len(started), 2)]
+    assert 2 <= len(pairs) <= gauntlet._BENCH_RUNS
+    (_, candidate_cpu), (_, baseline_cpu) = pairs[0]
     assert candidate_cpu is not None and baseline_cpu is not None
     assert candidate_cpu != baseline_cpu
     assert {candidate_cpu, baseline_cpu} <= set(gauntlet._sandbox_cpus())
-    assert moved == [(fast, baseline_cpu), (baseline, candidate_cpu)]
+    expected_moves: list[tuple[str, int]] = []
+    for run, pair in enumerate(pairs):
+        cpus = (candidate_cpu, baseline_cpu) if run % 2 == 0 else (baseline_cpu, candidate_cpu)
+        assert pair == [(fast, cpus[0]), (baseline, cpus[1])], run
+        # Halfway through each run, each worker moves to the other's CPU.
+        expected_moves += [(fast, cpus[1]), (baseline, cpus[0])]
+    assert moved == expected_moves
 
 
 @pytest.mark.docker
