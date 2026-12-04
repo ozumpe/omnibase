@@ -828,6 +828,7 @@ def run_cycle(
     estimate_usd: float = DEFAULT_ESTIMATE_USD,
     contract_name: str | None = None,
     canary_backend: str | None = None,
+    retrain: bool = False,
 ) -> dict[str, Any]:
     """Run one full intake→spec→epic→story→implement→review→canary cycle.
 
@@ -843,6 +844,12 @@ def run_cycle(
     legacy in-memory/real ``Cloud`` recording). Same reasoning as
     *contract_name*: an explicit argument, not ``SIS_CANARY`` alone, because
     DevOps is an already-running actor by the time this runs.
+
+    *retrain* is a cycle the model-error trigger started (OMNI-237). A built
+    feature is then not "nothing to build": the already-built shortcut is
+    skipped and the SWE proposes from the merged module. The result's
+    ``proposed`` says whether any proposal was asked for, which is what the
+    futility stop counts.
 
     **An exception inside a cycle is an outcome, not a crash** (OMNI-55, M16).
     Whatever raises once the cycle has started (a 403 from the VCS, a 500 from
@@ -967,6 +974,9 @@ def run_cycle(
         # The call's token counts and limit, so a cut-off shows in the log and on
         # the console line (OMNI-220). None when no call was made.
         res.setdefault("usage", called["usage"])
+        # Whether the SWE asked for a proposal: the futility stop counts only
+        # retrains that did (OMNI-237).
+        res.setdefault("proposed", bool(seen.get("proposed")))
         # What the cycle cost and where spend stands, on every result — the
         # console line (cycle_summary, OMNI-123) reports both for every exit.
         res.setdefault("cost_usd", cost)
@@ -1079,7 +1089,7 @@ def run_cycle(
 
         # A Class-2 feature already built has nothing to plan (OMNI-149, L52): the
         # check costs nothing, so it comes before any page or issue is filed.
-        built = ray.get(swe.already_built.remote(contract_name))
+        built = None if retrain else ray.get(swe.already_built.remote(contract_name))
         if built is not None:
             known_contract["name"] = built["contract"]
             trip = _neutral()
@@ -1116,7 +1126,8 @@ def run_cycle(
         # What earlier runs rejected, from this box's log and the logs fetched
         # from earlier boxes: a new box must not pay to judge it again (OMNI-189).
         earlier = _earlier_rejections(store)
-        pending = swe.implement.remote(story_id, contract_name, earlier=earlier)
+        pending = swe.implement.remote(story_id, contract_name, earlier=earlier,
+                                      retrain=retrain)
         # From here the SWE may pay for a proposal. Its step reports the cost
         # even when it fails (OMNI-55), unless its process dies: then the
         # cost is unknown, and _failed charges the reservation (OMNI-157).
@@ -1128,7 +1139,7 @@ def run_cycle(
         called["model"] = impl.get("model")
         called["usage"] = impl.get("usage")
         seen.update(cost_usd=cost_usd, pr_id=impl.get("pr_id"),
-                    candidate_sha=impl.get("candidate_sha"))
+                    candidate_sha=impl.get("candidate_sha"), proposed=bool(impl.get("proposed")))
 
         # A proposal cut off at its output limit is retried once, at a larger
         # one (OMNI-219, Olaf's option B). The cut-off call is charged and the
@@ -1156,7 +1167,7 @@ def run_cycle(
                 print(f"[sis] proposal cut off at {first_limit} output tokens "
                       f"(${cost_usd:.4f}); retrying once at {retry_limit}", file=sys.stderr)
                 pending = swe.implement.remote(story_id, contract_name, retry_limit,
-                                               earlier=earlier)
+                                               earlier=earlier, retrain=retrain)
                 seen["implementing"] = True
                 impl = ray.get(pending)
                 seen["implementing"] = False

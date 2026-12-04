@@ -179,7 +179,7 @@ def _org_cycle() -> Callable[[loop.Work], dict[str, Any]]:
         if not handles:
             handles.append(org.bootstrap())
         result = org.run_cycle(handles[0], work.title, work.body,
-                               contract_name=CA_PRICE_PERSISTENCE.name)
+                               contract_name=CA_PRICE_PERSISTENCE.name, retrain=work.retrain)
         print(org.cycle_summary(result), flush=True)
         return result
 

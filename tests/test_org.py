@@ -56,7 +56,7 @@ def test_bootstrap_registers_the_target_contract(handles) -> None:  # type: igno
     # The SelfModel is the contract registry: it already knows what is deployed
     # where, so what each target is *judged by* belongs with it rather than in
     # an env var — and it is the same lookup the canary needs later to fetch a
-    # PR's contract (docs/SERVE_CANARY.md step 10).
+    # PR's contract (docs/SERVE_CANARY.md).
     from sis.contract import SUM_OF_DIVISORS
 
     spec = ray.get(handles["SelfModel"].contract_for.remote("runtime/target.py"))

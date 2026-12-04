@@ -218,7 +218,7 @@ touch the code a rule is about. History (what changed when) belongs in
     (alternating order, seeded, never reused — a replayed workload rewarded
     `functools.cache`, not speed), plus each `BENCH_INPUTS` entry timed at most once
     for shape coverage. **The samples are split over five short runs, each
-    on a fresh pair of workers** (OMNI-223, M40 fixed 2026-12-02;
+    on a fresh pair of workers** (OMNI-223, M40;
     `gauntlet._BENCH_RUNS`): a bias that lasts a worker's whole life (code
     and memory layout, hash seed, the core it lands on) moved one run's ratio
     by up to 0.33, and one run's paired bootstrap cannot see it, so a
@@ -236,14 +236,14 @@ touch the code a rule is about. History (what changed when) belongs in
     candidate that *looks* faster, and neutral like a no-op at both the SWE
     and QA stage (`episodic.neutral_status`: no bug, no breaker increment,
     spend recorded). **The candidate never shares a process with the clock,
-    the reference or the verdict** (OMNI-45, H2 fixed 2026-09-29): candidate and
+    the reference or the verdict** (OMNI-45, H2): candidate and
     baseline each run in a `SandboxWorker`, the oracle runs on the host from
     `specs/`, and every exchange is timed on the host and decoded from JSON.
     Exchanges carry a batch of fresh inputs, sized by time so the baseline's
     batch takes ~20 pipe round trips (`_WINDOW_OVER_ROUND_TRIP`; ~20 µs a round
     trip in the subprocess sandbox, ~350 µs in docker on a Mac). **No input
     is timed twice, and none is timed after a worker has met it** (OMNI-152,
-    H7 fixed 2026-10-08; `gauntlet._UnusedInputs`, `gauntlet._timed_work`):
+    H7; `gauntlet._UnusedInputs`, `gauntlet._timed_work`):
     not in another timed batch, a sizing exchange or `BENCH_INPUTS`, and not
     after the candidate met it in the differential phase. Inputs are compared
     with `==`, at least as coarsely as a cache could key them. A fresh draw
@@ -255,8 +255,7 @@ touch the code a rule is about. History (what changed when) belongs in
     reason). A range that cannot give every sample one unused input is the
     exam's fault, a `harness:` verdict that pages a human: with 300
     differential trials, a range under about 300 values.
-    **A timed batch runs no Python per call in the worker** (OMNI-153, H8
-    fixed 2026-10-08). The worker's loop is trusted code in the candidate's
+    **A timed batch runs no Python per call in the worker** (OMNI-153, H8). The worker's loop is trusted code in the candidate's
     interpreter, so whatever it did once per call the candidate could make
     cheaper for its own worker: the same algorithm plus a patched `json.dumps`
     measured 0.78. Now the loop decodes the request, runs the calls through
@@ -266,7 +265,7 @@ touch the code a rule is about. History (what changed when) belongs in
     timed path. The loop's per-call cost is ~0.17 µs (was 1.24). It cannot be
     amortised and dilutes a gain rather than invents one, so differences well
     under a µs are resolved poorly — accepted. **Each benchmark worker has
-    one CPU, and a different one** (OMNI-154, H9 fixed 2026-10-08). The clock
+    one CPU, and a different one** (OMNI-154, H9). The clock
     is a wall clock and a batch is many calls, so a candidate that took over
     its worker's loop spread the batch over several cores: the same algorithm
     measured 0.50, and 0.76 to 0.81 in docker's two CPUs. In docker each
@@ -290,8 +289,8 @@ touch the code a rule is about. History (what changed when) belongs in
     interface → acceptance → invariant gate → backtest gate → SLO gate. No
     no-op (nothing to be identical to) and no differential/benchmark (no
     reference exists, and "faster" isn't what makes a feature correct).
-    **The loop builds one** (OMNI-147; `--contract roman`, the only one
-    shipped). The feature is done at its first step that passes every gate:
+    **The loop builds one** (OMNI-147; `--contract roman`, or a forecasting
+    contract such as `ca_price_wholesale`). The feature is done at its first step that passes every gate:
     that step is committed and the PR (`Build <contract>: 1 step`) opens at
     once. Rejected attempts are notes on the feature even before it has a
     branch, so the next prompt carries every reason. The prompt is built
@@ -301,7 +300,10 @@ touch the code a rule is about. History (what changed when) belongs in
     next cycle, before anything is planned (OMNI-149): passing, it is the
     neutral `no_gain` ("already built"), filing nothing, so the loop's
     convergence stop ends the run; failing (its spec changed), the
-    reason starts a rebuild. No timings anywhere, and `--canary serve` is
+    reason starts a rebuild. A cycle the model-error trigger started is a
+    retrain (OMNI-237): it skips that check, the SWE proposes from the merged
+    module, and a proposal identical to it is `noop` ("no change"), judged by
+    no gate. No timings anywhere, and `--canary serve` is
     refused for a Class-2 contract.
   - **SLO gate** (`sis/slo.py`, OMNI-24): an optional latency *budget* from
     the spec (`FeatureContract.slo = DomainSLO(...)`), explicitly **not** a
@@ -328,7 +330,14 @@ touch the code a rule is about. History (what changed when) belongs in
     on its own copy of the arguments, and a rejection shows neither error (M31).
     Nor anything the candidate wrote on a held-out episode: its exception's
     message and class name are replaced by a fixed sentence (OMNI-236, H14).
-    Its first user is `ca_price_wholesale` (OMNI-163): next week's California
+    **A retrain must also beat the model it would replace** (OMNI-237): on a
+    model-error cycle the SWE passes the merged module to `validate` as
+    `incumbent_source`, and the candidate's held-out error must be strictly
+    below the incumbent's on the same episodes. The incumbent runs in a sandbox
+    worker of its own, never in the harness; a worker that will not start, or
+    an episode it answers with no number (raised, timed out, not a number), is
+    scored as the baseline's answer, so a broken incumbent is never the
+    candidate's fault. The rejection shows neither error. Its first user is `ca_price_wholesale` (OMNI-163): next week's California
     price from the LA spot price, stocks and the season, judged on every week
     from 2020 (each within 15%, and a mean absolute error at least 10% below
     persistence's). Its fixture is private, so the contract is registered only
@@ -378,7 +387,9 @@ touch the code a rule is about. History (what changed when) belongs in
     The wiring is `loop.RetrainBrake` (OMNI-231): `main.py --loop --loop-trigger
     model-error` asks it before each firing starts a cycle (a refused firing
     starts nothing and sends no error-budget page, since the stop has paged) and
-    records each cycle that ran through `serve(after_cycle=...)`. The basis is
+    records each cycle that asked for a proposal through
+    `serve(after_cycle=...)`; a refused cycle retrained nothing and is not
+    counted (OMNI-237). The basis is
     the contract's training split, its span and series (`loop.futility_basis`),
     so a rotation or a new input series starts a fresh count.
   - **A held-out set is replaced only by weeks no candidate has seen judged**
@@ -566,7 +577,7 @@ touch the code a rule is about. History (what changed when) belongs in
   higher version, checking and writing under one lock (jsonl) or transaction
   (DuckDB).
   **An exception inside a cycle is an outcome, and its spend is charged**
-  (OMNI-55, M16 fixed 2026-10-08). The cost of a proposal used to reach the
+  (OMNI-55, M16). The cost of a proposal used to reach the
   driver only in `SWE.implement`'s return value, so a 403 at `open_pr` lost
   it: the cap never saw it and `--loop` died. Now the SWE's step never leaves
   by raising once a proposal was asked for; it returns the cost with the
@@ -610,8 +621,7 @@ touch the code a rule is about. History (what changed when) belongs in
   client-side, so the `commit-lint` CI job below is its server-side backstop for
   when it is bypassed or not enabled in a clone.
 - CI (`.github/workflows/ci.yml`): `ruff` + `mypy --strict` + `pytest`. Runs on
-  every push to `main`/`develop` and on **any PR regardless of base** (OMNI-16,
-  fixed 2026-08-09) — the `pull_request` trigger used to filter on `[main,
+  every push to `main`/`develop` and on **any PR regardless of base** (OMNI-16) — the `pull_request` trigger used to filter on `[main,
   develop]`, which matches the PR's *base*, so a PR stacked on a feature branch
   skipped CI entirely and could merge looking green with zero verification
   (what happened to #67/#68). The required status-check context is `test`.
@@ -663,7 +673,7 @@ touch the code a rule is about. History (what changed when) belongs in
   `DEFAULT_CANARY_WEIGHT` (5%), not 0.** A test that asserts blue answered
   must `shift_traffic(v, 0.0)` first, or it fails one run in twenty.
   `test_promotion_makes_the_candidate_the_new_baseline` did exactly that
-  (`'green-answer' == [1, 2, 3]`, three CI failures, fixed 2026-09-26). It
+  (`'green-answer' == [1, 2, 3]`, three CI failures). It
   looked like a replica race after a redeploy, but Ray's replica logs show
   the failing request going to green through the router that had just
   attached it — check those logs before adding a wait.

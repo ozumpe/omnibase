@@ -33,7 +33,8 @@ def handles():  # type: ignore[no-untyped-def]
     h["SWE"] = SimpleNamespace(
         already_built=SimpleNamespace(remote=lambda contract_name=None: ray.put(None)),
         implement=SimpleNamespace(
-            remote=lambda story_id, contract_name=None, earlier=(): ray.put(FAILED_IMPL)))
+            remote=lambda story_id, contract_name=None, earlier=(), retrain=False:
+            ray.put(FAILED_IMPL)))
     yield h
     ray.shutdown()
 

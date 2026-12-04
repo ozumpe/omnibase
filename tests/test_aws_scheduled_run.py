@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -997,6 +998,12 @@ def test_the_runner_policy_can_build_the_box_but_grants_no_iam_or_secret() -> No
         if set(st["Action"]) & {"ec2:TerminateInstances", "ec2:RunInstances"} and \
                 "instance/*" in str(st["Resource"]):
             assert "sis-first-run" in json.dumps(st["Condition"])   # only the tagged box
+            if "ec2:RunInstances" in st["Action"]:
+                # Only the box's own size (OMNI-172): the launch can't grow.
+                size = re.search(r'variable "instance_type" \{[^}]*default\s*=\s*"([^"]+)"',
+                                 (_INFRA / "box" / "variables.tf").read_text())
+                assert size is not None
+                assert st["Condition"]["StringEquals"]["ec2:InstanceType"] == size.group(1)
         if "s3:PutObject" in st["Action"]:
             assert st["Resource"].endswith("/tofu/*")              # state, never the runs
         if "image/*" in str(st["Resource"]):

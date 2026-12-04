@@ -7,9 +7,11 @@ SSM plugin: start the stopped instance, start the loop on it in tmux with
 for a PR, stops by itself or runs past a wall-clock limit, wait for its S3
 sync, and stop the instance. The instance is stopped on every way out.
 
-The caller never handles the run's credentials: the box reads the Anthropic
+This script never handles the run's credentials: the box reads the Anthropic
 key from Secrets Manager with its instance role, inside the tmux session, as
-in step 5a. Nothing here prints a secret, and none reaches SSM's output.
+in step 5a. Nothing here prints a secret, and none reaches SSM's output. The
+caller's keys could still reach them: ``AWS-RunShellScript`` runs any command
+as root on the box, whose role reads the secret (L57, OMNI-249).
 
 Two ways to have a box (``--box``):
 

@@ -735,6 +735,66 @@ def test_a_baseline_that_is_missing_or_not_a_number_is_a_harness_fault(
     assert "crashed" not in result.reason, result.reason
 
 
+# --- a retrain beats the model it would replace (OMNI-237) ----------------
+
+_EXACT = ("def sum_of_divisors(n):\n"
+          "    return 12.5 if n == 6 else 18.5\n")          # the records exactly
+_WORSE = ("def sum_of_divisors(n):\n"
+          "    return 11.6 if n == 6 else 17.6\n")          # off by 0.9 each
+_RAISES = "def sum_of_divisors(n):\n    raise ValueError(f'secret {n}')\n"
+_NO_ENTRY = "def something_else(n):\n    return n\n"
+
+
+def _retrain_gate(tmp_path: pathlib.Path, incumbent: str | None) -> gauntlet.Result | None:
+    spec = replace(default_contract(), backtests=_episodes(tmp_path, _RECORDED),
+                   skill=BacktestSkill(baseline="far", margin=0.10))
+    ctx = _ctx(tmp_path, spec, oracle_source=_BASELINES)
+    ctx.incumbent_code = incumbent
+    return gauntlet._gate_backtest(ctx)
+
+
+def test_a_retrain_that_beats_persistence_but_not_the_merged_model_fails(
+    tmp_path: pathlib.Path,
+) -> None:
+    # The candidate is off by 0.5 a week, far better than "far", but the merged
+    # model it would replace gets both weeks right.
+    assert _retrain_gate(tmp_path, None) is None
+    result = _retrain_gate(tmp_path, _EXACT)
+    assert result is not None and not result.passed
+    assert "did not beat the merged model" in result.reason
+    assert gate_from_reason(result.reason) == "backtest"
+    for value in ("12.5", "18.5", "0.5"):
+        assert value not in result.reason, value
+    assert '"episodes": 2' in result.reason
+
+
+def test_a_retrain_with_a_lower_error_than_the_merged_model_passes(
+    tmp_path: pathlib.Path,
+) -> None:
+    assert _retrain_gate(tmp_path, _WORSE) is None
+
+
+@pytest.mark.parametrize("incumbent", [_RAISES, _NO_ENTRY])
+def test_a_broken_merged_model_is_scored_as_the_baseline_never_blamed_on_the_candidate(
+    tmp_path: pathlib.Path, incumbent: str,
+) -> None:
+    assert _retrain_gate(tmp_path, incumbent) is None
+
+
+def test_a_retrain_identical_to_the_merged_model_is_not_compared_with_itself(
+    tmp_path: pathlib.Path,
+) -> None:
+    assert _retrain_gate(tmp_path, CANDIDATE_SOURCE) is None
+
+
+def test_the_script_asks_nothing_of_an_incumbent_when_there_is_none() -> None:
+    script = build_script(
+        candidate_path="/tmp/c.py", canonical_path="/tmp/canon.py",
+        comparators_path="/tmp/cmp.py", oracle_path=None, entry="f", plan=[],
+    )
+    assert "incumbent = None" in script
+
+
 def test_a_skill_check_that_could_never_judge_is_refused_at_declaration(
     tmp_path: pathlib.Path,
 ) -> None:

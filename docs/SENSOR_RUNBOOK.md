@@ -6,7 +6,7 @@ Run every command from the repository root. Bucket used below:
 
 ## Weekly: nothing to do
 
-The Friday AWS run captures EIA's Wednesday release into the bucket's
+The weekly AWS run (Thursdays) captures EIA's Wednesday release into the bucket's
 `traces/eia.jsonl` (OMNI-214). That file is the canonical trace. A failed
 capture leaves it unchanged, pages you over SNS, and the run carries on. A
 missed week is not lost: the next capture records it.
@@ -64,7 +64,7 @@ If `put-object` refuses, someone else wrote first: start again from `get-object`
 A hand capture also scores into `runtime/episodic_scored.jsonl`. Those rows
 reach the bucket's series only if you fetch it first and write it back the
 same way (`--key series/episodic_scored.jsonl`, `--if-match`); otherwise the
-next Friday run scores those weeks again, which does no harm.
+next weekly run scores those weeks again, which does no harm.
 
 ### What a capture does
 

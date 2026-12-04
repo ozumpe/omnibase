@@ -102,7 +102,7 @@ def test_once_yields_one_then_none() -> None:
     assert trigger() is None
 
 
-# --- The real trigger: sustained SLO breach on live traffic (SERVE_CANARY 11) ---
+# --- The real trigger: sustained SLO breach on live traffic (docs/SERVE_CANARY.md) ---
 
 
 def _window(p99: float, samples: float = 100.0) -> dict[str, float]:

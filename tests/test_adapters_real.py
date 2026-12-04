@@ -551,7 +551,7 @@ def test_put_file_refuses_non_target_paths() -> None:
 
 def test_real_cloud_still_satisfies_the_cloud_port() -> None:
     # Cloud is @runtime_checkable, so growing the port (shift_traffic /
-    # live_metrics, docs/SERVE_CANARY.md step 7) silently drops any adapter that
+    # live_metrics, docs/SERVE_CANARY.md) silently drops any adapter that
     # doesn't grow with it. RealCloud is the one that gets forgotten — it lives
     # in a different module from InMemoryCloud, which already had a conformance
     # test. This is that test for the other side.

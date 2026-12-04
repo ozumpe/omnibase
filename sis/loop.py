@@ -53,7 +53,8 @@ class Work:
     """One unit of intake for a cycle — a proposal to refine and build.
 
     ``trigger`` names what started it (empty for a canned proposal) and
-    ``evidence`` the numbers behind it. The body says the same in words, so
+    ``evidence`` the numbers behind it. Only the model-error trigger names
+    itself, so a named trigger is a retrain (:attr:`retrain`). The body says the same in words, so
     the spec the cycle writes records why it ran.
     """
 
@@ -61,6 +62,11 @@ class Work:
     body: str
     trigger: str = ""
     evidence: Mapping[str, Any] = field(default_factory=dict)
+
+    @property
+    def retrain(self) -> bool:
+        """A model-error cycle: improve a built model, not build one (OMNI-237)."""
+        return bool(self.trigger)
 
 
 @dataclass(frozen=True)
@@ -491,7 +497,9 @@ class RetrainBrake:
         return not verdict.stop
 
     def started(self, work: Work, result: Mapping[str, Any]) -> None:
-        if not work.trigger:
+        # Only a retrain that asked for a proposal counts: a refused cycle
+        # (budget, holdout, pause) retrained nothing (OMNI-237).
+        if not work.retrain or not result.get("proposed"):
             return
         from sis.episodic import EpisodicEvent
 
@@ -746,7 +754,7 @@ def serve(
 
     def run_cycle(work: Work) -> dict[str, Any]:
         result = org.run_cycle(handles, work.title, work.body, estimate_usd=estimate,
-                               canary_backend=canary_backend)
+                               canary_backend=canary_backend, retrain=work.retrain)
         print(org.cycle_summary(result), flush=True)  # OMNI-123: every cycle says why
         if after_cycle is not None:
             after_cycle(work, result)

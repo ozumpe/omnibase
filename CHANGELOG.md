@@ -13,6 +13,28 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-210 (L78): a docs drift pass. The docs no longer contradict the code
+  or each other on the loop's trigger, the first gated contract, Phase A/B
+  status or the benchmark rule; `docs/SERVE_CANARY.md` and
+  `docs/AWS_RUN.md` are cut to their current state.
+  `tests/test_doc_references.py` fails when a doc names a repo file, a `sis`
+  module attribute or a config key that does not exist.
+
+- OMNI-172: the scheduled runner's policy launches only the box's size
+  (`ec2:InstanceType` `m7i.xlarge`), and `docs/AWS_RUN.md` and the runner's
+  docstring say what its keys can still reach through SSM. The rest of L57
+  (a custom SSM document) is OMNI-249. The policy is applied by hand.
+
+- OMNI-237 (H15): a cycle the model-error trigger starts is a retrain. It
+  skips the "already built" shortcut, and the SWE proposes from the merged
+  twin; a proposal identical to it is "no change" and spends no held-out
+  judgement. The futility stop counts only retrains that asked for a
+  proposal, not refused or short-cut cycles. A retrain must also beat the
+  merged model it would replace on the same held-out weeks, not only
+  persistence (chosen 2026-12-02): the backtest gate runs the
+  incumbent in a sandbox worker of its own and scores whatever it cannot
+  answer as the baseline's answer.
+
 ## v0.10.1 — 2026-12-02
 
 First batch of the hardening cycle (epic OMNI-233): the benchmark decides over

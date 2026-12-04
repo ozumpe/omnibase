@@ -15,7 +15,8 @@
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/Name": "sis-first-run",
-          "aws:RequestTag/sis:created-by": "scheduled-run"
+          "aws:RequestTag/sis:created-by": "scheduled-run",
+          "ec2:InstanceType": "m7i.xlarge"
         }
       }
     },

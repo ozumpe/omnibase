@@ -65,7 +65,8 @@ class _Run:
 
         def run_cycle(work: loop.Work) -> dict[str, Any]:
             self.cycles.append(work)
-            result = {"status": "rolled_back", "spec_id": f"spec-{len(self.cycles)}"}
+            result = {"status": "rolled_back", "spec_id": f"spec-{len(self.cycles)}",
+                      "proposed": True}
             brake.started(work, result)
             return result
 
@@ -130,6 +131,20 @@ def test_a_canned_cycle_records_no_retrain(tmp_path: pathlib.Path) -> None:
     run = _Run(tmp_path)
     loop.RetrainBrake(run.guard, C, "b1").started(loop.Work("t", "b"), {"spec_id": "s"})
     assert futility.retrains(run.store.events(), C, "b1") == ()
+
+
+def test_a_retrain_that_proposed_nothing_is_not_counted(tmp_path: pathlib.Path) -> None:
+    # OMNI-237: a refused cycle (budget, holdout, pause) or an already-built
+    # shortcut retrained nothing, so the futility stop must not count it.
+    run = _Run(tmp_path)
+    brake = loop.RetrainBrake(run.guard, C, "b1")
+    work = loop.Work("t", "b", trigger="error_budget", evidence={"error_budget": {"mae": 0.3}})
+    assert work.retrain and not loop.Work("t", "b").retrain
+    for status in ("budget_denied", "holdout_spent", "paused", "no_gain"):
+        brake.started(work, {"status": status, "spec_id": status})
+    assert futility.retrains(run.store.events(), C, "b1") == ()
+    brake.started(work, {"status": "rolled_back", "spec_id": "s", "proposed": True})
+    assert [r.cycle_id for r in futility.retrains(run.store.events(), C, "b1")] == ["s"]
 
 
 def test_the_basis_names_the_training_split(tmp_path: pathlib.Path) -> None:
