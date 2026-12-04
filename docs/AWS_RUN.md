@@ -400,7 +400,10 @@ earlier run's records, and read as one run it double-counts. Its `run.json`
 this run's part of each appended file starts, and it names the run's
 `records`, `first_cycle_id`/`last_cycle_id`, `contracts`, `cost_usd`,
 `code_version`, and the carried spend at its start (`spent_usd_at_start`) and
-at the last sync (`spent_usd`). This run's records only:
+at the last sync (`spent_usd`). The run starts before its loop: the runner
+marks it before the EIA capture, so the capture's scored weeks and log lines
+are this run's too (OMNI-251), and `started_at` is that mark. This run's
+records only:
 
 ```bash
 run="s3://$ARTIFACTS_BUCKET/runs/<start time>"

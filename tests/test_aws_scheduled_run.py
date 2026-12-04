@@ -78,6 +78,18 @@ def test_the_runner_follows_step_5_with_the_docker_sandbox_and_the_cap() -> None
     assert "SIS_ALLOW_UNSANDBOXED_LLM" not in script and "canary" not in script
 
 
+def test_the_run_is_marked_started_before_anything_appends_to_the_box() -> None:
+    # OMNI-251: the capture appends scored weeks and log lines before the loop
+    # starts. The mark comes first, the fetched series is re-marked before the
+    # capture, and neither failing ends the run.
+    script = sr.runner_script(_cfg())
+    mark = script.index("python -m sis.artifact_sync mark >")
+    assert mark < script.index(sr.start_marker(_cfg().run_id))
+    series = script.index("python -m sis.artifact_sync mark episodic_scored.jsonl")
+    assert script.index("  fetch_series\n") < series < script.index("  capture_trace\n")
+    assert "run.json counts from the loop's start" in script
+
+
 def test_the_runner_reads_the_key_on_the_box_and_never_prints_it() -> None:
     script = sr.runner_script(_cfg())
     assert "jq -r .anthropic.api_key" in script
@@ -263,7 +275,8 @@ def test_private_fixtures_that_cannot_be_fetched_or_differ_end_the_run_before_an
     assert code == 1
     assert says in log and "nothing was spent" in log
     assert f"[scheduled] {RUN} exit 1" in log
-    assert "poetry" not in calls       # no preflight, no loop
+    # No preflight, no loop: only the run-start mark (OMNI-251) ran.
+    assert "check_connections" not in calls and "main.py" not in calls
     # What reaches the log names files, never their contents.
     assert '"args"' not in log
 
@@ -295,7 +308,7 @@ def test_earlier_runs_logs_that_cannot_be_fetched_end_the_run_before_any_spend(
     code, log, calls = _run_box(tmp_path, home, contract="roman")
     assert code == 1
     assert "could not fetch earlier runs' episodic logs" in log and "nothing was spent" in log
-    assert "poetry" not in calls
+    assert "check_connections" not in calls and "main.py" not in calls
 
 
 def test_without_a_bucket_no_earlier_logs_are_fetched(tmp_path: pathlib.Path) -> None:

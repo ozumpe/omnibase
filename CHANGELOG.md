@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-251 (L82): the weekly run marks its start before the EIA capture
+  (`python -m sis.artifact_sync mark`, and again for the scored series once
+  it is fetched), and `run.json` counts from that mark. The capture's scored
+  weeks and log lines are now this run's. A mark is used once and ignored
+  after six hours.
+- OMNI-250 (L81): `bootstrap()` waits until every role actor is ready, so the
+  SelfModel's registry holds the whole org when it returns.
+
 - OMNI-248 (L80): `sis.admin pause|resume|reset-breaker|status` work with no
   loop running: they change or read the saved CEO state, under the run lock,
   as the CEO would. The viewer shows a forecast note as plain text. The
