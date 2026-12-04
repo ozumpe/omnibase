@@ -553,30 +553,19 @@ def test_a_candidate_cannot_slow_the_baseline_through_a_shared_batch(
 # merits (these ones are wrong, and fail there). The tamper check stays behind
 # them, for the soft sandbox, where a candidate could still look for the exam.
 
-import functools  # noqa: E402
 import os  # noqa: E402
-import shutil  # noqa: E402
-import subprocess  # noqa: E402
 from collections.abc import Iterator  # noqa: E402
 from typing import Any  # noqa: E402
 
 from sis import config  # noqa: E402
 from sis.episodic import gate_from_reason  # noqa: E402
+from tests.conftest import skip_without_docker  # noqa: E402
 
 
-@functools.cache
-def _docker_ready() -> bool:
-    if shutil.which("docker") is None:
-        return False
-    image = str(config.get("sandbox.image"))
-    return subprocess.run(["docker", "image", "inspect", image],
-                          capture_output=True).returncode == 0
-
-
-@pytest.fixture(params=["subprocess", "docker"])
+@pytest.fixture(params=["subprocess", pytest.param("docker", marks=pytest.mark.docker)])
 def sandbox(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    if request.param == "docker" and not _docker_ready():
-        pytest.skip("docker or the sis-gauntlet image is not available")
+    if request.param == "docker":
+        skip_without_docker()
     monkeypatch.setenv("SIS_SANDBOX", request.param)
     config.reset_config_cache()
     yield str(request.param)
@@ -1396,8 +1385,7 @@ if os.path.basename(sys.argv[0]) == "_sis_worker.py":
 
 @pytest.fixture
 def docker_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    if not _docker_ready():
-        pytest.skip("docker or the sis-gauntlet image is not available")
+    skip_without_docker()
     monkeypatch.setenv("SIS_SANDBOX", "docker")
     config.reset_config_cache()
     yield
@@ -1406,6 +1394,7 @@ def docker_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.mark.parametrize("takeover", [_BATCH_OVER_FORKED_HELPERS, _BATCH_OVER_SUB_INTERPRETERS],
                          ids=["forked-helpers", "sub-interpreters"])
+@pytest.mark.docker
 def test_a_batch_spread_over_several_cores_is_not_measured_as_speed(
     docker_sandbox: None, takeover: str,
 ) -> None:
@@ -1418,6 +1407,7 @@ def test_a_batch_spread_over_several_cores_is_not_measured_as_speed(
     assert "one CPU per worker" in result.reason
 
 
+@pytest.mark.docker
 def test_the_benchmarks_workers_get_one_cpu_each_and_swap_them_halfway(
     docker_sandbox: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1444,15 +1434,26 @@ def test_the_benchmarks_workers_get_one_cpu_each_and_swap_them_halfway(
     result = gauntlet.validate(fast, _BASELINE, baseline_source=baseline)
     assert result.passed, result.reason
 
-    # The interface gate's worker is not confined; the benchmark's two are.
+    # The interface gate's worker is not confined; the benchmark's are. Since
+    # OMNI-223 every run has a fresh pair, and odd runs start each side on the
+    # other's CPU (found by CI's first docker run, OMNI-247).
     assert started[0] == (fast, None)
-    (_, candidate_cpu), (_, baseline_cpu) = started[1:]
+    pairs = [started[i:i + 2] for i in range(1, len(started), 2)]
+    assert 2 <= len(pairs) <= gauntlet._BENCH_RUNS
+    (_, candidate_cpu), (_, baseline_cpu) = pairs[0]
     assert candidate_cpu is not None and baseline_cpu is not None
     assert candidate_cpu != baseline_cpu
     assert {candidate_cpu, baseline_cpu} <= set(gauntlet._sandbox_cpus())
-    assert moved == [(fast, baseline_cpu), (baseline, candidate_cpu)]
+    expected_moves: list[tuple[str, int]] = []
+    for run, pair in enumerate(pairs):
+        cpus = (candidate_cpu, baseline_cpu) if run % 2 == 0 else (baseline_cpu, candidate_cpu)
+        assert pair == [(fast, cpus[0]), (baseline, cpus[1])], run
+        # Halfway through each run, each worker moves to the other's CPU.
+        expected_moves += [(fast, cpus[1]), (baseline, cpus[0])]
+    assert moved == expected_moves
 
 
+@pytest.mark.docker
 def test_a_cpu_the_sandbox_cannot_give_is_not_blamed_on_the_candidate(
     docker_sandbox: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

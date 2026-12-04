@@ -223,6 +223,10 @@ None open.
 
 ## Resolved
 
+- [OMNI-251] **L82 — `run.json` counted this run's part of each file from the loop's start, so the capture's scored weeks and log lines read as an earlier run's**
+- [OMNI-250] **L81 — `bootstrap()` returned before every role actor had registered, so a registry read straight after it saw half the org**
+- [OMNI-248] **L80 — Four small gaps: `sis.admin` could not reset a tripped breaker with no loop running; a forecast note reached the viewer as Markdown; the release calendar left out PADD 5 utilisation, so a fixture rebuild was refused; the docs named the AWS account and a personal email**
+- [OMNI-247] **L79 — CI never built the sandbox image, so every docker test skipped**
 - [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
@@ -441,6 +445,10 @@ None open.
 [OMNI-171]: https://olafzumpe.atlassian.net/browse/OMNI-171
 [OMNI-172]: https://olafzumpe.atlassian.net/browse/OMNI-172
 [OMNI-249]: https://olafzumpe.atlassian.net/browse/OMNI-249
+[OMNI-247]: https://olafzumpe.atlassian.net/browse/OMNI-247
+[OMNI-248]: https://olafzumpe.atlassian.net/browse/OMNI-248
+[OMNI-250]: https://olafzumpe.atlassian.net/browse/OMNI-250
+[OMNI-251]: https://olafzumpe.atlassian.net/browse/OMNI-251
 [OMNI-173]: https://olafzumpe.atlassian.net/browse/OMNI-173
 [OMNI-174]: https://olafzumpe.atlassian.net/browse/OMNI-174
 [OMNI-176]: https://olafzumpe.atlassian.net/browse/OMNI-176

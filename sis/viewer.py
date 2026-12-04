@@ -37,6 +37,7 @@ is imported lazily, as in ``sis.frontend``, because it is optional (``--with ui`
 from __future__ import annotations
 
 import datetime
+import html
 import json
 import pathlib
 import re
@@ -228,6 +229,21 @@ def _plot_series(fig: Any, readings: Sequence[Reading], timeline: Timeline, *,
                     fill_color="white", size=6)
 
 
+# Markdown's own punctuation, backslash-escaped so a cell's text stays text.
+_MARKDOWN_PUNCTUATION = re.compile(r"([\\`*_{}\[\]()#+\-.!|~])")
+
+
+def plain_cell(text: str) -> str:
+    """*text* as one literal Markdown table cell (OMNI-248).
+
+    A note can carry a predictor's exception text, which is not ours to trust:
+    HTML in it would reach the page as HTML, a ``|`` would split the cell and a
+    newline would end the row. Escaped, it reads as written.
+    """
+    one_line = " ".join(text.split())
+    return _MARKDOWN_PUNCTUATION.sub(r"\\\1", html.escape(one_line, quote=False))
+
+
 def _forecast_table(rows: Sequence[twin_view.Forecast]) -> str:
     def money(value: float | None) -> str:
         return "—" if value is None else f"{value:+.3f}" if value < 0 else f"{value:.3f}"
@@ -237,7 +253,7 @@ def _forecast_table(rows: Sequence[twin_view.Forecast]) -> str:
         week = row.week.date().isoformat() if row.week else "—"
         error = "—" if row.error is None else f"{row.error:+.3f}"
         lines.append(f"| {week} | {row.asked_at.date().isoformat()} | {money(row.predicted)} | "
-                     f"{money(row.actual)} | {error} | {row.note} |")
+                     f"{money(row.actual)} | {error} | {plain_cell(row.note)} |")
     return "\n".join(lines)
 
 

@@ -131,7 +131,7 @@ def test_a_call_over_the_sdks_non_streaming_limit_is_streamed(monkeypatch) -> No
     how: list[tuple[str, int]] = []
 
     class _Stream:
-        def __enter__(self) -> "_Stream":
+        def __enter__(self) -> _Stream:
             return self
 
         def __exit__(self, *exc: object) -> None:

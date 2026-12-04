@@ -34,7 +34,7 @@ mypy = "^1.8"
 pytest = "^8.0"
 hypothesis = "^6.0"     # invariant gate: generation + shrinking (also in Dockerfile.gauntlet)
 pytest-xdist = "^3.6"   # -n auto; the suite is subprocess-heavy, not CPU-bound
-ruff = "^0.6"
+ruff = "^0.17"
 
 # Real-world adapters (Confluence/Jira/GitHub/AWS). Optional: the default
 # in-memory adapters need none of these. Install with:
@@ -120,11 +120,16 @@ addopts = "-q -m 'not serve' -n auto"
 markers = [
     "serve: stands up a real Ray Serve deployment. Slow, excluded from the default run, always run in CI.",
     "docs: reads the repository's Markdown. The only tests a docs-only PR runs in CI (OMNI-60).",
+    "docker: needs docker and the sis-gauntlet image; skips without them. CI's sandbox-docker job builds the image and runs these with --require-docker (OMNI-247).",
 ]
 
 [tool.ruff]
 line-length = 100
-target-version = "py313"   # ruff 0.6 has no py314 yet; py313 lints are 3.14-safe
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]   # errors, pyflakes, import-sort, pyupgrade, bugbear
+# UP042 (str + Enum -> StrEnum) is not a lint fix here: StrEnum changes str()
+# and format() of a member from "Tier.STRICT" to "strict", and these enums are
+# written to logs, verdicts and the episodic store. A change of output, not style.
+ignore = ["UP042"]

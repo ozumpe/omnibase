@@ -1,7 +1,6 @@
 """Tests for the gauntlet validator."""
 
 import pathlib
-import shutil
 import subprocess
 import sys
 from dataclasses import replace
@@ -11,6 +10,7 @@ import pytest
 from sis import gauntlet
 from sis.contract import SORT, default_contract
 from sis.paths import OPTIMISED_CANDIDATE_PATH, TARGET_PATH
+from tests.conftest import skip_without_docker
 
 _GOOD_CODE = OPTIMISED_CANDIDATE_PATH.read_text(encoding="utf-8")
 _BASELINE = 0.05  # advisory baseline (decision now uses an in-sandbox measurement)
@@ -490,15 +490,13 @@ def test_a_tampered_reason_is_its_own_gate() -> None:
                             "interface gate ran (modified: oracle.py)") == "tampering"
 
 
-@pytest.mark.skipif(shutil.which("docker") is None, reason="needs docker")
+@pytest.mark.docker
 def test_a_docker_sandbox_cannot_write_the_exam_but_can_write_its_scratch(
     tmp_path: pathlib.Path, monkeypatch,  # type: ignore[no-untyped-def]
 ) -> None:
     from sis import config
 
-    image = str(config.get("sandbox.image"))
-    if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
-        pytest.skip("the sis-gauntlet image is not built")
+    skip_without_docker()
     monkeypatch.setenv("SIS_SANDBOX", "docker")
     config.reset_config_cache()
     try:

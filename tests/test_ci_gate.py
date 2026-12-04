@@ -72,23 +72,30 @@ def test_anything_else_runs_everything(paths: list[str]) -> None:
 def _needs(docs_only: str, **results: str) -> dict[str, Any]:
     needs: dict[str, Any] = {
         "changes": {"result": "success", "outputs": {"docs_only": docs_only}}}
-    for job in ("lint", "fast", "serve", "docs"):
+    for job in (*ci_gate.CODE_JOBS, *ci_gate.DOCS_JOBS):
         needs[job] = {"result": results.get(job, "skipped"), "outputs": {}}
     return needs
 
 
-def test_a_code_change_passes_when_all_three_suites_pass() -> None:
-    ok, reason = ci_gate.verdict(
-        _needs("false", lint="success", fast="success", serve="success"))
+_ALL_CODE_JOBS_PASS = dict.fromkeys(ci_gate.CODE_JOBS, "success")
+
+
+def test_a_code_change_passes_when_every_code_job_passes() -> None:
+    ok, reason = ci_gate.verdict(_needs("false", **_ALL_CODE_JOBS_PASS))
     assert ok, reason
 
 
-@pytest.mark.parametrize("failed", ["lint", "fast", "serve"])
+def test_the_docker_sandbox_job_is_required_on_a_code_change() -> None:
+    # OMNI-247: without it every docker-only test skipped and nothing noticed.
+    assert "sandbox-docker" in ci_gate.CODE_JOBS
+
+
+@pytest.mark.parametrize("failed", ci_gate.CODE_JOBS)
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
 def test_a_code_change_fails_if_any_suite_did_not_succeed(failed: str, result: str) -> None:
     # "skipped" is in the list on purpose: a broken `if:` that skipped the
     # suites on a code change must not read as a pass.
-    results = {"lint": "success", "fast": "success", "serve": "success", failed: result}
+    results = {**_ALL_CODE_JOBS_PASS, failed: result}
     ok, reason = ci_gate.verdict(_needs("false", **results))
     assert not ok
     assert failed in reason
@@ -108,7 +115,7 @@ def test_a_docs_change_still_needs_the_docs_job(result: str) -> None:
 
 @pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
 def test_nothing_passes_if_the_classifier_did_not_run(result: str) -> None:
-    needs = _needs("false", lint="success", fast="success", serve="success")
+    needs = _needs("false", **_ALL_CODE_JOBS_PASS)
     needs["changes"]["result"] = result
     ok, reason = ci_gate.verdict(needs)
     assert not ok

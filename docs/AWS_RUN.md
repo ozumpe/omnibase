@@ -68,7 +68,7 @@ Already done if you have run this before; skip to
    ```
 4. **Set the alert address** (laptop). The file is gitignored:
    ```bash
-   echo 'alert_email = "olaf.zumpe@gmail.com"' > infra/aws/terraform.tfvars
+   echo 'alert_email = "you@example.com"' > infra/aws/terraform.tfvars
    ```
 
 ### Before every run: a target with room left
@@ -400,7 +400,10 @@ earlier run's records, and read as one run it double-counts. Its `run.json`
 this run's part of each appended file starts, and it names the run's
 `records`, `first_cycle_id`/`last_cycle_id`, `contracts`, `cost_usd`,
 `code_version`, and the carried spend at its start (`spent_usd_at_start`) and
-at the last sync (`spent_usd`). This run's records only:
+at the last sync (`spent_usd`). The run starts before its loop: the runner
+marks it before the EIA capture, so the capture's scored weeks and log lines
+are this run's too (OMNI-251), and `started_at` is that mark. This run's
+records only:
 
 ```bash
 run="s3://$ARTIFACTS_BUCKET/runs/<start time>"
@@ -936,4 +939,4 @@ The run-by-run history (runs #1 to #7, 2026-08 to 2026-09-30) was removed on
 2026-11-10: each finding it recorded became a Jira ticket and a CHANGELOG
 line. The full text is in git history (`git show 0a86c58:docs/AWS_RUN.md`).
 Results of the scheduled runs are in the episodic logs under
-`s3://sis-first-run-artifacts-696644743351/runs/`.
+`s3://sis-first-run-artifacts-<account-id>/runs/`.

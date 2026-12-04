@@ -394,6 +394,10 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
       | tee -a "$log"
   }}
   fetch_series
+  # What the bucket's series held is earlier runs' rows (OMNI-251).
+  poetry run python -m sis.artifact_sync mark {SERIES_PATH.rsplit("/", 1)[-1]} >/dev/null 2>&1 \\
+    || echo "[scheduled] scored series: its fetched rows are not marked as earlier runs'" \\
+      | tee -a "$log"
   capture_trace
   keep_series
 fi
@@ -423,7 +427,16 @@ set -o pipefail
 cd ~/omnibase || exit 1
 mkdir -p runtime
 log=runtime/loop.log
+# The run starts here, before the capture appends (OMNI-251): run.json counts
+# from this mark. A release without the command leaves the loop's own start.
+if poetry run python -m sis.artifact_sync mark >/dev/null 2>"$HOME/.sis-mark.err"; then
+  marked="run start marked"
+else
+  marked="run start not marked ($(tail -n 1 "$HOME/.sis-mark.err" | tail -c 200));\
+ run.json counts from the loop's start"
+fi
 echo "{start} $(date -u +%FT%TZ) $(git describe --tags --always --dirty)" | tee -a "$log"
+echo "[scheduled] $marked" | tee -a "$log"
 export SIS_ENV=aws SIS_ADAPTERS=real SIS_AWS_SECRET_ID={cfg.secret_id}
 export SIS_SANDBOX=docker SIS_PROPOSER=claude
 export SIS_BUDGET_USD={cfg.budget_usd:.2f}
