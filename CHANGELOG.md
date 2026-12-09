@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-80 (L35): on a duplicate title, `ConfluenceDocumentStore.create_page`
+  only refreshes a page whose latest version the engine's own Atlassian account
+  wrote. A page someone else edited last, or whose last editor can't be read,
+  raises `RequiresHumanApproval` and emits `page.overwrite_refused`; an
+  unchanged body is still left alone.
 - OMNI-69 (L20): the operator audit log is always `runtime/operator_audit.jsonl`
   under the project root, whatever the working directory, and each entry has
   an `operator` field: `github:<login>` for a console save by a signed-in

@@ -355,6 +355,10 @@ covered by regression tests:
 - **Re-runs are idempotent for fixed-title pages.** Confluence enforces unique
   titles per space; on the duplicate-title 400, `create_page` finds the existing
   page and updates it in place (the charter/spec pages keep their IDs across runs).
+  It only overwrites a page whose latest version the engine's own account wrote:
+  one a person edited since is refused with `RequiresHumanApproval` and
+  `page.overwrite_refused` (OMNI-80). Rename or move that page, or put it back,
+  before the next run.
 - **Cross-space parents are dropped.** Confluence can't parent a page across
   spaces (spec page ← proposal page); the adapter retries without the parent and
   emits `page.parent_dropped` (provenance stays in the SelfModel).

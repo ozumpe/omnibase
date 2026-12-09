@@ -41,10 +41,6 @@ None open.
   DevOps restart — leaving Serve's green attached, or "promoting" only in
   bookkeeping with nothing changing online. Fix: make the fallback loud.
 
-- [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrites any existing
-  page with the same title, including a human-authored one, without
-  approval. Fix: require the destructive-Confluence-action approval gate
-  here too.
 - [OMNI-81] **L36** — `scripts/aws_secret.py`'s routing guard checks the Jira project
   and GitHub repo but not the Confluence space, which defaults to the real
   `SD` space. Fix: add the same allowlist check for the Confluence space key.
@@ -174,6 +170,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrote a same-title page without approval, even one a person had edited
 - [OMNI-69] **L20** — the operator audit log's path depended on the working directory, and entries did not say who made the change
 - [OMNI-70] **L22** — PRs from QA-rejected, inconclusive and canary-rejected cycles stayed open, and the next start held the loop on them
 - [OMNI-84] **L40** — CI never installed the `analytics` (duckdb) or `ui` (panel) groups, so their tests skipped without a word
