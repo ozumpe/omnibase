@@ -38,6 +38,7 @@ def benchmark(n: int = 10_000, repetitions: int = 5) -> float:
 '''
 
 
+@pytest.mark.timing
 def test_good_code_passes() -> None:
     result = gauntlet.validate(_GOOD_CODE, _BASELINE)
     assert result.passed, f"Expected pass, got: {result.reason}\n{result.errors}"
@@ -62,6 +63,7 @@ def test_identical_candidate_rejected_as_noop() -> None:
     assert "no change" in result.reason
 
 
+@pytest.mark.timing
 def test_validate_benchmarks_against_provided_baseline() -> None:
     # H1 regression: the candidate must be benchmarked against the baseline the
     # caller supplies (the merged target), not the local runtime/target.py. A
@@ -75,6 +77,7 @@ def test_validate_benchmarks_against_provided_baseline() -> None:
     assert "no improvement" in result.reason
 
 
+@pytest.mark.timing
 def test_improvement_over_provided_baseline_passes() -> None:
     # The optimised candidate beats an explicit naive baseline_source and passes.
     naive = TARGET_PATH.read_text(encoding="utf-8")
@@ -360,6 +363,7 @@ def test_candidate_missing_the_contract_entry_fails_the_interface_gate() -> None
     assert "sum_of_divisors" in result.reason
 
 
+@pytest.mark.timing
 def test_the_margin_comes_from_the_contract() -> None:
     # IMPROVEMENT_MARGIN used to be a module constant, so every target had to
     # want the same 10%. A contract demanding a 99.99% cut must reject the same
@@ -417,6 +421,7 @@ _SORT_BASELINE = pathlib.Path(SORT.target_file).read_text(encoding="utf-8")
 _SORT_CANDIDATE = pathlib.Path(str(SORT.stub_candidate_path)).read_text(encoding="utf-8")
 
 
+@pytest.mark.timing
 def test_a_completely_different_target_passes_every_gate() -> None:
     # The proof L5 was actually fixed: a target with a different name, a
     # different signature (list -> list, not int -> int), a different oracle and

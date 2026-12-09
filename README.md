@@ -408,8 +408,9 @@ capture reports, replay semantics and historical timestamp limitations.
 ## Development
 
 ```bash
-poetry run pytest                  # fast suite, parallel (default: -m "not serve" -n auto)
+poetry run pytest                  # fast suite, parallel (default: -m "not serve and not timing" -n auto)
 poetry run pytest -m serve -n 0    # Ray Serve integration tests (serial)
+poetry run pytest -m timing -n 0   # benchmark timing tests (serial)
 poetry run pytest -m docs -n 0     # documentation checks
 poetry run mypy --strict sis/ main.py scripts/
 poetry run ruff check .

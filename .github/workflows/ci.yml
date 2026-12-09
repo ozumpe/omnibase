@@ -60,8 +60,8 @@ jobs:
       - name: mypy --strict (type gate)
         run: poetry run mypy --strict sis/ main.py scripts/
 
-  # Two pytest halves, both required on a code change. The default addopts
-  # exclude the `serve` marker and parallelise, which is right for the inner
+  # The pytest halves, all required on a code change. The default addopts
+  # exclude the `serve` and `timing` markers and parallelise, which is right for the inner
   # loop and wrong for a verification gate — so CI runs the excluded half
   # explicitly rather than inheriting a narrowed definition of "passing"
   # (OMNI-16). tests/test_test_layout.py pins that this file keeps doing so.
@@ -75,6 +75,11 @@ jobs:
 
       - name: pytest (test gate)
         run: poetry run pytest -q
+
+      - name: pytest (benchmark timing gate)
+        # Serial, after the parallel run, so nothing else competes for the CPUs
+        # the benchmark times on (OMNI-141). Serve-marked ones run in `serve`.
+        run: poetry run pytest -q -m "timing and not serve" -n 0
 
   serve:
     needs: changes

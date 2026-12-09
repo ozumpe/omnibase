@@ -86,16 +86,6 @@ None open.
   `scripts/aws_scheduled_run.py` never does. Fix: a custom SSM document that
   accepts only the runner's named steps, and the policy restricted to it.
   The launch is capped to the box's size since OMNI-172.
-- [OMNI-141] **L58** — `tests/test_adversarial.py::
-  test_fast_on_typical_inputs_but_slower_in_total_is_rejected` once came out
-  `benchmark inconclusive` instead of `no improvement` under `-n auto`
-  *(seen 2026-09-29; passed 5/5 alone)*. Not a false accept, but inconclusive
-  needs a point estimate that clears the margin, so under that load a
-  candidate about 2x slower in total measured as looking faster. Find out
-  whether oversubscription can move the total-cost ratio that far or the
-  pairing broke, before deciding to accept inconclusive (as its sibling
-  `test_memoised_naive_impl_cannot_game_a_replayed_workload` does) or to run
-  it serially.
 - [OMNI-174] **L59** — `tests/test_feature_cycles.py::
   test_a_feature_is_planned_once_and_carried_on_after_a_restart` failed once
   in a full `pytest -n auto` run *(seen 2026-10-26; the output was not
@@ -105,6 +95,8 @@ None open.
   lists branches in insertion order, each xdist worker starts its own Ray
   cluster, and the suite runs with `episodic.store=none`. The suspect, not
   proven, is a sandboxed gate timing out under heavy load in the first cycle.
+  Its cycles run real benchmarks, so since OMNI-141 it is marked `timing`
+  and runs serially, which should remove that cause if it is the one.
   Next time it fails, keep the assertion's `reason` before changing anything.
 - [OMNI-183] **L68** — Three small cleanups from OMNI-163 *(found 2026-10-31
   by code review; nothing wrong today)*: three sha256 helpers for one
@@ -167,6 +159,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-141] **L58** — `test_fast_on_typical_inputs_but_slower_in_total_is_rejected` (and OMNI-274's full cycle) came out `inconclusive` under `-n auto`, which oversubscribes the benchmark's CPUs; such tests are now marked `timing` and run serially
 - [OMNI-81] **L36** — `scripts/aws_secret.py` uploaded a run's secrets whose Confluence spaces pointed at the real `SD` docs space
 - [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrote a same-title page without approval, even one a person had edited
 - [OMNI-69] **L20** — the operator audit log's path depended on the working directory, and entries did not say who made the change

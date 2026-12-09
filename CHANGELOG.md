@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-141 (L58), OMNI-274: tests whose verdict rests on a real benchmark are
+  marked `timing`. The default `pytest` run leaves them out, since `-n auto`
+  gives every xdist worker two benchmark workers and starves the runs until a
+  clear win or loss reads `inconclusive`; CI's fast job runs them serially
+  after the parallel run (`pytest -m timing -n 0`; 28 tests, about 3 minutes).
 - OMNI-266: the scheduled AWS run survives a failed log read (retried, five in
   a row end the run) and, on SIGTERM, presses Ctrl-C in the loop's pane, gives
   it 3 minutes to sync, then takes the box down. The box's bootstrap installs

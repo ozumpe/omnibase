@@ -654,7 +654,7 @@ touch the code a rule is about. History (what changed when) belongs in
   skipped CI entirely and could merge looking green with zero verification
   (what happened to #67/#68). The required status-check context is `test`.
   **Layout (OMNI-60):** `changes` classifies the diff; `lint` (ruff + mypy),
-  `fast` (default pytest), `serve` (`-m serve -n 0`) and `sandbox-docker`
+  `fast` (default pytest, then the `timing` tests serially), `serve` (`-m serve -n 0`) and `sandbox-docker`
   (below) then run as parallel
   jobs, all skipped on a **docs-only PR** (only `.md`/`.svg`/`.png` —
   an allowlist, so anything else runs everything), which runs `docs`
@@ -695,7 +695,7 @@ touch the code a rule is about. History (what changed when) belongs in
 ## Operations in detail
 - Run a cycle: `poetry run python main.py` (in-memory, no creds).
 - Gates: `poetry run pytest` · `poetry run mypy --strict sis/ main.py scripts/` · `poetry run ruff check .`
-- **`pytest` defaults to `-m "not serve" -n auto`** (fast inner loop, ~50s,
+- **`pytest` defaults to `-m "not serve and not timing" -n auto`** (fast inner loop, ~50s,
   parallel): it deselects the Ray Serve integration tests
   (`test_live_canary.py`, `test_serve_cloud.py`, `test_serving.py`,
   `test_loadgen.py`, `test_loop_serve.py`, 63 tests), which stand up a real
@@ -704,6 +704,14 @@ touch the code a rule is about. History (what changed when) belongs in
   cluster and a port) before trusting a change touches Serve, or let CI run
   both halves, which it always does explicitly (`tests/test_test_layout.py`
   pins that it must, so the excluded half can never silently run nowhere).
+- **A test that runs a real benchmark is marked `timing`**
+  (OMNI-141). `-n auto` gives every xdist worker two benchmark workers, about
+  3x the CPUs, and a starved run widens the interval until a clear win or loss
+  reads `inconclusive` (L58, OMNI-274). The default run leaves them out; run
+  `poetry run pytest -m timing -n 0`, as CI's fast job does after its parallel
+  run. That includes a full cycle on a Class 1 contract, whose gauntlet runs
+  in a Ray actor. To find them, record where `benchmark_runs_decision` is
+  reached from the gauntlet (28 tests on 2026-12-09).
 - **Writing a Serve test: `deploy_canary` attaches green at
   `DEFAULT_CANARY_WEIGHT` (5%), not 0.** A test that asserts blue answered
   must `shift_traffic(v, 0.0)` first, or it fails one run in twenty.
@@ -810,17 +818,19 @@ and resolved alike, and `tests/test_known_issues.py` fails on an entry without
 one. File the ticket first, then the entry; when it is fixed, move it to
 "Resolved" and add a line to `CHANGELOG.md`.
 
-**Tests.** `poetry run pytest` runs the fast half, the serve half runs
-separately ("Operations in detail" above), and CI runs both. The suite
+**Tests.** `poetry run pytest` runs the fast half; the serve and timing halves run
+separately ("Operations in detail" above), and CI runs all three. The suite
 ignores your shell's `SIS_*` variables, Anthropic key and AWS credentials
 (OMNI-59, `tests/conftest.py`); a test that needs a real backend asks for the
 `real_env` fixture. No count is kept here: CI's is the one that matters, and a hand-kept one drifted.
 **Known test flakes**: re-run, then file or update the ticket; never call a
 failure environment noise.
-- Open: L58 (`test_fast_on_typical_inputs_but_slower_in_total_is_rejected`,
-  OMNI-141) and L59 (`test_a_feature_is_planned_once_and_carried_on_after_a_restart`,
-  OMNI-174), each seen once under `-n auto`. L69 (OMNI-186) is fixed: those
-  tests build `roman` now, which has no benchmark.
+- Open: L59 (`test_a_feature_is_planned_once_and_carried_on_after_a_restart`,
+  OMNI-174), seen once under `-n auto`; its cycles run real benchmarks, so it
+  is `timing` now too. L69 (OMNI-186) is fixed: those
+  tests build `roman` now, which has no benchmark. L58 (OMNI-141) and
+  OMNI-274 are fixed: benchmark-judged tests are marked `timing` and run
+  serially.
 - `test_correct_but_not_faster_is_rejected` and
   `test_a_candidate_that_breaks_the_clock_breaks_only_its_own` are **not**
   test-only: before the benchmark decided over runs on fresh workers

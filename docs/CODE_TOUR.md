@@ -610,6 +610,7 @@ poetry run python main.py        # one full org cycle (in-memory, no creds)
 poetry run python main.py --show-config          # every setting + where it came from
 poetry run pytest                # fast suite; excludes Serve
 poetry run pytest -m serve -n 0   # Serve integration; serial
+poetry run pytest -m timing -n 0  # benchmark timing tests; serial
 poetry run mypy --strict sis/ main.py scripts/   # the type gate
 ```
 

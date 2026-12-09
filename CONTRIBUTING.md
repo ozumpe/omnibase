@@ -56,6 +56,7 @@ via GitHub Pro; the client-side hook above is belt-and-suspenders.)
 ```bash
 poetry run pytest                       # fast suite; excludes Serve integration
 poetry run pytest -m serve -n 0          # Serve integration; serial
+poetry run pytest -m timing -n 0         # benchmark timing tests; serial
 poetry run mypy --strict sis/ main.py scripts/
 poetry run ruff check .
 ```

@@ -193,6 +193,7 @@ def test_a_candidate_that_exits_125_is_still_judged() -> None:
 # --- where the probe does not run -----------------------------------------
 
 
+@pytest.mark.timing
 def test_a_passing_candidate_is_never_probed(monkeypatch: pytest.MonkeyPatch) -> None:
     # The whole cost of the fix sits on the failure path.
     monkeypatch.setattr(gauntlet, "probe_sandbox", _no_probe)

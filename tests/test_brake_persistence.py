@@ -109,6 +109,7 @@ def test_a_reservation_that_cannot_be_saved_stops_the_cycle_before_any_spend(
     assert result["breaker_bug_id"]
 
 
+@pytest.mark.timing
 def test_a_save_that_fails_after_the_cycle_opens_the_breaker_and_a_restart_keeps_the_spend(
     handles: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:
@@ -141,6 +142,7 @@ def test_a_save_that_fails_after_the_cycle_opens_the_breaker_and_a_restart_keeps
     assert ray.get(handles["SWE"].__ray_call__.remote(_proposals_made)) == proposals
 
 
+@pytest.mark.timing
 def test_a_cycle_that_saves_leaves_no_reservation_behind(
     handles: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:

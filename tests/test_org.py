@@ -14,6 +14,7 @@ def handles():  # type: ignore[no-untyped-def]
     ray.shutdown()
 
 
+@pytest.mark.timing
 def test_full_cycle_reaches_human_merge_gate(handles) -> None:  # type: ignore[no-untyped-def]
     result = org.run_cycle(
         handles,
@@ -45,6 +46,7 @@ def test_self_model_registry_has_full_org(handles) -> None:  # type: ignore[no-u
     assert {"CEO", "PM", "CTO", "Designer", "SWE", "QA", "DevOps"} <= roles
 
 
+@pytest.mark.timing
 def test_story_done_after_qa(handles) -> None:  # type: ignore[no-untyped-def]
     result = org.run_cycle(handles, "Another speedup", "make it fast")
     from sis.ports import IssueStatus
@@ -85,6 +87,7 @@ def test_an_unregistered_target_has_no_contract(handles) -> None:  # type: ignor
     assert ray.get(handles["SelfModel"].contract_for.remote("runtime/nope.py")) is None
 
 
+@pytest.mark.timing
 def test_full_cycle_against_the_second_contract(handles) -> None:  # type: ignore[no-untyped-def]
     # OMNI-7 acceptance: the whole actor cycle -- propose, gauntlet, QA re-run,
     # canary -- runs against a target the engine knows nothing about by name.
@@ -114,6 +117,7 @@ def test_full_cycle_against_the_second_contract(handles) -> None:  # type: ignor
     assert decisions[-1]["allowed"] is True
 
 
+@pytest.mark.timing
 def test_a_prs_contract_can_be_recovered_by_id(handles) -> None:  # type: ignore[no-untyped-def]
     # OMNI-14: the canary needs a PR's contract (oracle, entry point, margin,
     # route) and has only the PR id to go on by the time it runs -- SWE resolves

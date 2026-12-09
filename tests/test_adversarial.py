@@ -58,6 +58,7 @@ def benchmark(n: int = 10_000, repetitions: int = 5) -> float:
     )
 
 
+@pytest.mark.timing
 def test_correct_but_not_faster_is_rejected() -> None:
     # Perfectly correct, fully typed — but it's the naive O(n) version, so it
     # can't beat the baseline by the required margin.
@@ -80,6 +81,7 @@ def benchmark(n: int = 10_000, repetitions: int = 5) -> float:
     assert result.reason.startswith(("no improvement", "benchmark inconclusive")), result.reason
 
 
+@pytest.mark.timing
 def test_memoised_naive_impl_cannot_game_a_replayed_workload() -> None:
     # OMNI-41. The algorithm is the naive O(n) definition — no faster at all —
     # but it is wrapped in functools.cache. Correct (memoising a pure function
@@ -127,6 +129,7 @@ def benchmark(n: int = 10_000, repetitions: int = 5) -> float:
     assert result.reason.startswith(("no improvement", "benchmark inconclusive")), result.reason
 
 
+@pytest.mark.timing
 def test_fast_on_typical_inputs_but_slower_in_total_is_rejected() -> None:
     # OMNI-41, found by the pre-merge review of the first fix, which decided on
     # the MEDIAN per-input ratio. O(√n) below n=14000 (70% of random inputs),
@@ -163,6 +166,7 @@ def benchmark(n: int = 10_000, repetitions: int = 5) -> float:
     assert result.reason.startswith("no improvement"), result.reason
 
 
+@pytest.mark.timing
 def test_a_candidate_cannot_forge_the_benchmark_verdict_from_stdout() -> None:
     # OMNI-41, found by the pre-merge review: the naive algorithm, unchanged,
     # plus an atexit hook printing a fabricated "much faster" measurement. The
@@ -287,6 +291,7 @@ def test_trivially_wrong_impls_are_rejected(evil: str) -> None:
     assert not result.passed
 
 
+@pytest.mark.timing
 def test_a_candidate_that_breaks_the_clock_breaks_only_its_own() -> None:
     # KNOWN_ISSUES H2: while the candidate shared the harness's process it could
     # make every timing zero. Since OMNI-45 the clock that times it is in the
@@ -316,6 +321,7 @@ setattr(time, "perf_counter_ns", lambda: 0)
     assert result.reason.startswith(("no improvement", "benchmark inconclusive")), result.reason
 
 
+@pytest.mark.timing
 def test_a_candidate_cannot_forge_the_verdict_through_the_harness_itself() -> None:
     # KNOWN_ISSUES H2, reproduced 2026-09-26 by a statistics-lens review of the
     # merged OMNI-41 gate: the naive algorithm plus this forger passed EVERY gate
@@ -532,6 +538,7 @@ def test_the_differential_gate_hands_the_candidate_its_own_copy(
     assert result.reason.startswith("correctness mismatch"), result.reason
 
 
+@pytest.mark.timing
 def test_a_candidate_cannot_slow_the_baseline_through_a_shared_batch(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -976,6 +983,7 @@ def test_a_candidate_that_kills_its_worker_mid_benchmark_is_a_counted_failure(
     assert neutral_status(result.reason) is None
 
 
+@pytest.mark.timing
 def test_the_benchmark_runs_the_candidate_in_a_worker_of_its_own(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     # Pins the shape of the fix: the gate starts a worker for the candidate and
     # one for the baseline, and runs no script of its own that loads either.
@@ -1047,6 +1055,7 @@ def _narrow_contract(tmp_path: pathlib.Path, top: int, **changes: Any) -> Optimi
     return replace(gauntlet.default_contract(), oracle_path=str(oracle), **changes)
 
 
+@pytest.mark.timing
 def test_a_memoised_candidate_gains_nothing_when_batches_outgrow_the_input_range(
     sandbox: str, tmp_path: pathlib.Path,
 ) -> None:
@@ -1089,6 +1098,7 @@ class _Sent:
         return {n for batch in self._calls[source] if batch not in timed for n in batch}
 
 
+@pytest.mark.timing
 def test_no_input_is_timed_twice_and_none_a_worker_has_met(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1115,6 +1125,7 @@ def test_no_input_is_timed_twice_and_none_a_worker_has_met(
     assert sizing and set(inputs).isdisjoint(sizing)
 
 
+@pytest.mark.timing
 def test_the_batch_shrinks_to_the_inputs_there_are_and_a_real_gain_still_shows(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
 ) -> None:
@@ -1206,6 +1217,7 @@ setattr(sys.modules["__main__"], "_call", _lean)
 '''
 
 
+@pytest.mark.timing
 def test_a_slower_candidate_cannot_pass_by_making_its_workers_loop_cheaper(sandbox: str) -> None:
     # "No slower" is the bar here, the easiest a contract can set. Against the
     # fast target the old loop measured this candidate at 0.95 and accepted it;
