@@ -256,3 +256,16 @@ def test_a_weighted_streak_reaches_its_threshold_despite_float_rounding() -> Non
         spent=0.0, budget=5.0, consecutive_failures=streak, threshold=1, accepted=0,
         max_cost_per_accepted=2.0, slo_min_spend=0.5,
     ) == "consecutive failure threshold"
+
+
+def test_a_candidate_that_floods_stdout_fails_the_slo_gate_itself() -> None:
+    # OMNI-259: past the gate's output cap the TIMINGS line is lost; that is
+    # the candidate's doing, not a harness fault that pages a human.
+    flood = ROMAN_OK.replace(
+        "    out: list[str] = []",
+        "    print('x' * 5_000_000)\n    out: list[str] = []",
+    )
+    result = gauntlet.validate(flood, contract=_with(DomainSLO(budget_ms=10_000, inputs=INPUTS)))
+    assert not result.passed
+    assert result.verdict is not None and result.verdict.gate == "slo_error", result.reason
+    assert "flooded stdout" in result.reason

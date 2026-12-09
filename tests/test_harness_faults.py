@@ -121,9 +121,7 @@ def test_the_probe_runs_with_a_scratch_of_its_own(
     def run(inner: list[str], tmpdir: str, env: dict[str, str], **_: Any
             ) -> subprocess.CompletedProcess[str]:
         seen.update(env)
-        (pathlib.Path(env["HOME"]) / "probe_out.txt").write_text(
-            gauntlet._PROBE_TOKEN, encoding="utf-8")
-        return _cp(0)
+        return subprocess.CompletedProcess(inner, 0, f"PROBE {gauntlet._PROBE_TOKEN}\n", "")
 
     monkeypatch.setattr(gauntlet, "_run", run)
     with tempfile.TemporaryDirectory() as exam, tempfile.TemporaryDirectory() as scratch:
@@ -195,6 +193,7 @@ def test_a_candidate_that_exits_125_is_still_judged() -> None:
 # --- where the probe does not run -----------------------------------------
 
 
+@pytest.mark.timing
 def test_a_passing_candidate_is_never_probed(monkeypatch: pytest.MonkeyPatch) -> None:
     # The whole cost of the fix sits on the failure path.
     monkeypatch.setattr(gauntlet, "probe_sandbox", _no_probe)

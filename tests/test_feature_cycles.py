@@ -32,6 +32,7 @@ def handles() -> Iterator[dict[str, Any]]:
             os.environ["SIS_FEATURE_MAX_STEPS"] = before
 
 
+@pytest.mark.timing
 def test_steps_build_on_the_feature_and_one_pr_follows(handles: dict[str, Any]) -> None:
     sm, ws = handles["SelfModel"], handles["Workspace"]
 
@@ -64,6 +65,7 @@ def _epics(ws: Any) -> int:
                if e.get("event") == "issue.created" and e.get("type") == "Epic")
 
 
+@pytest.mark.timing
 def test_a_feature_is_planned_once_and_carried_on_after_a_restart(
     handles: dict[str, Any],
 ) -> None:

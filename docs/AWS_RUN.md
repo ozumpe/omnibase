@@ -595,7 +595,9 @@ week without a breach runs no cycle), teed to `runtime/loop.log` between a
 log every minute, presses Ctrl-C in the pane once when the loop holds for a PR
 (it would only wait for you) or after `--limit-minutes` (60), gives the loop 15
 minutes to finish its cycle and sync (step 5d), and **stops (or destroys) the
-instance on every way out**, an error included. It prints the run's `[cycle]`, `[loop]`
+instance on every way out**, an error included. A failed log read is retried
+(five in a row end the run), and SIGTERM (the task killed) presses Ctrl-C,
+gives the loop 3 minutes to sync, then takes the box down (OMNI-266). It prints the run's `[cycle]`, `[loop]`
 and sync lines, and exits 0 only for a run that ended, with the box stopped
 or destroyed.
 
@@ -909,7 +911,11 @@ reserved and would make the next `apply` fail.
 `/var/log/sis-bootstrap.log`. It also writes `/etc/profile.d/sis-run.sh`,
 which exports the pager topic and the artifacts bucket for every login shell.
 The script itself lives in the repo, versioned and reviewable rather than
-embedded in Terraform. It installs docker, tmux and the AWS CLI, Python 3.14 via
+embedded in Terraform. It installs docker, tmux and the AWS CLI (only with a
+good signature from AWS's CLI key, committed as `scripts/aws_cli_key.asc` with
+its fingerprint pinned in the script; the key expires 2027-07-01, so refresh
+both from AWS's install guide before then), `uv` (pinned and hash-checked from
+`scripts/uv-requirements.txt`, never `curl | sh`; OMNI-266), Python 3.14 via
 `uv` (standard CPython, **not** free-threaded — Ray has no `cp314t` wheels;
 `uv` because 24.04's apt doesn't carry 3.14), Poetry, and
 `poetry install --with real --with llm --with ui` (`ui` because the operator

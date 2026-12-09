@@ -10,8 +10,9 @@ validate it through a hard gauntlet, deploy it on a canary, and roll back on
 regression. That loop works today, driven by an actor org (CEO/PM/CTO/SWE/QA/
 DevOps/Designer) that coordinates through durable artifacts (Confluence/Jira/
 GitHub), with a SelfModel registry tracking the running system. External-domain
-modeling is still planned; the EIA sensor captures observations but no domain
-model consumes them in the control loop yet.
+modeling has started: one forecasting twin (`ca_price_wholesale`) is judged on
+held-out EIA history, and with `--loop-trigger model-error` a sustained
+forecast error starts a cycle (Phase B).
 
 > **New to the code?** [`docs/CODE_TOUR.md`](docs/CODE_TOUR.md) is a reading
 > guide written for people learning Python + Ray. Want to contribute? See
@@ -408,8 +409,9 @@ capture reports, replay semantics and historical timestamp limitations.
 ## Development
 
 ```bash
-poetry run pytest                  # fast suite, parallel (default: -m "not serve" -n auto)
+poetry run pytest                  # fast suite, parallel (default: -m "not serve and not timing" -n auto)
 poetry run pytest -m serve -n 0    # Ray Serve integration tests (serial)
+poetry run pytest -m timing -n 0   # benchmark timing tests (serial)
 poetry run pytest -m docs -n 0     # documentation checks
 poetry run mypy --strict sis/ main.py scripts/
 poetry run ruff check .

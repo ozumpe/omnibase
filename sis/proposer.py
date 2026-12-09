@@ -423,9 +423,14 @@ def _complete(system: str, user_prompt: str, output_limit: int | None = None) ->
     """One call to the configured LLM (sis.llm); its cost and model are recorded."""
     max_tokens = (int(config.get("proposer.output_limit")) if output_limit is None
                   else int(output_limit))
-    response = llm.get_llm_client().complete(
-        system=system, user=user_prompt, max_tokens=max_tokens)
     global _last_cost_usd, _last_model, _last_usage
+    try:
+        response = llm.get_llm_client().complete(
+            system=system, user=user_prompt, max_tokens=max_tokens)
+    except llm.LLMCallFailed as exc:
+        # Lost after it was sent: its worst case is the step's cost (OMNI-267).
+        _last_cost_usd, _last_model = exc.cost_usd, exc.model
+        raise
     _last_cost_usd = response.cost_usd
     _last_model = response.model
     _last_usage = _usage_record(response, max_tokens)
@@ -479,8 +484,12 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
         if not open_:
             _add_text(messages[-1], _WORKBENCH_CLOSED)
         limit = limits.turn_limit if open_ else final_limit
-        turn = client.converse(system=system, messages=messages, tools=tools,
-                               max_tokens=limit, allow_tools=open_)
+        try:
+            turn = client.converse(system=system, messages=messages, tools=tools,
+                                   max_tokens=limit, allow_tools=open_)
+        except llm.LLMCallFailed as exc:
+            _last_cost_usd += exc.cost_usd   # lost after it was sent (OMNI-267)
+            raise
         turns += 1
         reply = turn.response
         _last_cost_usd += reply.cost_usd   # charged before anything else can raise

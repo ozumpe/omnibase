@@ -24,7 +24,7 @@ from typing import Any, Literal
 
 import ray
 
-from sis import config, contract, contract_author, episodic, gauntlet, policy, proposer
+from sis import config, contract, contract_author, episodic, gauntlet, llm, policy, proposer
 from sis import feature as feature_mod
 from sis import review as review_mod
 from sis import verdict as verdict_mod
@@ -1169,8 +1169,13 @@ class SWE(Role):
         branch), so a human merges exactly the steps the PR shows.
         """
         building = isinstance(spec, contract.FeatureContract)
-        verdict = review_mod.review(review_mod.Subject(
-            spec, self._base_source(spec)[0], head, tuple(feature["attempts"])))
+        try:
+            verdict = review_mod.review(review_mod.Subject(
+                spec, self._base_source(spec)[0], head, tuple(feature["attempts"])))
+        except llm.LLMCallFailed as exc:
+            # Lost after it was sent: charged with the step (OMNI-267).
+            paid["cost"] = float(paid.get("cost", 0.0)) + exc.cost_usd
+            raise
         paid["cost"] = float(paid.get("cost", 0.0)) + verdict.cost_usd
         cost_usd = paid["cost"]
         feature = feature_mod.with_review(feature, approved=verdict.approved,

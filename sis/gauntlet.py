@@ -214,10 +214,11 @@ def _docker_args(tmpdir: str, env: dict[str, str], image: str, name: str,
     every core, a cpuset cannot be left from inside. The benchmark's workers
     get one CPU each (OMNI-154, H9).
     """
+    user = _container_user()
     args = [
         "docker", "run", "--rm",
         "--name", name,
-        "--user", _container_user(),
+        "--user", user,
         "--network", "none",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
@@ -235,7 +236,7 @@ def _docker_args(tmpdir: str, env: dict[str, str], image: str, name: str,
         "--ulimit", f"fsize={SANDBOX_FILE_BYTES}:{SANDBOX_FILE_BYTES}",
         "--cpus", str(config.get("sandbox.cpus")),
         *(("--cpuset-cpus", cpuset) if cpuset is not None else ()),
-        *_mounts(tmpdir, env.get("HOME")),
+        *_mounts(tmpdir, env.get("HOME"), user),
         "-w", tmpdir,
     ]
     for key, value in env.items():
@@ -245,10 +246,20 @@ def _docker_args(tmpdir: str, env: dict[str, str], image: str, name: str,
     return args
 
 
-def _mounts(tmpdir: str, scratch: str | None) -> list[str]:
-    """``docker run -v`` arguments: exam dir read-only beside a separate scratch, or one rw dir."""
+def _mounts(tmpdir: str, scratch: str | None, user: str) -> list[str]:
+    """``docker run`` mount arguments: the exam read-only beside a scratch, or one rw dir.
+
+    The scratch is a size-capped tmpfs owned by *user* (``uid:gid``), not a
+    directory on the host's disk: ``--ulimit fsize`` caps one file, and a
+    candidate could otherwise write file after file until the host's disk is
+    full (OMNI-259). Its pages count against ``--memory``. Nothing on the host
+    reads the scratch back; gates answer on stdout or over the worker's pipe.
+    """
     if scratch and scratch != tmpdir:
-        return ["-v", f"{tmpdir}:{tmpdir}:ro", "-v", f"{scratch}:{scratch}:rw"]
+        uid, gid = user.split(":")
+        options = (f"rw,noexec,nosuid,nodev,size={SANDBOX_SCRATCH_BYTES},"
+                   f"uid={uid},gid={gid},mode=0700")
+        return ["-v", f"{tmpdir}:{tmpdir}:ro", "--tmpfs", f"{scratch}:{options}"]
     return ["-v", f"{tmpdir}:{tmpdir}:rw"]
 
 
@@ -378,6 +389,8 @@ def _timeout_seconds() -> float:
 # blocks on a full pipe.
 SANDBOX_OUTPUT_BYTES = 4 * 1024 * 1024
 SANDBOX_FILE_BYTES = 64 * 1024 * 1024
+# All a docker sandbox may write: its scratch is a tmpfs of this size (OMNI-259).
+SANDBOX_SCRATCH_BYTES = 256 * 1024 * 1024
 _CUT_NOTE = "\n[sis: output cut at {limit} bytes]"
 
 
@@ -398,10 +411,15 @@ def _bounded_run(cmd: list[str], *, timeout: float, limit: int = SANDBOX_OUTPUT_
     """``subprocess.run(capture_output=True, text=True)`` keeping *limit* bytes per stream.
 
     Raises :class:`subprocess.TimeoutExpired` like ``run`` does, after killing
-    the process. Decoding replaces what is not UTF-8 rather than raising.
+    the process and every process in its session. Decoding replaces what is
+    not UTF-8 rather than raising.
     """
     import threading
 
+    # Its own session, so a timeout kills every process it forked, not just
+    # the first: a grandchild left running would hold the pipes open and keep
+    # working after its gate was judged (OMNI-259).
+    popen.setdefault("start_new_session", True)
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           **popen) as proc:
         out: list[bytes] = []
@@ -413,6 +431,10 @@ def _bounded_run(cmd: list[str], *, timeout: float, limit: int = SANDBOX_OUTPUT_
         try:
             code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            if popen["start_new_session"]:
+                # Before the wait reaps it, so the group id is still ours.
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
             proc.kill()
             proc.wait()
             raise
@@ -421,6 +443,11 @@ def _bounded_run(cmd: list[str], *, timeout: float, limit: int = SANDBOX_OUTPUT_
                 reader.join(timeout=5)
     return subprocess.CompletedProcess(cmd, code, b"".join(out).decode("utf-8", "replace"),
                                        b"".join(err).decode("utf-8", "replace"))
+
+
+def _was_cut(text: str) -> bool:
+    """Whether :func:`_bounded_run` cut *text* at its limit."""
+    return text.endswith(_CUT_NOTE.format(limit=SANDBOX_OUTPUT_BYTES))
 
 
 def _timeout_result(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
@@ -811,18 +838,12 @@ def _run_harness(
     """
     cmd = [sys.executable, *argv]
     timeout = _timeout_seconds()
-    proc = subprocess.Popen(
-        cmd, cwd=ctx.tmp / _HARNESS, env=_harness_env(ctx), stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, start_new_session=True,
-    )
     try:
-        out, err = proc.communicate(timeout=timeout)
-        result = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+        # Bounded like every gate's output (OMNI-259): the harness relays what
+        # the candidate's worker says, so it is the candidate's to grow.
+        result = _bounded_run(cmd, timeout=timeout, cwd=ctx.tmp / _HARNESS,
+                              env=_harness_env(ctx))
     except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.communicate(timeout=10)
         result = _timeout_result(cmd, timeout)
     if result.returncode != 0 and sandbox_mode() == "docker":
         _docker_kill(worker)  # a harness that did not end normally did not close it
@@ -1133,6 +1154,52 @@ def ensure_sandbox_ready() -> None:
         )
     if sandbox_mode() == "docker":
         _container_user()  # refuses root here, before a cycle does any work
+        image = str(config.get("sandbox.image"))
+        fault = image_pin_fault(_image_label(image), _pinned_requirements(), image)
+        if fault is not None:
+            raise RuntimeError(fault)
+
+
+# The docker sandbox's gate tools, hash-locked from poetry.lock, and the label
+# Dockerfile.gauntlet gives the image naming that file's sha256 (OMNI-83, L38).
+GAUNTLET_REQUIREMENTS = PROJECT_ROOT / "gauntlet-requirements.txt"
+IMAGE_PIN_LABEL = "sis.gauntlet.requirements"
+
+
+def image_pin_fault(label: str | None, expected: str, image: str) -> str | None:
+    """Why the sandbox image's gate tools are not the pinned ones, or None. Pure.
+
+    *label* is the image's pin label: None when the image could not be
+    inspected (missing, or docker not answering), which is left to
+    :func:`probe_sandbox` to report; empty when the image has no label, as one
+    built before the pins does. Either way an image whose tools may differ from
+    ``poetry.lock`` is refused before it judges anything.
+    """
+    if label is None or label == expected:
+        return None
+    had = f"pins {label[:12]}" if label else "no pins"
+    return (f"the sandbox image {image} was built with {had}, not the gate tools "
+            f"gauntlet-requirements.txt pins ({expected[:12]}); rebuild it: "
+            "docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .")
+
+
+def _pinned_requirements() -> str:
+    return hashlib.sha256(GAUNTLET_REQUIREMENTS.read_bytes()).hexdigest()
+
+
+@functools.cache
+def _image_label(image: str) -> str | None:
+    """The image's pin label, asked once per process; None if not inspectable."""
+    fmt = f'{{{{ index .Config.Labels "{IMAGE_PIN_LABEL}" }}}}'
+    try:
+        done = subprocess.run(["docker", "image", "inspect", "--format", fmt, image],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    label = done.stdout.strip()
+    return "" if label == "<no value>" else label
 
 
 def _timed_out(result: subprocess.CompletedProcess[str], gate: str) -> Result | None:
@@ -1178,8 +1245,8 @@ def probe_sandbox(tmpdir: str, env: dict[str, str]) -> str | None:
     Exercises exactly what every gate needs and a candidate can't influence:
     read a file the *host* wrote into the temp dir (the check that would have
     caught the OMNI-29 uid bug, which surfaced as mypy's own "can't read file"),
-    write a file back that the host then reads, and import a module from the
-    temp dir. Trusted code only — nothing of the candidate's is loaded — so if
+    write a file to its scratch and read it back, and import a module from
+    the temp dir. Trusted code only — nothing of the candidate's is loaded — so if
     this fails, whatever a gate just said about the candidate is not evidence.
 
     Uses its own files under a probe subdirectory, so it cannot disturb a
@@ -1214,6 +1281,8 @@ def _probe(tmpdir: str, env: dict[str, str], probe_dir: pathlib.Path,
         assert token == sis_probe_mod.TOKEN, "probe token mismatch"
         with open({str(out)!r}, "w", encoding="utf-8") as fh:
             fh.write(token)
+        with open({str(out)!r}, encoding="utf-8") as fh:
+            print("PROBE", fh.read())
         """
     )
     result = _run([_PY, "-c", script], tmpdir, env,
@@ -1228,11 +1297,12 @@ def _probe(tmpdir: str, env: dict[str, str], probe_dir: pathlib.Path,
             else "self-check"
         )
         return f"{what} exited {result.returncode} ({tail[0][:200]})"
-    try:
-        written = out.read_text(encoding="utf-8")
-    except OSError as exc:
-        return f"self-check wrote nothing the host can read back ({exc})"
-    if written != _PROBE_TOKEN:
+    # The scratch is a tmpfs in docker (OMNI-259), so the token comes back
+    # on stdout after the sandbox wrote it there and read it again.
+    lines = result.stdout.strip().splitlines()
+    if not lines or not lines[-1].startswith("PROBE "):
+        return "self-check wrote nothing it could read back"
+    if lines[-1].removeprefix("PROBE ") != _PROBE_TOKEN:
         return "self-check wrote back the wrong content"
     return None
 
@@ -1922,8 +1992,6 @@ def _gate_differential_benchmark(ctx: _GateContext) -> Result | None:
     except Exception as exc:  # noqa: BLE001 - trusted code that fails is the harness's fault
         return _harness(f"harness: the contract oracle does not load ({exc})")
 
-    from sis.sandbox_worker import SandboxWorker, WorkerStartError
-
     cand_cpu: int | None = None
     base_cpu: int | None = None
     if sandbox_mode() == "docker":
@@ -1936,34 +2004,72 @@ def _gate_differential_benchmark(ctx: _GateContext) -> Result | None:
     baseline_code = ctx.baseline_code
 
     def start_pair(run: int) -> tuple[Any, Any]:
-        """A fresh candidate worker and baseline worker for one run (OMNI-223).
-
-        Odd runs give each side the other's CPU, so which side starts on which
-        core differs from run to run too.
-        """
-        theirs, ours = (cand_cpu, base_cpu) if run % 2 == 0 else (base_cpu, cand_cpu)
-        try:
-            cand = SandboxWorker(ctx.code_str, spec.entry, cpu=theirs).start()
-        except WorkerStartError as exc:
-            # Probe before blame (OMNI-37), for the confinement too: if a trusted
-            # worker cannot start on that CPU either, the candidate was not judged.
-            fault = _confinement_fault(theirs)
-            if fault is not None:
-                raise _WorkerFailed(_harness(f"harness: a benchmark worker cannot be "
-                                             f"confined to CPU {theirs} ({fault})")) from exc
-            raise _WorkerFailed(_candidate_start_failure(exc, spec)) from exc
-        try:
-            base = SandboxWorker(baseline_code, spec.entry, cpu=ours).start()
-        except WorkerStartError as exc:
-            cand.close()
-            raise _WorkerFailed(_harness(f"harness: the baseline did not start in its "
-                                         f"worker ({exc}) — the benchmark cannot run")) from exc
-        return cand, base
+        return _start_pair(ctx.code_str, baseline_code, spec, run=run,
+                           cpus=(cand_cpu, base_cpu), deadline=deadline)
 
     try:
         return _judge(ctx, oracle, start_pair, deadline)
     except _WorkerFailed as failed:
         return failed.result
+
+
+def _start_pair(code: str, baseline_code: str, spec: Contract, *, run: int,
+                cpus: tuple[int | None, int | None], deadline: float) -> tuple[Any, Any]:
+    """A fresh candidate worker and baseline worker for one run (OMNI-223).
+
+    Odd runs give each side the other's CPU, so which side starts on which
+    core differs from run to run too. Neither worker starts once the gate's
+    deadline has passed, and neither may take longer to start than is left of
+    it (OMNI-261).
+    """
+    from sis.sandbox_worker import START_TIMEOUT_S, SandboxWorker, WorkerStartError
+
+    def time_left() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _WorkerFailed(_reject("timeout", "benchmark gate timed out"))
+        return min(START_TIMEOUT_S, remaining)
+
+    cand_cpu, base_cpu = cpus
+    theirs, ours = (cand_cpu, base_cpu) if run % 2 == 0 else (base_cpu, cand_cpu)
+    try:
+        cand = SandboxWorker(code, spec.entry, cpu=theirs,
+                             start_timeout_s=time_left()).start()
+    except WorkerStartError as exc:
+        # Probe before blame (OMNI-37), for the confinement too: if a trusted
+        # worker cannot start on that CPU either, the candidate was not judged.
+        fault = _confinement_fault(theirs)
+        if fault is not None:
+            raise _WorkerFailed(_harness(f"harness: a benchmark worker cannot be "
+                                         f"confined to CPU {theirs} ({fault})")) from exc
+        raise _WorkerFailed(_candidate_start_failure(exc, spec)) from exc
+    try:
+        base = SandboxWorker(baseline_code, spec.entry, cpu=ours,
+                             start_timeout_s=time_left()).start()
+    except WorkerStartError as exc:
+        cand.close()
+        raise _WorkerFailed(_harness(f"harness: the baseline did not start in its "
+                                     f"worker ({exc}) — the benchmark cannot run")) from exc
+    except _WorkerFailed:
+        cand.close()
+        raise
+    return cand, base
+
+
+def _round_trip(cand: Any, base: Any, deadline: float) -> float:
+    """The pipe's own cost per exchange: the median of ten empty calls to the baseline.
+
+    After one untimed warm-up each. The baseline's worker only (OMNI-261): over
+    both workers' trips the median is always one of the candidate's, and the
+    candidate's worker decides how long its empty call takes. The median, not
+    the fastest: on a loaded machine the best case is the rare one, and a
+    window sized to it let one slow exchange end the sizing at a single call,
+    where the pipe's cost hid a 200x gain (OMNI-141).
+    """
+    for worker, who in ((cand, "candidate"), (base, "baseline")):
+        _exchange(worker, [], deadline, who)
+    trips = sorted(_exchange(base, [], deadline, "baseline").elapsed_s for _ in range(10))
+    return float(trips[len(trips) // 2])
 
 
 def _confinement_fault(cpu: int | None) -> str | None:
@@ -2102,17 +2208,8 @@ def _judge_on(ctx: _GateContext, oracle: Any, cand: Any, base: Any,
             if got.value != reference(args):
                 raise _mismatch(args, "the candidate's answer differs from the reference")
 
-    # (b) The pipe's own round trip, after a warm-up, then a batch size. The
-    # median of ten, not the fastest: on a loaded machine the best case is the
-    # rare one, and a window sized to it let one slow exchange end the sizing at
-    # a single call, where the pipe's cost hid a 200x gain (OMNI-141).
-    for worker, who in ((cand, "candidate"), (base, "baseline")):
-        _exchange(worker, [], deadline, who)
-    trips = sorted(
-        _exchange(worker, [], deadline, who).elapsed_s
-        for _ in range(5) for worker, who in ((cand, "candidate"), (base, "baseline"))
-    )
-    round_trip = trips[len(trips) // 2]
+    # (b) The pipe's own round trip, then a batch size.
+    round_trip = _round_trip(cand, base, deadline)
     window = _WINDOW_OVER_ROUND_TRIP * round_trip
     bench_rng = random.Random(bench_seed)
     # The contract's own BENCH_INPUTS are timed too, at most once each, spread
@@ -2178,12 +2275,14 @@ def _judge_on(ctx: _GateContext, oracle: Any, cand: Any, base: Any,
             base_seconds += b_reply.elapsed_s
         return pairs
 
+    # The pair that checked correctness and sized the batches is done: every
+    # run, the first too, gets a fresh one (OMNI-261), so no run is timed on
+    # workers that have already served other calls.
+    base.close()
+    cand.close()
     runs: list[list[tuple[float, float]]] = []
     for run in range(run_count):
         calls_of_run = work[run::run_count]
-        if run == 0:
-            runs.append(time_run(run, cand, base, calls_of_run))
-            continue
         # A fresh pair: what holds for one worker process for its life is
         # then a difference between runs, which the decision can see (M40).
         run_cand, run_base = start_pair(run)
@@ -2280,6 +2379,14 @@ def _gate_slo(ctx: _GateContext) -> Result | None:
             "slo workload raised: the candidate raised on an SLO workload input "
                    f"({result.stdout.strip().removeprefix('RAISED').strip()})",
             errors=result.stdout.splitlines(),
+        )
+    if _was_cut(result.stdout):
+        # Only the candidate prints without bound here; the timing line is
+        # lost in its output, and that is the candidate's doing (OMNI-259).
+        return _reject(
+            "slo_error",
+            f"slo workload flooded stdout: the candidate printed more than the gate keeps "
+            f"({SANDBOX_OUTPUT_BYTES} bytes), so its timings were lost",
         )
     out = result.stdout.strip()
     if result.returncode != 0 or not out.startswith("TIMINGS"):

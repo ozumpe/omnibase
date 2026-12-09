@@ -84,6 +84,34 @@ def test_window_stats_skip_unscored_weeks_and_pair_for_skill() -> None:
     assert stats.skill == pytest.approx(1 - 0.2 / 0.15)
 
 
+def _failed(i: int) -> Step:
+    """A week the predictor failed to answer (OMNI-265): no prediction, no error."""
+    return Step(week=_week(i), at=_week(i) + datetime.timedelta(days=2), predicted=None,
+                actual=5.0, error=None, note="the predictor failed: ZeroDivisionError")
+
+
+def test_a_window_the_predictor_mostly_failed_is_over_the_budget() -> None:
+    # OMNI-265: a crashing twin must not look healthy for want of errors.
+    steps = [_failed(0), _failed(1), _step(2, 0.01), _failed(3)]
+    stats = model_error.window_stats(steps)
+    assert (stats.scored, stats.failed) == (1, 3)
+    decision = model_error.error_budget(steps, BUDGET, consecutive=0, counted_through=None)
+    assert decision.in_breach and "failed 3 of 4" in decision.reason
+
+
+def test_a_window_with_one_failed_week_is_judged_on_its_errors() -> None:
+    steps = [_step(0, 0.01), _failed(1), _step(2, 0.01), _step(3, 0.01), _step(4, 0.01)]
+    decision = model_error.error_budget(steps, BUDGET, consecutive=0, counted_through=None)
+    assert not decision.in_breach and decision.stats.failed == 1
+
+
+def test_a_skipped_week_is_not_a_failure() -> None:
+    steps = [_step(i, None) for i in range(4)]
+    assert model_error.window_stats(steps).failed == 0
+    assert not model_error.error_budget(steps, BUDGET, consecutive=0,
+                                        counted_through=None).in_breach
+
+
 def test_latest_window_is_a_span_of_weeks_skips_included() -> None:
     steps = [_step(i, None if i == 7 else 0.1) for i in range(10)][::-1]
     window = model_error.latest_window(steps, 4)

@@ -106,6 +106,18 @@ class Step:
     climatology_error: float | None = None  # climatology - actual, when both exist
 
 
+# How :func:`score` notes a week the predictor itself failed: it raised, timed
+# out, or answered something that is not a finite number.
+FAILED = "the predictor failed"
+NOT_A_NUMBER = "not a number"
+
+
+def failed(step: Step) -> bool:
+    """Whether the predictor failed *step*'s week, rather than it being skipped. Pure."""
+    return (step.error is None and step.predicted is None
+            and step.note.startswith((FAILED, NOT_A_NUMBER)))
+
+
 @dataclass(frozen=True)
 class Report:
     """A predictor's errors over a replay, and their summary."""
@@ -281,12 +293,12 @@ def score(asked: Sequence[Question], answers: Sequence[Any | BaseException], *,
             if base is not None and question.actual is not None else None
         if isinstance(answer, BaseException):
             steps.append(Step(question.week, question.at, None, question.actual, None,
-                              f"the predictor failed: {answer}", base, base_error))
+                              f"{FAILED}: {answer}", base, base_error))
             continue
         predicted_or_none = _finite(answer)
         if predicted_or_none is None:
             steps.append(Step(question.week, question.at, None, question.actual, None,
-                              f"not a number: {_shown(answer)!r}", base, base_error))
+                              f"{NOT_A_NUMBER}: {_shown(answer)!r}", base, base_error))
             continue
         predicted = predicted_or_none
         if question.actual is None:

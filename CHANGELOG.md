@@ -24,6 +24,88 @@ release renames that heading to the new tag.
   `feature_step`) goes on at the next tick as the same retrain
   (`RetrainBrake.resume`, `Work.continued`); over budget the loop no longer
   asks the trigger.
+- OMNI-270: four data and reporting fixes. The fixture builder answers each
+  week from its latest vintage, so a value the publisher withdrew after it was
+  captured is no longer a held-out answer: the week is skipped and listed in
+  the README. The landing page's rejection sentences use the gate names the
+  episodic log records (`ast`, `invariant`, `correctness`, and the rest, not
+  `syntax`, `invariants`, `differential`), and its scoreboard shows only rows
+  scored for the page's contract (rows from before OMNI-230 carry no contract
+  and are left out). `feature.earlier_rejections` keeps a candidate judged on
+  a baseline once however many history logs repeat it, so copies no longer
+  push distinct rejections out of the cap. The futility page's worst weeks
+  are one contract's, from its most recently scored predictor, and the page
+  names that predictor.
+- OMNI-272: the docs contradictions OMNI-210 left are fixed. CONTRIBUTING no
+  longer calls the fixed OAuth defect (OMNI-53) open; OPERATOR_FRONTEND no
+  longer calls the fixed YAML defect (OMNI-52) open, nor promises deployment
+  files it later says not to write; the RUNBOOK's Serve note says a replica
+  forwards to a sandbox worker (OMNI-48); OMNITRACK_VISION's capability table,
+  E1 note and Phase B row match what is built; README says domain modelling
+  has started; DESIGN names the rulesets and push guard, not a CODEOWNERS file
+  that does not exist. `tests/test_doc_references.py` now also fails on a
+  plain-word repository file that does not exist and on a resolved
+  KNOWN_ISSUES key called open, and reports true line numbers past fenced
+  blocks.
+- OMNI-83 (L38): the docker sandbox image installs its gate tools (mypy,
+  pytest, hypothesis and their dependencies) from `gauntlet-requirements.txt`,
+  generated from `poetry.lock` by `scripts/gauntlet_requirements.py` and
+  installed with `pip --require-hashes --no-deps`, instead of `>=` ranges. The
+  image is labelled with the file's sha256 and `ensure_sandbox_ready` refuses
+  an image built from other pins: rebuild an older image before the next
+  docker run.
+- OMNI-269: `python -m sis.viewer` asks its predictor (merged, model-written
+  code) in the docker sandbox whenever docker and the image are there, and
+  warns when it runs in the subprocess sandbox instead. A docker-marked test
+  now runs `workbench.run()` in the real sandbox image (training split
+  readable, work directory read-only, no network).
+- OMNI-261: three benchmark follow-ups to OMNI-223. The pipe's round trip,
+  which sizes the timed batches, is the median of the baseline worker's empty
+  exchanges only (over both workers the median was always the candidate's);
+  the first timed run gets a fresh worker pair like the others instead of the
+  pair that checked correctness and sized the batches; and no worker pair
+  starts once the gate's deadline has passed, nor may take longer to start
+  than is left of it.
+- OMNI-141 (L58), OMNI-274: tests whose verdict rests on a real benchmark are
+  marked `timing`. The default `pytest` run leaves them out, since `-n auto`
+  gives every xdist worker two benchmark workers and starves the runs until a
+  clear win or loss reads `inconclusive`; CI's fast job runs them serially
+  after the parallel run (`pytest -m timing -n 0`; 28 tests, about 3 minutes).
+- OMNI-266: the scheduled AWS run survives a failed log read (retried, five in
+  a row end the run) and, on SIGTERM, presses Ctrl-C in the loop's pane, gives
+  it 3 minutes to sync, then takes the box down. The box's bootstrap installs
+  the AWS CLI only with a good signature from AWS's CLI key (committed, its
+  fingerprint pinned) and `uv` pinned and hash-checked
+  (`scripts/uv-requirements.txt`) instead of `curl | sh`.
+- OMNI-259: the gauntlet's containment closes three gaps the mid-point review
+  found. Harness output (acceptance, invariants, backtest) is now bounded like
+  every gate's; a docker sandbox's scratch, the sandbox worker's included, is a
+  256 MiB tmpfs instead of a host directory, so a candidate cannot fill the
+  host's disk file by file; a timeout kills the whole process group, so forked
+  grandchildren no longer survive their gate. A candidate that floods the SLO
+  gate's stdout fails as `slo_error` instead of a neutral `harness:` verdict.
+  The sandbox self-check now reads its token back on stdout.
+- OMNI-265: a predictor that starts crashing now breaches the error budget
+  instead of freezing the model-error trigger on its last healthy weeks. The
+  error series keeps a week the predictor failed as a row with no prediction
+  (`ScoredWeek.predicted` may be None), asks it again after each capture, and
+  writes an answer at last as the next revision, noted `retried`. A window
+  failed on at least half the weeks asked, over at least `min_scored`, is over
+  the budget; the landing page skips failed weeks.
+- OMNI-267: a model call that fails after it was sent (a lost connection, a
+  timeout, a stream broken midway) is charged its worst case against the spend
+  brakes instead of $0.00. `sis.llm` raises `LLMCallFailed` carrying that cost
+  and the provider's error as its cause; the proposal, a workbench turn and the
+  review each charge it. A request refused with an HTTP error status is still
+  charged nothing.
+- OMNI-258: the review rules close the bypasses the 2026-12-09 mid-point
+  review found: a module re-exported under another name (`enum.bltns`),
+  `getattr`/`hasattr` reaching a private or foreign-module member, splatted
+  or keyword arguments to them, `getattr` and friends bound to another name,
+  a module bound to a new name or passed as a value, `attrgetter`/
+  `methodcaller` imported under an alias, and a `ZoneInfo` key that is not a
+  plain zone name (or `from_file`/`reset_tzpath`). ENGINE_RULES now states
+  the rules are hygiene and the docker sandbox is the boundary.
 - OMNI-81 (L36): `scripts/aws_secret.py` refuses to upload secrets whose
   `spec_space`, `proposal_space` or `charter_space` is the real `SD` docs space,
   as it already did for the `OMNI` board and the engine repo. The defaults are

@@ -52,15 +52,15 @@ scalar for hundreds of components and nothing converges against it.
 | Verify on live traffic | ⚠️ `ServeCloud` mechanics for stub optimization runs | stateless only; non-stub proposers and Class 2 are refused pending isolation/domain integration |
 | Any target, any language | ⚠️ contract yes; `ToolchainAdapter` **parked** (OMNI-20) — Python only today | — |
 | Spec → contract | ✅ contract-author actor (human-reviewed) | — |
-| **Read the world** | ✅ Clock, Sensor, SimSensor, sanitisation and EIA trace capture/replay | scenario generation and approved domain fixtures remain; no domain consumer is wired into the loop |
-| **Know the model is wrong** | ❌ | trigger is "code is slow", not "model disagrees with reality" |
+| **Read the world** | ✅ Clock, Sensor, SimSensor, sanitisation, EIA trace capture/replay, seeded scenarios, promoted domain fixtures (`ca_price_wholesale`) | one domain only |
+| **Know the model is wrong** | ✅ prediction error and skill against climatology, the scored error series, `--loop-trigger model-error` (Phase B) | per-actor thresholds stay case by case (D9) |
 | **Model non-deterministic reaction** | ❌ | every gate compares values, not distributions |
 | **Hold live state across a swap** | ❌ | canary works *because* the target is stateless |
 | **Many targets in parallel** | ❌ | one contract per cycle; `Workspace.cloud` is a single slot (`DevOps` already holds one `ServeCloud` per contract) |
 | **Catch emergent misbehaviour** | ❌ | every actor can pass locally while the system oscillates |
 
 Six gaps, five new components — the sixth ("know the model is wrong") is wiring, not a
-component: Phase B connects prediction error to the trigger shape that already exists.
+component: Phase B connected prediction error to the trigger shape that already existed.
 None of this is an engine rewrite.
 
 ---
@@ -69,7 +69,8 @@ None of this is an engine rewrite.
 
 ### E1 — `Sensor` port (+ a clock)
 A dedicated port with two adapters: `EIASensor` (captures and reads observations)
-and `SimSensor` (replays supplied readings; scenario generation is still planned).
+and `SimSensor` (replays supplied readings, including seeded scenarios from
+`specs/scenarios.py`, OMNI-34).
 Paired with a `Clock` port so the twin can
 run in event time, not wall-clock.
 
@@ -228,7 +229,7 @@ Each phase ends in something runnable, in the style of the RUNBOOK levels.
 | Phase | Delivers | Milestone you can run |
 |---|---|---|
 | **A** | E1: `Sensor` + `Clock` ports, real + sim adapters, one domain (the California gasoline market, D0) | drive the twin from a recorded trace *and* from a generated scenario; prediction error computed, nothing acts on it |
-| **B** | prediction error as trigger | a **sustained model-error breach** starts a cycle, exactly as a sustained SLO breach does today — reuses the existing monitor/brake shape; the error series lands in the Telemetry port + SelfModel, the same home as the SLO metrics it mirrors |
+| **B** | prediction error as trigger | a **sustained model-error breach** starts a cycle, exactly as a sustained SLO breach does today — reuses the existing monitor/brake shape; the error series is kept in the episodic store (`sis/error_series.py`, see D9) |
 | **C** | E2: the determinism axis + distributional comparators | one actor's reaction model passes/fails on calibration + skill + invariants, against a held-out split it never sees |
 | **D** | E4: per-actor slots | two modelled actors improving independently on one engine; roll one back without touching the other |
 | **E** | E3: stateful swap | swap a live actor's model version under load, state preserved, nothing else restarts |

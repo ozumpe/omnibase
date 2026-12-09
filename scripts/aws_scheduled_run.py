@@ -47,6 +47,7 @@ import os
 import pathlib
 import platform
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -632,6 +633,22 @@ class Refused(RuntimeError):
     """The run did not start, and nothing was changed."""
 
 
+class Terminated(Exception):
+    """This process was told to stop (SIGTERM): wind the run down, take the box down."""
+
+
+def _on_sigterm(signum: int, frame: object) -> None:
+    # Once: a second SIGTERM while the box comes down must not cut that short.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise Terminated("SIGTERM")
+
+
+def trap_sigterm() -> None:
+    """Turn SIGTERM into :class:`Terminated`, so :func:`run_once` still stops the
+    loop, waits for its sync and takes the box down (OMNI-266)."""
+    signal.signal(signal.SIGTERM, _on_sigterm)
+
+
 class Box:
     """The run instance, through EC2 and SSM. *ec2* and *ssm* are boto3 clients."""
 
@@ -932,11 +949,59 @@ class Outcome:
     gone_word: str = "stopped"
 
 
+# Log polls that may fail in a row before the watch gives up (OMNI-266): an SSM
+# call can fail for a moment (throttling, a dropped connection) mid-run.
+POLL_RETRIES = 5
+# After SIGTERM: how long the loop gets to finish its cycle and sync its logs.
+TERM_GRACE_S = 180.0
+
+
+def _poll(box: Box, run_id: str, say: Callable[[str], None], poll_s: float) -> str:
+    """The loop's log, the poll retried up to :data:`POLL_RETRIES` times in a row."""
+    for attempt in range(1, POLL_RETRIES + 1):
+        try:
+            return box.run(tail_commands(run_id), timeout_s=60)[1]
+        except Terminated:
+            raise
+        except Exception as exc:  # noqa: BLE001 - retried, then raised with its cause
+            if attempt == POLL_RETRIES:
+                raise RuntimeError(f"the log poll failed {attempt} times in a row: "
+                                   f"{type(exc).__name__}: {exc}") from exc
+            say(f"[scheduled] log poll failed ({type(exc).__name__}), retrying")
+            box.sleep(poll_s)
+    raise AssertionError("unreachable")
+
+
+def _wind_down(box: Box, cfg: RunConfig, out: Outcome, *, grace_s: float, poll_s: float,
+               say: Callable[[str], None]) -> None:
+    """On SIGTERM: stop the loop as step 6 does, and wait up to *grace_s* for it to
+    exit, which is when its logs are synced. Never raises: the box comes down next."""
+    try:
+        if not out.interrupted:
+            box.run(interrupt_commands(), timeout_s=60)
+            out.interrupted = True
+        waited = 0.0
+        while waited < grace_s:
+            box.sleep(poll_s)
+            waited += poll_s
+            out.state = read_log(_poll(box, cfg.run_id, say, poll_s), cfg.run_id)
+            if out.state.phase is Phase.EXITED:
+                return
+        out.abandoned = True
+    except Exception as exc:  # noqa: BLE001 - reported; the box is taken down regardless
+        say(f"[scheduled] could not wind the loop down: {type(exc).__name__}: {exc}")
+
+
 def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float = 900,
              poll_s: float = 60, clock: Callable[[], float] = time.monotonic,
              say: Callable[[str], None] = print,
-             lifecycle: Lifecycle | None = None) -> Outcome:
-    """Bring the box up, run the loop, stop the loop, take the box down: always the last."""
+             lifecycle: Lifecycle | None = None, term_grace_s: float = TERM_GRACE_S) -> Outcome:
+    """Bring the box up, run the loop, stop the loop, take the box down: always the last.
+
+    A transient failure to read the log is retried (:data:`POLL_RETRIES`). On
+    :class:`Terminated` (SIGTERM, see :func:`trap_sigterm`) a started loop is
+    stopped and given *term_grace_s* to sync before the box is taken down.
+    """
     life = lifecycle or StoppedBox()
     out = Outcome(gone_word=life.gone_word)
     life.check(box)   # Refused here leaves everything as it was, the box untouched
@@ -955,7 +1020,7 @@ def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float 
         text = ""
         while True:
             box.sleep(poll_s)
-            _, text = box.run(tail_commands(cfg.run_id), timeout_s=60)
+            text = _poll(box, cfg.run_id, say, poll_s)
             out.state = read_log(text, cfg.run_id)
             elapsed = clock() - began
             action = next_action(out.state, elapsed_s=elapsed, limit_s=limit_s,
@@ -972,6 +1037,12 @@ def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float 
                 box.run(interrupt_commands(), timeout_s=60)
                 out.interrupted, interrupted_at = True, elapsed
         out.lines = summary_lines(log_tail(text))
+        return out
+    except Terminated as exc:
+        out.error = f"terminated ({exc}) before the run finished"
+        say(f"[scheduled] {exc}: stopping the loop and taking the box down")
+        if out.started:
+            _wind_down(box, cfg, out, grace_s=term_grace_s, poll_s=min(poll_s, 15.0), say=say)
         return out
     except Exception as exc:  # noqa: BLE001 - reported, and the box is still stopped below
         out.error = f"{type(exc).__name__}: {exc}"
@@ -1067,6 +1138,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             bucket = args.bucket or f"{args.name}-artifacts-{_account(args.region)}"
             binary = args.tofu or install_tofu(pathlib.Path.home() / ".cache" / "sis")
             life = EphemeralBox(Tofu(binary, box_vars, bucket))
+        trap_sigterm()
         try:
             out = run_once(box, cfg, limit_s=args.limit_minutes * 60, lifecycle=life)
         except Refused as exc:

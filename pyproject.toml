@@ -116,9 +116,14 @@ testpaths = ["tests"]
 # halves explicitly. That combination is deliberate: this repo has already been
 # bitten once by a green tick that verified nothing (OMNI-16), and a default
 # that silently narrows what "passing" means is exactly that shape.
-addopts = "-q -m 'not serve' -n auto"
+#
+# `timing` (OMNI-141) is excluded for the opposite reason: those tests judge a
+# real benchmark, and `-n auto` oversubscribes the CPUs they are timed on. CI
+# runs them serially, in the fast job after the parallel run.
+addopts = "-q -m 'not serve and not timing' -n auto"
 markers = [
     "serve: stands up a real Ray Serve deployment. Slow, excluded from the default run, always run in CI.",
+    "timing: its verdict rests on a real benchmark's timings. Excluded from the default -n auto run, which oversubscribes the CPUs; run serially with -m timing -n 0 (OMNI-141).",
     "docs: reads the repository's Markdown. The only tests a docs-only PR runs in CI (OMNI-60).",
     "docker: needs docker and the sis-gauntlet image; skips without them. CI's sandbox-docker job builds the image and runs these with --require-docker (OMNI-247).",
 ]

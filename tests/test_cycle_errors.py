@@ -110,6 +110,7 @@ def _open_pr_works_again(workspace: Any) -> None:
     workspace.vcs.open_pr = workspace.vcs._open_pr
 
 
+@pytest.mark.timing
 def test_a_403_at_open_pr_still_charges_the_proposal_and_counts_the_failure(
     handles: dict[str, Any], store: episodic.JsonlEpisodicStore,
 ) -> None:
