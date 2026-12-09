@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-266: the scheduled AWS run survives a failed log read (retried, five in
+  a row end the run) and, on SIGTERM, presses Ctrl-C in the loop's pane, gives
+  it 3 minutes to sync, then takes the box down. The box's bootstrap installs
+  the AWS CLI only with a good signature from AWS's CLI key (committed, its
+  fingerprint pinned) and `uv` pinned and hash-checked
+  (`scripts/uv-requirements.txt`) instead of `curl | sh`.
 - OMNI-259: the gauntlet's containment closes three gaps the mid-point review
   found. Harness output (acceptance, invariants, backtest) is now bounded like
   every gate's; a docker sandbox's scratch, the sandbox worker's included, is a
