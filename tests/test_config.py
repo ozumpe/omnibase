@@ -247,6 +247,60 @@ def test_unknown_arguments_are_left_for_the_caller() -> None:
     assert config.parse_cli(["--loop", "--show-config"]) == {}
 
 
+@pytest.mark.parametrize("argv, near", [
+    (["--brakes-budget-us", "0.05"], "--brakes-budget-usd"),
+    (["--lop"], "--loop"),
+    (["--contrat=sort"], "--contract"),
+    (["stray"], None),
+])
+def test_a_mistyped_flag_is_refused_by_name_when_the_caller_names_its_own(
+        argv: list[str], near: str | None) -> None:
+    # OMNI-271: a typo was skipped and the run went on with the default.
+    with pytest.raises(SystemExit) as refused:
+        config.parse_cli(argv, own=("--loop", "--show-config"))
+    message = str(refused.value)
+    assert repr(argv[0]) in message
+    assert (f"did you mean {near}?" in message) if near else ("did you mean" not in message)
+
+
+def test_a_flag_may_carry_its_value_after_an_equals_sign() -> None:
+    # OMNI-271: `--brakes-budget-usd=0.05` was ignored.
+    parsed = config.parse_cli(["--brakes-budget-usd=0.05", "--contract=sort", "--loop"],
+                              own=("--loop",))
+    assert parsed == {"brakes.budget_usd": 0.05, "contracts.default": "sort"}
+    with pytest.raises(ValueError, match="--brakes-budget-usd"):
+        config.parse_cli(["--brakes-budget-usd=0.1O"])
+
+
+def test_a_flag_followed_by_another_flag_has_no_value() -> None:
+    # `--contract --loop` used to select a contract named "--loop".
+    with pytest.raises(SystemExit, match="--contract needs a value"):
+        config.parse_cli(["--contract", "--loop"])
+
+
+def test_every_flag_the_scheduled_run_passes_main_py_is_known() -> None:
+    # Refusing unknown flags must not refuse the AWS box's own command line.
+    import importlib.util
+    import shlex
+    import sys
+
+    import main
+    from sis.paths import PROJECT_ROOT
+
+    path = PROJECT_ROOT / "scripts" / "aws_scheduled_run.py"
+    spec = importlib.util.spec_from_file_location("aws_scheduled_run", path)
+    assert spec is not None and spec.loader is not None
+    runner = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("aws_scheduled_run", runner)
+    spec.loader.exec_module(runner)
+    script = runner.runner_script(runner.RunConfig(contract="roman", run_id="20261121T000000Z",
+                                                   breaker_threshold=5))
+    line = next(text for text in script.splitlines() if "python -u main.py" in text)
+    flags = shlex.split(line.split("main.py", 1)[1].split("2>&1")[0])
+    assert "--loop-trigger" in flags
+    assert config.parse_cli(flags, own=main.MODE_FLAGS)
+
+
 # --- validation -----------------------------------------------------------
 
 

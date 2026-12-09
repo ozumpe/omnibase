@@ -694,7 +694,7 @@ def serve(
 def _main() -> None:  # pragma: no cover - entry point
     import sys
 
-    cli = config.parse_cli(sys.argv[1:])
+    cli = config.parse_cli(sys.argv[1:], own=("--show",))
     config.apply_cli_overrides(cli)
     serve(show="--show" in sys.argv)
 
