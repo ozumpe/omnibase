@@ -13,7 +13,7 @@ import pathlib
 
 import pytest
 
-from sis import admin, config, futility, holdout, policy
+from sis import admin, config, futility, holdout, operator, policy
 from sis.adapters import InMemoryNotifier, InMemoryTelemetry
 from sis.episodic import EpisodicEvent, JsonlEpisodicStore, ScoredWeek
 from sis.futility import Guard, Rule, judge
@@ -229,6 +229,7 @@ def test_admin_reset_needs_a_contract_and_a_reason(
     code, message = admin.reset_futility(C, "new input added, start counting again")
     assert code == 0 and "0 retrain(s) since the last reset" in message
     assert store.events()[-1].outcome == futility.FUTILITY_RESET
-    assert (tmp_path / "audit.jsonl").exists()
+    [entry] = operator.read_audit(tmp_path / "audit.jsonl")
+    assert entry.operator.startswith("local:"), "L20: the audit names who reset it"
     assert any(line.startswith(f"{C}: 0 retrain(s)") for line in admin.futility_lines())
     assert not admin.plan("reset-futility", {}, "a reason long enough to count").method

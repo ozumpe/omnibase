@@ -94,7 +94,9 @@ where it does matter.
 ## Every committed change is recorded
 
 `save_edits()` appends to `runtime/operator_audit.jsonl` (gitignored, local
-operational state): timestamp, key, tier, before/after, and the justification.
+operational state, always under the project root): timestamp, who saved
+(`github:<login>` when signed in, else `local:<account>`), key, tier,
+before/after, and the justification.
 Three choices worth noting:
 
 - **The write path does the recording, not the UI** — so the record is a

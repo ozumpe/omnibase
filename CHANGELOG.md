@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-69 (L20): the operator audit log is always `runtime/operator_audit.jsonl`
+  under the project root, whatever the working directory, and each entry has
+  an `operator` field: `github:<login>` for a console save by a signed-in
+  user, else `local:<account>` (`sis.admin`, `contract_author promote`, a
+  console served without sign-in). Older entries read back with it empty.
 - OMNI-70 (L22): a cycle that ends `qa_rejected`, `canary_rejected` or
   neutral after its PR opened closes that PR, never merging it, with a
   comment giving the outcome (`VersionControl.close_pr`, refused for a PR

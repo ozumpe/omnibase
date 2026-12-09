@@ -330,7 +330,7 @@ def build_config_panel() -> pn.viewable.Viewable:
             Approval.human(justification.value) if confirm.value else operator.UNJUSTIFIED
         )
         try:
-            operator.save_edits(edits, approval=approval)
+            operator.save_edits(edits, approval=approval, by=_saved_by())
         except (EditRefused, ValueError, KeyError) as exc:
             _flash(status, f"Refused: {exc}", "danger")
             return
@@ -528,6 +528,12 @@ def _current_user() -> str | None:
 
     user = pn.state.user
     return None if user is None else str(user)
+
+
+def _saved_by() -> str | None:
+    """Who the audit log names for a save: the signed-in login, if any."""
+    login = _current_user()
+    return f"github:{login}" if login else None
 
 
 def session_refusal(
