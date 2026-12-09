@@ -11,7 +11,7 @@
       "Sid": "LaunchOnlyTheTaggedRunBox",
       "Effect": "Allow",
       "Action": ["ec2:RunInstances"],
-      "Resource": "arn:aws:ec2:us-east-1:696644743351:instance/*",
+      "Resource": "arn:aws:ec2:us-east-1:${account_id}:instance/*",
       "Condition": {
         "StringEquals": {
           "aws:RequestTag/Name": "sis-first-run",
@@ -31,7 +31,7 @@
       "Sid": "LaunchIntoTheEgressOnlyGroup",
       "Effect": "Allow",
       "Action": ["ec2:RunInstances"],
-      "Resource": "arn:aws:ec2:us-east-1:696644743351:security-group/*",
+      "Resource": "arn:aws:ec2:us-east-1:${account_id}:security-group/*",
       "Condition": {"StringEquals": {"aws:ResourceTag/Name": "sis-first-run-egress-only"}}
     },
     {
@@ -39,9 +39,9 @@
       "Effect": "Allow",
       "Action": ["ec2:RunInstances"],
       "Resource": [
-        "arn:aws:ec2:us-east-1:696644743351:subnet/*",
-        "arn:aws:ec2:us-east-1:696644743351:network-interface/*",
-        "arn:aws:ec2:us-east-1:696644743351:volume/*"
+        "arn:aws:ec2:us-east-1:${account_id}:subnet/*",
+        "arn:aws:ec2:us-east-1:${account_id}:network-interface/*",
+        "arn:aws:ec2:us-east-1:${account_id}:volume/*"
       ]
     },
     {
@@ -49,8 +49,8 @@
       "Effect": "Allow",
       "Action": ["ec2:CreateTags"],
       "Resource": [
-        "arn:aws:ec2:us-east-1:696644743351:instance/*",
-        "arn:aws:ec2:us-east-1:696644743351:volume/*"
+        "arn:aws:ec2:us-east-1:${account_id}:instance/*",
+        "arn:aws:ec2:us-east-1:${account_id}:volume/*"
       ],
       "Condition": {"StringEquals": {"ec2:CreateAction": "RunInstances"}}
     },
@@ -58,21 +58,21 @@
       "Sid": "StartStopTerminateOnlyTheRunBox",
       "Effect": "Allow",
       "Action": ["ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances"],
-      "Resource": "arn:aws:ec2:us-east-1:696644743351:instance/*",
+      "Resource": "arn:aws:ec2:us-east-1:${account_id}:instance/*",
       "Condition": {"StringEquals": {"aws:ResourceTag/Name": "sis-first-run"}}
     },
     {
       "Sid": "GiveTheBoxItsRole",
       "Effect": "Allow",
       "Action": "iam:PassRole",
-      "Resource": "arn:aws:iam::696644743351:role/sis-first-run-instance",
+      "Resource": "arn:aws:iam::${account_id}:role/sis-first-run-instance",
       "Condition": {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}
     },
     {
       "Sid": "ReadTheBoxProfile",
       "Effect": "Allow",
       "Action": "iam:GetInstanceProfile",
-      "Resource": "arn:aws:iam::696644743351:instance-profile/sis-first-run-instance"
+      "Resource": "arn:aws:iam::${account_id}:instance-profile/sis-first-run-instance"
     },
     {
       "Sid": "FindTheUbuntuAMI",
@@ -84,7 +84,7 @@
       "Sid": "RunShellOnlyOnTheRunBox",
       "Effect": "Allow",
       "Action": "ssm:SendCommand",
-      "Resource": "arn:aws:ec2:us-east-1:696644743351:instance/*",
+      "Resource": "arn:aws:ec2:us-east-1:${account_id}:instance/*",
       "Condition": {"StringEquals": {"ssm:resourceTag/Name": "sis-first-run"}}
     },
     {
@@ -107,19 +107,19 @@
       "Sid": "ListRunArtifacts",
       "Effect": "Allow",
       "Action": ["s3:ListBucket"],
-      "Resource": "arn:aws:s3:::sis-first-run-artifacts-696644743351"
+      "Resource": "arn:aws:s3:::sis-first-run-artifacts-${account_id}"
     },
     {
       "Sid": "ReadRunArtifactObjects",
       "Effect": "Allow",
       "Action": ["s3:GetObject"],
-      "Resource": "arn:aws:s3:::sis-first-run-artifacts-696644743351/*"
+      "Resource": "arn:aws:s3:::sis-first-run-artifacts-${account_id}/*"
     },
     {
       "Sid": "WriteOnlyTheBoxStackStateAndLock",
       "Effect": "Allow",
       "Action": ["s3:PutObject", "s3:DeleteObject"],
-      "Resource": "arn:aws:s3:::sis-first-run-artifacts-696644743351/tofu/*"
+      "Resource": "arn:aws:s3:::sis-first-run-artifacts-${account_id}/tofu/*"
     }
   ]
 }

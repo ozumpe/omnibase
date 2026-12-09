@@ -14,7 +14,7 @@
 name = "self-improving-server"
 version = "0.10.1"
 description = "A self-improving server on a Ray actor hierarchy that generates, validates, and safely deploys its own code."
-authors = [{ name = "Olaf Zumpe", email = "olaf.zumpe@gmail.com" }]
+authors = [{ name = "Olaf Zumpe" }]
 license = "Apache-2.0"
 requires-python = ">=3.14,<3.15"
 dynamic = ["dependencies"]   # runtime deps declared in [tool.poetry.dependencies] below

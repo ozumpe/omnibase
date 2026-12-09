@@ -13,6 +13,19 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-273: no AWS account ID and no personal email in the repository. The
+  scheduled runner's IAM policy is now
+  `infra/aws/scheduled_runner_policy.template.json` with `${account_id}`;
+  `scripts/runner_policy.py` writes the filled-in policy to
+  `infra/aws/scheduled_runner_policy.local.json` (gitignored) from
+  `--account-id` or `aws.account_id` in `secrets.local.yml`. For the same ID
+  it is byte for byte the file it replaces. `pyproject.toml`'s author is a
+  name only. The weekly AWS run reads neither: it asks STS for the account,
+  and the pager email stays in the gitignored `terraform.tfvars`.
+- OMNI-271: `main.py` (and the console and the Phase B demo) refuse a
+  mistyped flag, naming the nearest one, where it used to be skipped and the
+  run went on with the default. `--flag=value` works, and a flag followed by
+  another flag has no value instead of taking it.
 - OMNI-268: six small follow-ups from the 2026-12-09 mid-point review.
   `bootstrap()` waits for the role actors at most 300 s and then names the
   ones not ready (`org.wait_ready`), instead of hanging on a stuck

@@ -1132,7 +1132,7 @@ def test_the_box_stack_keeps_locked_state_in_s3() -> None:
 def test_the_runner_policy_can_build_the_box_but_grants_no_iam_or_secret() -> None:
     import json
 
-    policy = json.loads((_INFRA / "scheduled_runner_policy.json").read_text())
+    policy = json.loads(_policy())
     actions = [a for st in policy["Statement"] for a in
                ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])]
     assert "ec2:RunInstances" in actions and "ec2:TerminateInstances" in actions
@@ -1157,3 +1157,63 @@ def test_the_runner_policy_can_build_the_box_but_grants_no_iam_or_secret() -> No
         if "image/*" in str(st["Resource"]):
             # Canonical's AMIs are aliased `amazon`, which is what ec2:Owner sees.
             assert "amazon" in st["Condition"]["StringEquals"]["ec2:Owner"]
+
+
+# --- the runner policy is a template, filled in locally (OMNI-273) ----------------
+
+_POLICY_SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "runner_policy.py"
+
+
+def _policy_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("runner_policy", _POLICY_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _policy(account: str = "012345678901") -> str:
+    script = _policy_script()
+    return str(script.render(script.TEMPLATE.read_text(encoding="utf-8"), account))
+
+
+def test_the_committed_policy_names_no_account_but_canonicals() -> None:
+    # OMNI-273: the account ID sat on 14 lines of a committed file.
+    template = (_INFRA / "scheduled_runner_policy.template.json").read_text()
+    canonical = "099720109477"   # Canonical's AMI owner, public
+    assert set(re.findall(r"\d{12}", template)) == {canonical}
+    assert not (_INFRA / "scheduled_runner_policy.json").exists()
+    rendered = _policy("012345678901")
+    assert rendered.count("012345678901") == template.count("${account_id}") >= 10
+    assert "${" not in rendered
+
+
+@pytest.mark.parametrize("account", ["", "12345678901", "1234567890123", "12345678901a"])
+def test_an_account_id_that_is_not_twelve_digits_is_refused(account: str) -> None:
+    with pytest.raises(ValueError, match="twelve digits"):
+        _policy(account)
+
+
+def test_the_account_comes_from_the_local_secrets_file(tmp_path: pathlib.Path) -> None:
+    script = _policy_script()
+    secrets, out = tmp_path / "secrets.local.yml", tmp_path / "policy.local.json"
+    assert script.main(["--secrets", str(secrets), "--out", str(out)]) == 1, "no file, no ID"
+    secrets.write_text("aws:\n  region: us-east-1\n  account_id: ''\n")
+    assert script.main(["--secrets", str(secrets), "--out", str(out)]) == 1, "empty, no ID"
+    secrets.write_text("aws:\n  account_id: '012345678901'\n")
+    assert script.main(["--secrets", str(secrets), "--out", str(out)]) == 0
+    assert "arn:aws:iam::012345678901:role/sis-first-run-instance" in out.read_text()
+    assert script.main(["--account-id", "210987654321", "--secrets", str(secrets),
+                        "--out", str(out)]) == 0
+    assert "210987654321" in out.read_text() and "012345678901" not in out.read_text()
+
+
+@pytest.mark.parametrize("unquoted", ["012345670123", "123456789012"])
+def test_an_unquoted_account_id_is_refused(tmp_path: pathlib.Path, unquoted: str) -> None:
+    # YAML reads 012345670123 as an octal number: the ID would come out wrong.
+    secrets = tmp_path / "secrets.local.yml"
+    secrets.write_text(f"aws:\n  account_id: {unquoted}\n")
+    with pytest.raises(ValueError, match="quote aws.account_id"):
+        _policy_script().account_from(secrets)
+    assert _policy_script().main(["--secrets", str(secrets),
+                                  "--out", str(tmp_path / "p.json")]) == 1

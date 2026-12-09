@@ -73,7 +73,7 @@ None open.
   it at the folder the loop printed.
 - [OMNI-249] **L57** — The scheduled-run keys can read every run secret
   through the box *(found 2026-10-26 by the weekly code review; narrowed
-  2026-12-02)*. `infra/aws/scheduled_runner_policy.json` grants
+  2026-12-02)*. The runner policy (`infra/aws/scheduled_runner_policy.template.json`) grants
   `ssm:SendCommand` with `AWS-RunShellScript` (root) on the tagged box, and
   `ec2:RunInstances` plus `iam:PassRole` for the instance role, which reads
   the run secret. So whoever holds those keys can start the box and read
