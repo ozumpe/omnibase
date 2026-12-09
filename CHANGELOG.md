@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-269: `python -m sis.viewer` asks its predictor (merged, model-written
+  code) in the docker sandbox whenever docker and the image are there, and
+  warns when it runs in the subprocess sandbox instead. A docker-marked test
+  now runs `workbench.run()` in the real sandbox image (training split
+  readable, work directory read-only, no network).
 - OMNI-261: three benchmark follow-ups to OMNI-223. The pipe's round trip,
   which sizes the timed batches, is the median of the baseline worker's empty
   exchanges only (over both workers the median was always the candidate's);

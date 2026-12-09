@@ -742,8 +742,10 @@ touch the code a rule is about. History (what changed when) belongs in
   toggle between what was published by then and everything. What to show is
   pure (`sis/twin_view.py`); `sis/viewer.py` only loads and draws. It is
   read-only and never reaches Ray (pinned by `tests/test_viewer.py`), asks
-  the predictor in a sandbox worker, and is served under the console's
-  `frontend.*` rules on the console's port plus one. Reach it as
+  the predictor in a sandbox worker (docker whenever docker and the image
+  are there, unless `SIS_SANDBOX=subprocess` is set; it warns when the
+  predictor runs in the subprocess sandbox, OMNI-269), and is served under
+  the console's `frontend.*` rules on the console's port plus one. Reach it as
   `localhost`, not `127.0.0.1`: Bokeh's websocket refuses the other origin.
 - **Configuration is one file: `config.yml`** (OMNI-27), generated from the
   schema in `sis/config.py` — every key with its default, doc, env var, and CLI

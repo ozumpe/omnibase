@@ -23,7 +23,8 @@ model but never promote one (D4).
 through the sanitising door (``sensor_trace.read_back``) or a generated
 scenario. It writes nothing, opens no store for writing, and never talks to
 Ray or the actors. ``tests/test_viewer.py`` pins all three. The predictor is a
-SOFT target, so it is asked in a sandbox worker, never in this process.
+SOFT target, so it is asked in a sandbox worker, never in this process: the
+docker sandbox whenever docker and the image are there (:func:`sandbox_choice`).
 
 **Served like the console.** It uses the console's ``frontend.*`` settings:
 loopback by default, and it refuses to start unauthenticated on any other
@@ -41,11 +42,13 @@ import html
 import json
 import pathlib
 import re
+import shutil
+import subprocess
 from collections.abc import Callable, Sequence
 from typing import TYPE_CHECKING, Any
 from zoneinfo import ZoneInfo
 
-from sis import prediction_error, sensor_trace, twin_view
+from sis import config, prediction_error, sensor_trace, twin_view
 from sis.clock import parse_event_time
 from sis.paths import PROJECT_ROOT
 from sis.ports import Reading
@@ -89,6 +92,44 @@ def sandboxed(source: str, *, timeout_s: float = 120.0) -> Ask:
                                                timeout_s=timeout_s)
 
     return ask
+
+
+def sandbox_choice(configured: str, source: config.Source, *,
+                   docker_ready: bool) -> tuple[str, str | None]:
+    """Which sandbox asks the predictor, and what to say about it. Pure.
+
+    The predictor is merged, LLM-written code, and the subprocess sandbox
+    leaves this machine's files readable to it (OMNI-269). So the viewer takes
+    docker whenever docker and the image are there, unless someone chose the
+    subprocess sandbox on the command line or in the environment. ``config.yml``
+    names every key with its default, so a file value is not taken as a choice.
+    Whenever the predictor ends up in the subprocess sandbox, the notice says so.
+    """
+    if configured == "docker":
+        return "docker", None
+    chosen = source in (config.Source.CLI, config.Source.ENV)
+    if docker_ready and not chosen:
+        return "docker", None
+    why = ("sandbox.mode is set to subprocess" if chosen
+           else "docker or the sandbox image is not available")
+    return "subprocess", (
+        f"warning: {why}, so the predictor runs in the subprocess sandbox, "
+        "where it can read this machine's files. Build the image "
+        "(docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .) "
+        "to run it in the docker sandbox.")
+
+
+def docker_ready() -> bool:
+    """Docker answers and the configured sandbox image is present."""
+    if shutil.which("docker") is None:
+        return False
+    image = str(config.get("sandbox.image"))
+    try:
+        probe = subprocess.run(["docker", "image", "inspect", image],
+                               capture_output=True, timeout=20, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 0
 
 
 def _absent(record: dict[str, Any], where: str) -> Absent:
@@ -403,6 +444,12 @@ def _main(argv: list[str] | None = None) -> int:
     except RefusesToServe as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
+    resolved = config.resolve(config.key_for("sandbox.mode"))
+    mode, notice = sandbox_choice(resolved.value, resolved.source, docker_ready=docker_ready())
+    if notice is not None:
+        print(notice, file=sys.stderr)
+    if mode != resolved.value:
+        config.apply_cli_overrides({"sandbox.mode": mode})
     ask = sandboxed(predictor_source(args.predictor))
     try:
         recorded = (load_trace(args.trace, ask=ask) if args.trace is not None

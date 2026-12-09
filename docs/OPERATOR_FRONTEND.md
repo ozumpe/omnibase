@@ -321,6 +321,12 @@ refusal applies: no authentication on a non-loopback bind. Its port is
 `frontend.port` plus one, or `--port`. Open it as `http://localhost:<port>`.
 Bokeh's websocket refuses a page loaded from `127.0.0.1`.
 
+The predictor it asks is merged, model-written code, so the viewer asks it in
+the docker sandbox whenever docker and the `sandbox.image` image are present
+(OMNI-269). It stays in the subprocess sandbox only when docker or the image is
+missing, or when `SIS_SANDBOX=subprocess` was set, and it prints a warning when
+that happens: in that sandbox the predictor can read this machine's files.
+
 Not built: the static snapshot export the ticket names for sharing a demo, and
 the geo heat map (slice 3).
 
