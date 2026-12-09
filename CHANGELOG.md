@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-259: the gauntlet's containment closes three gaps the mid-point review
+  found. Harness output (acceptance, invariants, backtest) is now bounded like
+  every gate's; a docker sandbox's scratch, the sandbox worker's included, is a
+  256 MiB tmpfs instead of a host directory, so a candidate cannot fill the
+  host's disk file by file; a timeout kills the whole process group, so forked
+  grandchildren no longer survive their gate. A candidate that floods the SLO
+  gate's stdout fails as `slo_error` instead of a neutral `harness:` verdict.
+  The sandbox self-check now reads its token back on stdout.
 - OMNI-265: a predictor that starts crashing now breaches the error budget
   instead of freezing the model-error trigger on its last healthy weeks. The
   error series keeps a week the predictor failed as a row with no prediction

@@ -195,6 +195,12 @@ touch the code a rule is about. History (what changed when) belongs in
   host-side file; sandbox containers run with `--log-driver none`, so docker
   keeps no copy either (OMNI-156, H11). The Serve canary's
   replicas serve through it too (OMNI-48).
+  **What a sandbox can write is bounded** (OMNI-245, OMNI-259): every gate
+  and harness keeps at most 4 MiB of each output stream; in docker the exam
+  is read-only and the only writable place is a 256 MiB tmpfs scratch, never
+  the host's disk; a timeout kills the whole process group, grandchildren
+  included. A candidate that floods the SLO gate's stdout fails that gate
+  (`slo_error`), it is not a harness fault.
   **`develop` is a running platform** (OMNI-133, `sis/develop_platform.py`,
   `canary.develop_blue_green`, off by default, `--loop` and Class 1 only).
   Blue is the base branch's head in a sandbox worker; each merge the loop

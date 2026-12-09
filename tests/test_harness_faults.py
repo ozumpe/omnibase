@@ -121,9 +121,7 @@ def test_the_probe_runs_with_a_scratch_of_its_own(
     def run(inner: list[str], tmpdir: str, env: dict[str, str], **_: Any
             ) -> subprocess.CompletedProcess[str]:
         seen.update(env)
-        (pathlib.Path(env["HOME"]) / "probe_out.txt").write_text(
-            gauntlet._PROBE_TOKEN, encoding="utf-8")
-        return _cp(0)
+        return subprocess.CompletedProcess(inner, 0, f"PROBE {gauntlet._PROBE_TOKEN}\n", "")
 
     monkeypatch.setattr(gauntlet, "_run", run)
     with tempfile.TemporaryDirectory() as exam, tempfile.TemporaryDirectory() as scratch:

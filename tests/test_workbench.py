@@ -230,7 +230,7 @@ def test_the_workbench_sees_the_training_split_and_nothing_else(
         work = pathlib.Path(tmpdir)
         seen.update(files=sorted(p.name for p in work.rglob("*")),
                     training=(work / "training.json").read_bytes(),
-                    mounts=gauntlet._mounts(tmpdir, env["HOME"]), env=dict(env),
+                    mounts=gauntlet._mounts(tmpdir, env["HOME"], "1000:1000"), env=dict(env),
                     inner=inner, timeout=timeout)
         return subprocess.CompletedProcess(inner, 0, "out\n", "err\n")
 
@@ -239,7 +239,8 @@ def test_the_workbench_sees_the_training_split_and_nothing_else(
     assert seen["files"] == ["run.py", "training.json"]
     assert seen["training"] == (PROJECT_ROOT / TRAINING).read_bytes()
     work, home = seen["mounts"][1].split(":")[0], seen["env"]["HOME"]
-    assert seen["mounts"] == ["-v", f"{work}:{work}:ro", "-v", f"{home}:{home}:rw"]
+    assert seen["mounts"][:3] == ["-v", f"{work}:{work}:ro", "--tmpfs"]
+    assert seen["mounts"][3].startswith(f"{home}:rw,")  # a capped tmpfs (OMNI-259)
     assert not any(k.startswith(("AWS", "ANTHROPIC")) for k in seen["env"])
     assert seen["inner"] == [gauntlet._PY, "run.py"] and seen["timeout"] == 7
 

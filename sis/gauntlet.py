@@ -214,10 +214,11 @@ def _docker_args(tmpdir: str, env: dict[str, str], image: str, name: str,
     every core, a cpuset cannot be left from inside. The benchmark's workers
     get one CPU each (OMNI-154, H9).
     """
+    user = _container_user()
     args = [
         "docker", "run", "--rm",
         "--name", name,
-        "--user", _container_user(),
+        "--user", user,
         "--network", "none",
         "--cap-drop", "ALL",
         "--security-opt", "no-new-privileges",
@@ -235,7 +236,7 @@ def _docker_args(tmpdir: str, env: dict[str, str], image: str, name: str,
         "--ulimit", f"fsize={SANDBOX_FILE_BYTES}:{SANDBOX_FILE_BYTES}",
         "--cpus", str(config.get("sandbox.cpus")),
         *(("--cpuset-cpus", cpuset) if cpuset is not None else ()),
-        *_mounts(tmpdir, env.get("HOME")),
+        *_mounts(tmpdir, env.get("HOME"), user),
         "-w", tmpdir,
     ]
     for key, value in env.items():
@@ -245,10 +246,20 @@ def _docker_args(tmpdir: str, env: dict[str, str], image: str, name: str,
     return args
 
 
-def _mounts(tmpdir: str, scratch: str | None) -> list[str]:
-    """``docker run -v`` arguments: exam dir read-only beside a separate scratch, or one rw dir."""
+def _mounts(tmpdir: str, scratch: str | None, user: str) -> list[str]:
+    """``docker run`` mount arguments: the exam read-only beside a scratch, or one rw dir.
+
+    The scratch is a size-capped tmpfs owned by *user* (``uid:gid``), not a
+    directory on the host's disk: ``--ulimit fsize`` caps one file, and a
+    candidate could otherwise write file after file until the host's disk is
+    full (OMNI-259). Its pages count against ``--memory``. Nothing on the host
+    reads the scratch back; gates answer on stdout or over the worker's pipe.
+    """
     if scratch and scratch != tmpdir:
-        return ["-v", f"{tmpdir}:{tmpdir}:ro", "-v", f"{scratch}:{scratch}:rw"]
+        uid, gid = user.split(":")
+        options = (f"rw,noexec,nosuid,nodev,size={SANDBOX_SCRATCH_BYTES},"
+                   f"uid={uid},gid={gid},mode=0700")
+        return ["-v", f"{tmpdir}:{tmpdir}:ro", "--tmpfs", f"{scratch}:{options}"]
     return ["-v", f"{tmpdir}:{tmpdir}:rw"]
 
 
@@ -378,6 +389,8 @@ def _timeout_seconds() -> float:
 # blocks on a full pipe.
 SANDBOX_OUTPUT_BYTES = 4 * 1024 * 1024
 SANDBOX_FILE_BYTES = 64 * 1024 * 1024
+# All a docker sandbox may write: its scratch is a tmpfs of this size (OMNI-259).
+SANDBOX_SCRATCH_BYTES = 256 * 1024 * 1024
 _CUT_NOTE = "\n[sis: output cut at {limit} bytes]"
 
 
@@ -398,10 +411,15 @@ def _bounded_run(cmd: list[str], *, timeout: float, limit: int = SANDBOX_OUTPUT_
     """``subprocess.run(capture_output=True, text=True)`` keeping *limit* bytes per stream.
 
     Raises :class:`subprocess.TimeoutExpired` like ``run`` does, after killing
-    the process. Decoding replaces what is not UTF-8 rather than raising.
+    the process and every process in its session. Decoding replaces what is
+    not UTF-8 rather than raising.
     """
     import threading
 
+    # Its own session, so a timeout kills every process it forked, not just
+    # the first: a grandchild left running would hold the pipes open and keep
+    # working after its gate was judged (OMNI-259).
+    popen.setdefault("start_new_session", True)
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                           **popen) as proc:
         out: list[bytes] = []
@@ -413,6 +431,10 @@ def _bounded_run(cmd: list[str], *, timeout: float, limit: int = SANDBOX_OUTPUT_
         try:
             code = proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            if popen["start_new_session"]:
+                # Before the wait reaps it, so the group id is still ours.
+                with contextlib.suppress(OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
             proc.kill()
             proc.wait()
             raise
@@ -421,6 +443,11 @@ def _bounded_run(cmd: list[str], *, timeout: float, limit: int = SANDBOX_OUTPUT_
                 reader.join(timeout=5)
     return subprocess.CompletedProcess(cmd, code, b"".join(out).decode("utf-8", "replace"),
                                        b"".join(err).decode("utf-8", "replace"))
+
+
+def _was_cut(text: str) -> bool:
+    """Whether :func:`_bounded_run` cut *text* at its limit."""
+    return text.endswith(_CUT_NOTE.format(limit=SANDBOX_OUTPUT_BYTES))
 
 
 def _timeout_result(cmd: list[str], timeout: float) -> subprocess.CompletedProcess[str]:
@@ -811,18 +838,12 @@ def _run_harness(
     """
     cmd = [sys.executable, *argv]
     timeout = _timeout_seconds()
-    proc = subprocess.Popen(
-        cmd, cwd=ctx.tmp / _HARNESS, env=_harness_env(ctx), stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE, text=True, start_new_session=True,
-    )
     try:
-        out, err = proc.communicate(timeout=timeout)
-        result = subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+        # Bounded like every gate's output (OMNI-259): the harness relays what
+        # the candidate's worker says, so it is the candidate's to grow.
+        result = _bounded_run(cmd, timeout=timeout, cwd=ctx.tmp / _HARNESS,
+                              env=_harness_env(ctx))
     except subprocess.TimeoutExpired:
-        with contextlib.suppress(OSError):
-            os.killpg(proc.pid, signal.SIGKILL)
-        with contextlib.suppress(subprocess.TimeoutExpired):
-            proc.communicate(timeout=10)
         result = _timeout_result(cmd, timeout)
     if result.returncode != 0 and sandbox_mode() == "docker":
         _docker_kill(worker)  # a harness that did not end normally did not close it
@@ -1178,8 +1199,8 @@ def probe_sandbox(tmpdir: str, env: dict[str, str]) -> str | None:
     Exercises exactly what every gate needs and a candidate can't influence:
     read a file the *host* wrote into the temp dir (the check that would have
     caught the OMNI-29 uid bug, which surfaced as mypy's own "can't read file"),
-    write a file back that the host then reads, and import a module from the
-    temp dir. Trusted code only — nothing of the candidate's is loaded — so if
+    write a file to its scratch and read it back, and import a module from
+    the temp dir. Trusted code only — nothing of the candidate's is loaded — so if
     this fails, whatever a gate just said about the candidate is not evidence.
 
     Uses its own files under a probe subdirectory, so it cannot disturb a
@@ -1214,6 +1235,8 @@ def _probe(tmpdir: str, env: dict[str, str], probe_dir: pathlib.Path,
         assert token == sis_probe_mod.TOKEN, "probe token mismatch"
         with open({str(out)!r}, "w", encoding="utf-8") as fh:
             fh.write(token)
+        with open({str(out)!r}, encoding="utf-8") as fh:
+            print("PROBE", fh.read())
         """
     )
     result = _run([_PY, "-c", script], tmpdir, env,
@@ -1228,11 +1251,12 @@ def _probe(tmpdir: str, env: dict[str, str], probe_dir: pathlib.Path,
             else "self-check"
         )
         return f"{what} exited {result.returncode} ({tail[0][:200]})"
-    try:
-        written = out.read_text(encoding="utf-8")
-    except OSError as exc:
-        return f"self-check wrote nothing the host can read back ({exc})"
-    if written != _PROBE_TOKEN:
+    # The scratch is a tmpfs in docker (OMNI-259), so the token comes back
+    # on stdout after the sandbox wrote it there and read it again.
+    lines = result.stdout.strip().splitlines()
+    if not lines or not lines[-1].startswith("PROBE "):
+        return "self-check wrote nothing it could read back"
+    if lines[-1].removeprefix("PROBE ") != _PROBE_TOKEN:
         return "self-check wrote back the wrong content"
     return None
 
@@ -2280,6 +2304,14 @@ def _gate_slo(ctx: _GateContext) -> Result | None:
             "slo workload raised: the candidate raised on an SLO workload input "
                    f"({result.stdout.strip().removeprefix('RAISED').strip()})",
             errors=result.stdout.splitlines(),
+        )
+    if _was_cut(result.stdout):
+        # Only the candidate prints without bound here; the timing line is
+        # lost in its output, and that is the candidate's doing (OMNI-259).
+        return _reject(
+            "slo_error",
+            f"slo workload flooded stdout: the candidate printed more than the gate keeps "
+            f"({SANDBOX_OUTPUT_BYTES} bytes), so its timings were lost",
         )
     out = result.stdout.strip()
     if result.returncode != 0 or not out.startswith("TIMINGS"):

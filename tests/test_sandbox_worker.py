@@ -10,6 +10,7 @@ sandbox, and ``ensure_sandbox_ready`` refuses it for a real proposer (M1).
 from __future__ import annotations
 
 import itertools
+import pathlib
 import subprocess
 import threading
 import time
@@ -535,3 +536,16 @@ def test_the_soft_sandbox_confines_nothing_and_says_so() -> None:
         worker.confine(5)
         assert worker.cpu is None and _one(worker, 1) == 1
 
+
+
+def test_the_worker_writes_to_a_scratch_apart_from_its_files() -> None:
+    # OMNI-259: with HOME apart from the worker's directory, docker mounts that
+    # directory read-only and the scratch as a size-capped tmpfs.
+    worker = _serve("def f(n):\n    return n\n")
+    try:
+        assert worker._home is not None and worker._dir is not None
+        assert worker._home != worker._dir
+        home, files = worker._home, worker._dir
+    finally:
+        worker.close()
+    assert not pathlib.Path(home).exists() and not pathlib.Path(files).exists()

@@ -201,6 +201,7 @@ class SandboxWorker:
         self._proc: subprocess.Popen[bytes] | None = None
         self._container: str | None = None
         self._dir: str | None = None
+        self._home: str | None = None
         self._stderr: IO[bytes] | None = None
         self._stderr_tail_bytes = bytearray()
         self._stderr_open = False
@@ -219,7 +220,11 @@ class SandboxWorker:
         (workdir / _WORKER_FILE).write_text(_MAIN.read_text(encoding="utf-8"),
                                             encoding="utf-8")
         (workdir / "sitecustomize.py").write_text(gauntlet._NETWORK_GUARD, encoding="utf-8")
-        env = gauntlet._sandbox_env(home=self._dir, pythonpath=self._dir)
+        # A scratch apart from the worker's files: in docker those are then
+        # mounted read-only and the scratch is a size-capped tmpfs, so the
+        # candidate cannot fill the host's disk (OMNI-259).
+        self._home = tempfile.mkdtemp(prefix="sis-worker-home-")
+        env = gauntlet._sandbox_env(home=self._home, pythonpath=self._dir)
         argv = [str(workdir / _WORKER_FILE), str(workdir / _CANDIDATE_FILE), *self._names,
                 *(f"?{n}" for n in self._optional)]
         # stderr is a pipe the host drains while it waits on the worker, keeping
@@ -332,9 +337,10 @@ class SandboxWorker:
                 self._stderr.close()
                 self._stderr = None
                 self._stderr_open = False
-            if self._dir is not None:
-                shutil.rmtree(self._dir, ignore_errors=True)
-                self._dir = None
+            for path in (self._dir, self._home):
+                if path is not None:
+                    shutil.rmtree(path, ignore_errors=True)
+            self._dir = self._home = None
 
     def __enter__(self) -> SandboxWorker:
         return self if self.running else self.start()

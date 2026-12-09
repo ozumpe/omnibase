@@ -1,9 +1,14 @@
 """Tests for the gauntlet validator."""
 
+import contextlib
+import os
 import pathlib
+import signal
 import subprocess
 import sys
+import time
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
@@ -451,12 +456,19 @@ def test_docker_mounts_the_exam_read_only_beside_a_writable_scratch(ordinary_use
     args = gauntlet._docker_args("/t/exam", {"HOME": "/t/scratch"}, "img", "sis-gauntlet-x")
     joined = " ".join(args)
     assert "-v /t/exam:/t/exam:ro" in joined
-    assert "-v /t/scratch:/t/scratch:rw" in joined
     assert "/t/exam:rw" not in joined
+    # OMNI-259: the scratch is a size-capped tmpfs the container's user owns,
+    # not a host directory a candidate can fill file by file.
+    assert "/t/scratch:/t/scratch" not in joined
+    options = args[args.index("--tmpfs") + 1]
+    assert options.startswith("/t/scratch:rw,")
+    assert f"size={gauntlet.SANDBOX_SCRATCH_BYTES}" in options
+    assert "uid=1000" in options and "gid=1000" in options and "mode=0700" in options
+    assert "noexec" in options
 
 
 def test_docker_keeps_one_writable_dir_when_home_is_the_temp_dir(ordinary_user: None) -> None:
-    # The contract author's discrimination check and the sandbox worker pass
+    # The contract author's discrimination check and measure_baseline pass
     # HOME == tmpdir; they keep the layout they were built for.
     joined = " ".join(gauntlet._docker_args("/t", {"HOME": "/t"}, "img", "sis-gauntlet-x"))
     assert "-v /t:/t:rw" in joined and ":ro" not in joined
@@ -565,3 +577,60 @@ def test_a_bounded_run_still_times_out() -> None:
     with pytest.raises(subprocess.TimeoutExpired):
         gauntlet._bounded_run([sys.executable, "-c", "import time; time.sleep(30)"],
                               timeout=0.5)
+
+
+# --- OMNI-259: a timeout ends the whole process group; harness output is bounded ---
+
+
+def test_a_timed_out_run_takes_its_grandchildren_with_it(tmp_path: pathlib.Path) -> None:
+    from sis import gauntlet
+
+    pid_file = tmp_path / "grandchild.pid"
+    script = (
+        "import subprocess, sys\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "child.wait()\n"
+    )
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        gauntlet._bounded_run([sys.executable, "-c", script], timeout=2)
+    assert time.monotonic() - started < 15   # the readers did not wait on its pipes
+    grandchild = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            break
+        # A killed but unreaped orphan is a zombie until init reaps it.
+        with contextlib.suppress(OSError):
+            if pathlib.Path(f"/proc/{grandchild}/stat").read_text().split()[2] == "Z":
+                break
+        time.sleep(0.1)
+    else:
+        os.kill(grandchild, signal.SIGKILL)
+        pytest.fail("the grandchild outlived its gate's timeout")
+
+
+def test_the_harness_runs_through_the_bounded_reader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from sis import gauntlet
+
+    seen: dict[str, Any] = {}
+
+    def bounded(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.update(kwargs, cmd=cmd)
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    monkeypatch.setattr(gauntlet, "_bounded_run", bounded)
+    (tmp_path / gauntlet._HARNESS).mkdir()
+    ctx = SimpleNamespace(tmp=tmp_path, tmpdir=str(tmp_path), scratch=tmp_path,
+                          env={"HOME": str(tmp_path)})
+    result = gauntlet._run_harness(ctx, ["-c", "pass"], "sis-worker-x")  # type: ignore[arg-type]
+    assert result.stdout == "ok"
+    assert seen["cwd"] == tmp_path / gauntlet._HARNESS
+    assert seen["timeout"] == gauntlet._timeout_seconds()
