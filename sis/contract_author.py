@@ -55,8 +55,12 @@ import ast
 import builtins
 import hashlib
 import json
+import keyword
+import os
 import re
+import secrets
 import shutil
+import stat
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -80,6 +84,7 @@ ALLOWED_SUFFIXES = frozenset({".py", ".json", ".md"})
 # every other draft behind it. Generous for a handful of transcribed assertions,
 # short enough that a runaway draft is an inconvenience rather than an outage.
 DISCRIMINATION_TIMEOUT_SECONDS = 30.0
+MAX_JUNIT_BYTES = 2 * 1024 * 1024
 
 # Written beside a staged draft: every file's sha256, so what a human reviewed
 # is what gets promoted (OMNI-68, L19). Not itself promoted.
@@ -146,12 +151,6 @@ def _reject_unsafe_path(relative: str, *, contract: str, specs_dir: Path | None 
             f"contract {contract!r}: {relative!r} is absolute; draft paths are relative "
             "to the contract's own directory"
         )
-    suffix = Path(relative).suffix
-    if suffix not in ALLOWED_SUFFIXES:
-        raise ValueError(
-            f"contract {contract!r}: {relative!r} has suffix {suffix!r}; the gates read "
-            f"only {sorted(ALLOWED_SUFFIXES)} and anything else would sit there unread"
-        )
     root = ((specs_dir or SPECS_DIR) / contract).resolve()
     resolved = (root / relative).resolve()
     if not resolved.is_relative_to(root):
@@ -159,6 +158,50 @@ def _reject_unsafe_path(relative: str, *, contract: str, specs_dir: Path | None 
             f"contract {contract!r}: {relative!r} escapes specs/{contract}/ — a draft "
             "may only write inside the contract it claims to be for"
         )
+    suffix = Path(relative).suffix
+    if suffix not in ALLOWED_SUFFIXES:
+        raise ValueError(
+            f"contract {contract!r}: {relative!r} has suffix {suffix!r}; the gates read "
+            f"only {sorted(ALLOWED_SUFFIXES)} and anything else would sit there unread"
+        )
+
+
+def _check_identifier(ident: str, *, label: str) -> None:
+    if not ident.isidentifier() or keyword.iskeyword(ident):
+        raise ValueError(f"{label} {ident!r} is not a valid Python identifier")
+
+
+def _check_no_symlinks(root: Path, relative: str, *, contract: str) -> Path:
+    """Resolve *relative* under *root*, refusing any symlink component along the path."""
+    if root.is_symlink():
+        raise ValueError(f"contract {contract!r}: staging directory must not be a symlink")
+    current = root
+    for part in Path(relative).parts:
+        current = current / part
+        if current.is_symlink():
+            raise ValueError(f"contract {contract!r}: {relative!r} traverses a symlink")
+    if not current.resolve().is_relative_to(root.resolve()):
+        raise ValueError(
+            f"contract {contract!r}: {relative!r} escapes {root} — symlink or traversal refused"
+        )
+    return current
+
+
+def _read_regular_nofollow(path: Path, *, label: str) -> bytes:
+    """Read a regular file without following a final symlink."""
+    if path.is_symlink():
+        raise ValueError(f"{label} must not be a symlink")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        st = os.fstat(fd)
+    except OSError:
+        os.close(fd)
+        raise
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        raise ValueError(f"{label} must be a regular file")
+    with os.fdopen(fd, "rb") as fh:
+        return fh.read()
 
 
 @dataclass(frozen=True)
@@ -184,6 +227,8 @@ def null_implementation(public_api: tuple[str, ...]) -> str:
     cheapest and most likely defect in any generated test suite, and invisible to
     a reviewer skimming plausible-looking code.
     """
+    for name in public_api:
+        _check_identifier(name, label="public_api")
     body = "\n\n".join(
         f"def {name}(*args: object, **kwargs: object) -> None:\n"
         f'    """Null implementation — exports the name, promises nothing."""\n'
@@ -222,18 +267,22 @@ def check_discrimination(
 
     with tempfile.TemporaryDirectory() as tmpdir:
         tmp = Path(tmpdir)
-        (tmp / "target.py").write_text(null_implementation(public_api), encoding="utf-8")
-        (tmp / "sitecustomize.py").write_text(gauntlet._NETWORK_GUARD, encoding="utf-8")
-        tests_dir = tmp / "tests"
+        exam = tmp / "exam"
+        scratch = tmp / "scratch"
+        exam.mkdir()
+        scratch.mkdir()
+        (exam / "target.py").write_text(null_implementation(public_api), encoding="utf-8")
+        (exam / "sitecustomize.py").write_text(gauntlet._NETWORK_GUARD, encoding="utf-8")
+        tests_dir = exam / "tests"
         tests_dir.mkdir()
         (tests_dir / "__init__.py").write_text("", encoding="utf-8")
         (tests_dir / "test_target.py").write_text(tests_source, encoding="utf-8")
-        report = tmp / "report.xml"
-        env = gauntlet._sandbox_env(home=tmpdir, pythonpath=tmpdir)
+        report = scratch / f"report_{secrets.token_hex(8)}.xml"
+        env = gauntlet._sandbox_env(home=str(scratch), pythonpath=str(exam))
         result = gauntlet._run(
             [gauntlet._PY, "-m", "pytest", str(tests_dir), "-q", "--tb=no",
              f"--junit-xml={report}"],
-            tmpdir, env, timeout=DISCRIMINATION_TIMEOUT_SECONDS,
+            str(exam), env, timeout=DISCRIMINATION_TIMEOUT_SECONDS,
         )
         outcomes = _parse_junit(report)
 
@@ -254,6 +303,11 @@ def check_discrimination(
             checked=False, discriminates=False,
             detail="the drafted tests defined no cases to run",
         )
+    if any(o.failed or o.errored for o in outcomes) and result.returncode == 0:
+        return Discrimination(
+            checked=False, discriminates=False,
+            detail="pytest exited 0 despite reporting failures — report may have been altered",
+        )
 
     errored = [o for o in outcomes if o.errored]
     if errored:
@@ -264,6 +318,13 @@ def check_discrimination(
     substantive = [o for o in outcomes if o.failed and not o.unwritten]
     unwritten = [o for o in outcomes if o.unwritten]
     if substantive:
+        m = re.search(r"\b(\d+)\s+failed\b", result.stdout)
+        reported_failed = sum(1 for o in outcomes if o.failed)
+        if result.returncode != 1 or m is None or int(m.group(1)) != reported_failed:
+            return Discrimination(
+                checked=False, discriminates=False,
+                detail="pytest exit code or summary disagreed with its JUnit report",
+            )
         return Discrimination(
             checked=True, discriminates=True,
             detail=f"{len(substantive)} case(s) reject a null implementation"
@@ -313,10 +374,25 @@ def _parse_junit(report: Path) -> list[_Outcome] | None:
     one of which is evidence the exam discriminates. Parsing the human summary
     would be the same guess with more string handling.
     """
-    if not report.is_file():
+    if report.is_symlink():
         return None
     try:
-        root = ElementTree.parse(report).getroot()
+        fd = os.open(report, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return None
+    except OSError:
+        os.close(fd)
+        return None
+    with os.fdopen(fd, "rb") as fh:
+        data = fh.read(MAX_JUNIT_BYTES + 1)
+    if len(data) > MAX_JUNIT_BYTES:
+        return None
+    try:
+        root = ElementTree.fromstring(data)
     except ElementTree.ParseError:
         return None
     outcomes: list[_Outcome] = []
@@ -376,17 +452,29 @@ def load_staged(name: str, *, staging_dir: Path | None = None) -> StagedContract
     who ran ``promote innocent`` must not promote ``../sis``.
     """
     _check_name(name)
-    directory = (staging_dir or CONTRACT_STAGING_DIR) / name
-    raw = (directory / MANIFEST).read_bytes()
+    base = staging_dir or CONTRACT_STAGING_DIR
+    directory = base / name
+    if directory.is_symlink() or not directory.resolve().is_relative_to(base.resolve()):
+        raise ValueError(
+            f"contract {name!r}: staging directory {directory} escapes or is a symlink")
+    raw = _read_regular_nofollow(directory / MANIFEST, label=f"{name}/{MANIFEST}")
     manifest = json.loads(raw)
     if manifest.get("name") != name:
         raise ValueError(
             f"the staged manifest under {name!r} names the contract "
             f"{manifest.get('name')!r}; promotion writes where the name says, so a "
             "name that is not its own directory's is refused: stage it again")
+    files_map = manifest.get("files")
+    if not isinstance(files_map, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in files_map.items()
+    ):
+        raise ValueError(f"contract {name!r}: malformed manifest files mapping")
+    for relative in files_map:
+        _reject_unsafe_path(relative, contract=name)
+        _check_no_symlinks(directory, relative, contract=name)
     return StagedContract(
         name=name, spec_ref=str(manifest["spec_ref"]),
-        directory=directory, files=tuple(sorted(manifest["files"])), digest=_sha256(raw))
+        directory=directory, files=tuple(sorted(files_map)), digest=_sha256(raw))
 
 
 def stage(
@@ -485,11 +573,14 @@ def promote(staged: StagedContract, *, approved: bool = False, digest: str | Non
             f"staged contract {staged.name!r} is not at {staged.directory}; stage it "
             "again before promoting"
         )
+    if staged.directory.is_symlink():
+        raise ValueError(f"contract {staged.name!r}: staging directory must not be a symlink")
     if not digest:
         raise RequiresHumanApproval(
             f"promoting contract {staged.name!r} needs the manifest digest the human "
             "reviewed: approval of unnamed content is no approval")
-    raw = (staged.directory / MANIFEST).read_bytes()
+    raw = _read_regular_nofollow(
+        staged.directory / MANIFEST, label=f"{staged.name}/{MANIFEST}")
     if _sha256(raw) != digest:
         raise StagedChanged(
             f"the staged manifest of {staged.name!r} is not the one reviewed "
@@ -497,13 +588,18 @@ def promote(staged: StagedContract, *, approved: bool = False, digest: str | Non
     _check_name(staged.name)
     specs = specs_dir or SPECS_DIR
     target = specs / staged.name
-    if target.resolve().parent != specs.resolve():
+    if target.is_symlink() or target.resolve().parent != specs.resolve():
         raise ValueError(f"contract {staged.name!r} would not land directly under {specs}")
-    hashes: dict[str, str] = json.loads(raw)["files"]
+    hashes = json.loads(raw).get("files")
+    if not isinstance(hashes, dict) or not all(
+        isinstance(k, str) and isinstance(v, str) for k, v in hashes.items()
+    ):
+        raise ValueError(f"contract {staged.name!r}: malformed manifest files mapping")
     content: dict[str, bytes] = {}
     for relative, expected in sorted(hashes.items()):
         _reject_unsafe_path(relative, contract=staged.name, specs_dir=specs)
-        data = (staged.directory / relative).read_bytes()
+        staged_file = _check_no_symlinks(staged.directory, relative, contract=staged.name)
+        data = _read_regular_nofollow(staged_file, label=f"{staged.name}/{relative}")
         if _sha256(data) != expected:
             raise StagedChanged(f"{relative} of {staged.name!r} changed after review; "
                                 "stage and review it again")
@@ -511,6 +607,13 @@ def promote(staged: StagedContract, *, approved: bool = False, digest: str | Non
     target.mkdir(parents=True, exist_ok=True)
     for relative, data in content.items():
         destination = target / relative
+        cur = target
+        for part in Path(relative).parts[:-1]:
+            cur = cur / part
+            if cur.is_symlink():
+                raise ValueError(f"contract {staged.name!r}: destination {cur} is a symlink")
+        if destination.is_symlink():
+            raise ValueError(f"contract {staged.name!r}: destination {destination} is a symlink")
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes(data)
     return target
@@ -811,6 +914,10 @@ def skeleton_from_spec(
     nothing is silently dropped — every sentence the spec states arrives in the
     draft with somewhere to put the answer.
     """
+    _check_name(name)
+    _check_identifier(entry, label="entry")
+    for api_name in public_api:
+        _check_identifier(api_name, label="public_api")
     criteria, laws = parse_spec(body)
     if not criteria:
         raise ValueError(
@@ -819,13 +926,15 @@ def skeleton_from_spec(
         )
 
     imports = ", ".join(sorted(public_api))
-    tests = [
-        f'"""Acceptance tests for the `{name}` contract — drafted from {spec_ref}.\n\n'
+    tests_doc = (
+        f"Acceptance tests for the `{name}` contract — drafted from {spec_ref}.\n\n"
         "AUTHORED BY THE CONTRACT-AUTHOR STEP, NOT YET BY A HUMAN. Every case below\n"
         "fails until someone writes it. That is deliberate: an unfinished exam is\n"
         "obvious, a plausible wrong one is not.\n\n"
         "Runs inside the gauntlet sandbox: standard library only, no sis imports.\n"
-        '"""\n\n'
+    )
+    tests = [
+        f"{tests_doc!r}\n\n"
         "import pytest\n"
         f"from target import {imports}\n"
     ]
@@ -848,14 +957,16 @@ def skeleton_from_spec(
     files = {"tests.py": "".join(tests)}
 
     if laws:
-        oracle = [
-            f'"""Domain laws for the `{name}` contract — drafted from {spec_ref}.\n\n'
+        oracle_doc = (
+            f"Domain laws for the `{name}` contract — drafted from {spec_ref}.\n\n"
             "AUTHORED BY THE CONTRACT-AUTHOR STEP, NOT YET BY A HUMAN.\n\n"
             "Two predicate shapes (see sis.invariant):\n"
             "    check(args, output)        -> bool   # also usable on live traffic\n"
             "    check(args, output, impl)  -> bool   # offline only\n\n"
             "Runs inside the gauntlet sandbox: standard library plus Hypothesis only.\n"
-            '"""\n\n'
+        )
+        oracle = [
+            f"{oracle_doc!r}\n\n"
             "from typing import Any\n\n"
             "from hypothesis import strategies as st\n\n\n"
             "def valid_inputs() -> Any:\n"
@@ -952,7 +1063,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.action == "review":
         print(f"{staged.name}  (spec {staged.spec_ref})  in {staged.directory}")
         for relative in staged.files:
-            data = (staged.directory / relative).read_bytes()
+            try:
+                target_file = _check_no_symlinks(
+                    staged.directory, relative, contract=staged.name)
+                data = _read_regular_nofollow(target_file, label=f"{staged.name}/{relative}")
+            except ValueError as exc:
+                print(f"refused: {exc}", file=sys.stderr)
+                return 1
             print(f"  {_sha256(data)[:12]}  {len(data):>9} bytes  {relative}")
         print(f"digest: {staged.digest}")
         print("Read the files. If they are the exam you approve, run:\n"

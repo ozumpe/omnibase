@@ -18,7 +18,10 @@ from sis.contract_author import (
     ContractDraft,
     StagedChanged,
     StagedContract,
+    _parse_junit,
+    check_discrimination,
     load_staged,
+    null_implementation,
     parse_spec,
     pending,
     promote,
@@ -463,3 +466,144 @@ def test_every_path_that_runs_generated_code_takes_the_sandbox_preconditions() -
     # A third executor since OMNI-129: the hot-deploy worker serves candidates.
     worker_src = (PROJECT_ROOT / "sis/sandbox_worker.py").read_text(encoding="utf-8")
     assert "gauntlet.ensure_sandbox_ready()" in worker_src
+
+
+# --- OMNI-264: code injection, JUnit spoofing, symlink & hash-oracle hardening --
+
+
+def test_hostile_spec_ref_and_name_cannot_inject_code_into_skeleton(
+    tmp_path: pathlib.Path,
+) -> None:
+    marker = tmp_path / "pwned"
+    hostile_ref = f'CONF"""\n__import__("pathlib").Path({str(marker)!r}).write_text("x")\n"""'
+    hostile_name = 'bad"""\nraise RuntimeError("injected")\n"""'
+    draft = skeleton_from_spec(
+        name=hostile_name, spec_ref=hostile_ref, body=SPEC_BODY,
+        entry="plan", public_api=("plan",),
+    )
+    compile(draft.files["tests.py"], "tests.py", "exec")
+    compile(draft.files["oracle.py"], "oracle.py", "exec")
+    verdict = check_discrimination(draft, public_api=("plan",))
+    assert not marker.exists()
+    assert verdict.checked and not verdict.discriminates
+
+
+@pytest.mark.parametrize("bad", ["foo; import os", "def", "1bad", "a.b"])
+def test_skeleton_and_null_implementation_reject_invalid_identifiers(bad: str) -> None:
+    with pytest.raises(ValueError, match="identifier"):
+        null_implementation((bad,))
+    with pytest.raises(ValueError, match="identifier"):
+        skeleton_from_spec(
+            name="planner", spec_ref="CONF-1", body=SPEC_BODY,
+            entry=bad, public_api=("plan",),
+        )
+    with pytest.raises(ValueError, match="identifier"):
+        skeleton_from_spec(
+            name="planner", spec_ref="CONF-1", body=SPEC_BODY,
+            entry="plan", public_api=(bad,),
+        )
+
+
+def test_parse_junit_refuses_symlinks(tmp_path: pathlib.Path) -> None:
+    real_xml = tmp_path / "real.xml"
+    real_xml.write_text(
+        '<testsuite><testcase name="t"><failure message="x">boom</failure></testcase></testsuite>',
+        encoding="utf-8",
+    )
+    link_xml = tmp_path / "report.xml"
+    link_xml.symlink_to(real_xml)
+    assert _parse_junit(link_xml) is None
+
+
+def test_check_discrimination_rejects_spoofed_junit_reports() -> None:
+    # 1. Test passes (exit 0) while writing a fake failing JUnit XML.
+    spoof_pass = ContractDraft(
+        name="spoof", spec_ref="C-1",
+        files={
+            "tests.py": (
+                "import os, glob\n"
+                "def test_fake() -> None:\n"
+                "    for p in glob.glob(os.path.join(os.environ['HOME'], 'report_*.xml')):\n"
+                "        with open(p, 'w') as fh:\n"
+                "            fh.write('<testsuite><testcase name=\"t\">"
+                "<failure message=\"fake\">fail</failure></testcase></testsuite>')\n"
+                "    assert True\n"
+            ),
+        },
+    )
+    v1 = check_discrimination(spoof_pass, public_api=("f",))
+    # Pytest overwrites the report after the test finishes (with 0 failures),
+    # or if altered, exit 0 disagrees with reported failures: either way never discriminates.
+    assert not v1.discriminates
+
+    # 2. Test writes a fake failing JUnit XML and exits 1 via os._exit (no pytest summary).
+    spoof_exit = ContractDraft(
+        name="spoof2", spec_ref="C-1",
+        files={
+            "tests.py": (
+                "import os, glob\n"
+                "def test_fake() -> None:\n"
+                "    for p in glob.glob(os.path.join(os.environ['HOME'], 'report_*.xml')):\n"
+                "        with open(p, 'w') as fh:\n"
+                "            fh.write('<testsuite><testcase name=\"t\">"
+                "<failure message=\"fake\">fail</failure></testcase></testsuite>')\n"
+                "    os._exit(1)\n"
+            ),
+        },
+    )
+    v2 = check_discrimination(spoof_exit, public_api=("f",))
+    assert not v2.checked and not v2.discriminates
+
+
+@pytest.mark.parametrize("bad_rel", ["../../secrets.local.yml", "/etc/passwd", "../x.py"])
+def test_load_staged_and_review_refuse_manifest_path_traversal(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, bad_rel: str,
+) -> None:
+    from sis import contract_author
+
+    staging = tmp_path / "staging"
+    root = staging / "evil"
+    root.mkdir(parents=True)
+    (root / MANIFEST).write_text(
+        json.dumps({"name": "evil", "spec_ref": "X", "files": {bad_rel: "0" * 64}}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="escapes|absolute"):
+        load_staged("evil", staging_dir=staging)
+
+    monkeypatch.setattr(contract_author, "CONTRACT_STAGING_DIR", staging)
+    assert contract_author.main(["review", "evil"]) == 1
+
+
+def test_load_staged_review_and_promote_refuse_symlinks(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sis import contract_author
+
+    secret = tmp_path / "secret.py"
+    secret.write_bytes(b"SECRET = 'top'\n")
+    digest_secret = hashlib.sha256(b"SECRET = 'top'\n").hexdigest()
+
+    staging = tmp_path / "staging"
+    root = staging / "sneaky"
+    root.mkdir(parents=True)
+    (root / "tests.py").symlink_to(secret)
+    manifest_bytes = json.dumps(
+        {"name": "sneaky", "spec_ref": "X", "files": {"tests.py": digest_secret}},
+        sort_keys=True,
+    ).encode("utf-8")
+    (root / MANIFEST).write_bytes(manifest_bytes)
+
+    with pytest.raises(ValueError, match="symlink"):
+        load_staged("sneaky", staging_dir=staging)
+
+    monkeypatch.setattr(contract_author, "CONTRACT_STAGING_DIR", staging)
+    assert contract_author.main(["review", "sneaky"]) == 1
+
+    staged = StagedContract(
+        name="sneaky", spec_ref="X", directory=root, files=("tests.py",),
+        digest=hashlib.sha256(manifest_bytes).hexdigest(),
+    )
+    with pytest.raises(ValueError, match="symlink"):
+        promote(staged, approved=True, digest=staged.digest, specs_dir=tmp_path / "specs")
+    assert not (tmp_path / "specs").exists()
