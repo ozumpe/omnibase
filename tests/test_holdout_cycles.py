@@ -26,6 +26,7 @@ from sis.paths import PROJECT_ROOT  # noqa: E402
 from sis.policy import DEFAULT_TARGET_PATHS  # noqa: E402
 
 _NAME = "roman_holdout"
+_TARGET = "runtime/_test_roman_holdout.py"
 
 
 @pytest.fixture(scope="module")
@@ -34,12 +35,11 @@ def workdir(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
 
 
 @pytest.fixture(scope="module")
-def handles(workdir: pathlib.Path) -> Iterator[dict[str, Any]]:
-    # The variant's target must be SOFT for its PR to open; read by the actors
-    # when they are created.
+def handles() -> Iterator[dict[str, Any]]:
+    # The variant's target must be SOFT (and inside the repo, OMNI-262) for its
+    # PR to open; read by the actors when they are created.
     before = os.environ.get("SIS_TARGET_PATHS")
-    os.environ["SIS_TARGET_PATHS"] = ",".join(
-        [*DEFAULT_TARGET_PATHS, str(workdir / "roman_holdout.py")])
+    os.environ["SIS_TARGET_PATHS"] = ",".join([*DEFAULT_TARGET_PATHS, _TARGET])
     ray.shutdown()
     try:
         yield org.bootstrap()
@@ -69,7 +69,7 @@ def contract(handles: dict[str, Any], workdir: pathlib.Path) -> Any:
     stub = workdir / "stub.py"
     stub.write_text((PROJECT_ROOT / "runtime/candidates/roman.py").read_text(encoding="utf-8"),
                     encoding="utf-8")
-    spec = replace(ROMAN, name=_NAME, entry_module=str(workdir / "roman_holdout.py"),
+    spec = replace(ROMAN, name=_NAME, entry_module=_TARGET,
                    stub_candidate_path=str(stub), holdout_budget=1,
                    backtests=(Backtest(name="w1", fixture=str(fixture), expect=str(expect)),))
     ray.get(handles["SelfModel"].register_contract.remote(spec))

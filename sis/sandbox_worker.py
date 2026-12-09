@@ -38,6 +38,7 @@ import os
 import pathlib
 import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -205,7 +206,8 @@ class SandboxWorker:
         self._stderr: IO[bytes] | None = None
         self._stderr_tail_bytes = bytearray()
         self._stderr_open = False
-        self._buf = b""
+        self._buf = bytearray()
+        self._own_pgrp = False
         self._next_id = 0
         self._exports: dict[str, Export] = {}
 
@@ -244,7 +246,8 @@ class SandboxWorker:
         else:
             self._proc = subprocess.Popen([sys.executable, *argv], stdin=subprocess.PIPE,
                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                          cwd=self._dir, env=env)
+                                          cwd=self._dir, env=env, start_new_session=True)
+            self._own_pgrp = True
         assert self._proc.stdin is not None and self._proc.stderr is not None
         # Requests are written by _send, against a deadline (OMNI-155, H10).
         os.set_blocking(self._proc.stdin.fileno(), False)
@@ -325,16 +328,33 @@ class SandboxWorker:
             proc = self._proc
             if proc is not None and proc.poll() is None:
                 try:
-                    if proc.stdin is not None:
+                    if proc.stdin is not None and not proc.stdin.closed:
                         proc.stdin.close()
                     proc.wait(timeout=5)
                 except (OSError, subprocess.TimeoutExpired):
                     self._kill()
+            if self._own_pgrp and proc is not None:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+            if proc is not None:
+                for stream in (proc.stdin, proc.stdout):
+                    if stream is not None:
+                        try:
+                            stream.close()
+                        except OSError:
+                            pass
+                self._proc = None
+            self._own_pgrp = False
             if self._container is not None:
                 gauntlet._docker_kill(self._container)  # best-effort; --rm removes it
                 self._container = None
             if self._stderr is not None:
-                self._stderr.close()
+                try:
+                    self._stderr.close()
+                except OSError:
+                    pass
                 self._stderr = None
                 self._stderr_open = False
             for path in (self._dir, self._home):
@@ -471,7 +491,7 @@ class SandboxWorker:
         client forwards both streams in order, so it would block stdout too."""
         assert self._proc is not None and self._proc.stdout is not None
         fd = self._proc.stdout.fileno()
-        while b"\n" not in self._buf:
+        while (nl := self._buf.find(b"\n")) == -1:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 self._kill()
@@ -489,18 +509,28 @@ class SandboxWorker:
                 except subprocess.TimeoutExpired:   # its output ended, and it lingers
                     self._kill()
                 raise WorkerDied(f"the worker exited{self._exit_note()}")
-            self._buf += chunk
+            self._buf.extend(chunk)
             if len(self._buf) > MAX_REPLY_BYTES:
                 self._kill()
                 raise WorkerProtocolError(f"a reply larger than {MAX_REPLY_BYTES} bytes")
-        line, _, self._buf = self._buf.partition(b"\n")
+        line = bytes(self._buf[:nl])
+        del self._buf[:nl + 1]
         return line
 
     def _kill(self) -> None:
         if self._container is not None:
             gauntlet._docker_kill(self._container)  # killing the client leaves it running
-        if self._proc is not None and self._proc.poll() is None:
-            self._proc.kill()
+        if self._proc is not None:
+            if self._own_pgrp:
+                try:
+                    os.killpg(self._proc.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                except OSError:
+                    if self._proc.poll() is None:
+                        self._proc.kill()
+            elif self._proc.poll() is None:
+                self._proc.kill()
             try:
                 self._proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
