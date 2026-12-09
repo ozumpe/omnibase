@@ -963,7 +963,11 @@ def test_a_candidate_that_is_only_wrong_while_timed_is_caught(sandbox: str) -> N
     result = _validate(_FAST_THEN_WRONG)
     assert not result.passed
     assert result.reason.startswith("correctness mismatch"), result.reason
-    assert any("while being timed" in e for e in result.errors), result.errors
+    # Usually while timed. The oracle's random_input covers 2..20000, so the
+    # differential phase meets one of these inputs about one run in eight, and
+    # catches it there first (the gate then leaves that one out of timing).
+    assert any("while being timed" in e or "differs from the reference" in e
+               for e in result.errors), result.errors
 
 
 def test_a_candidate_that_answers_before_it_is_asked_cannot_guess_right(sandbox: str) -> None:
