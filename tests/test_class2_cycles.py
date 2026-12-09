@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import tempfile
 from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
@@ -27,8 +28,17 @@ _BROKEN = _STUB.replace('return "".join(parts)', 'return "".join(parts).lower()'
 
 
 @pytest.fixture(scope="module")
-def workdir(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
-    return tmp_path_factory.mktemp("class2").resolve()
+def workdir() -> Iterator[pathlib.Path]:
+    # Temporary targets live inside PROJECT_ROOT/runtime/ so policy.classify()
+    # can authorise them as SOFT (paths outside the repo are FORBIDDEN, OMNI-262).
+    with tempfile.TemporaryDirectory(
+        dir=PROJECT_ROOT / "runtime", prefix="_test_class2_"
+    ) as tmp:
+        yield pathlib.Path(tmp)
+
+
+def _target_rel(workdir: pathlib.Path, name: str) -> str:
+    return (workdir / f"{name}.py").relative_to(PROJECT_ROOT).as_posix()
 
 
 @pytest.fixture(scope="module")
@@ -37,8 +47,8 @@ def handles(workdir: pathlib.Path) -> Iterator[dict[str, Any]]:
     # actors when they are created.
     before = os.environ.get("SIS_TARGET_PATHS")
     os.environ["SIS_TARGET_PATHS"] = ",".join(
-        [*DEFAULT_TARGET_PATHS, str(workdir / "roman_broken.py"),
-         str(workdir / "roman_retrained.py")])
+        [*DEFAULT_TARGET_PATHS, _target_rel(workdir, "roman_broken"),
+         _target_rel(workdir, "roman_retrained")])
     ray.shutdown()
     try:
         yield org.bootstrap()
@@ -60,7 +70,8 @@ def _register(handles: dict[str, Any], workdir: pathlib.Path, name: str, *,
     stub = workdir / f"{name}_stub.py"
     stub.write_text(answer, encoding="utf-8")
     ray.get(handles["SelfModel"].register_contract.remote(
-        replace(ROMAN, name=name, entry_module=str(target), stub_candidate_path=str(stub))))
+        replace(ROMAN, name=name, entry_module=_target_rel(workdir, name),
+                stub_candidate_path=str(stub))))
     return name
 
 
@@ -150,7 +161,7 @@ def test_a_built_feature_that_now_fails_its_spec_is_rebuilt(
     result = org.run_cycle(handles, "Roman numerals", "As specified.", contract_name=name)
     assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
     pr = ray.get(handles["Workspace"].get_pr.remote(result["pr_id"],
-                                                    str(workdir / f"{name}.py")))
+                                                    _target_rel(workdir, name)))
     assert pr.title.startswith(f"Build {name}: 1 step") and pr.artifact == _STUB
 
 
@@ -168,7 +179,7 @@ def test_a_retrain_of_a_built_feature_proposes_rather_than_converging(
     assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
     assert result["proposed"] is True
     pr = ray.get(handles["Workspace"].get_pr.remote(result["pr_id"],
-                                                    str(workdir / f"{name}.py")))
+                                                    _target_rel(workdir, name)))
     assert pr.artifact == retrained
 
 
