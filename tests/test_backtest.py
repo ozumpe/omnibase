@@ -782,10 +782,18 @@ def test_a_broken_merged_model_is_scored_as_the_baseline_never_blamed_on_the_can
     assert _retrain_gate(tmp_path, incumbent) is None
 
 
-def test_a_retrain_identical_to_the_merged_model_is_not_compared_with_itself(
-    tmp_path: pathlib.Path,
+@pytest.mark.parametrize("merged", [CANDIDATE_SOURCE, CANDIDATE_SOURCE + "\n\n",
+                                    CANDIDATE_SOURCE.rstrip() + "   "],
+                         ids=["same", "more-newlines", "trailing-spaces"])
+def test_a_retrain_equal_to_the_merged_model_loses_the_tie(
+    tmp_path: pathlib.Path, merged: str,
 ) -> None:
-    assert _retrain_gate(tmp_path, CANDIDATE_SOURCE) is None
+    # OMNI-253: the incumbent was skipped when the two matched after strip(),
+    # so a whitespace-only retrain passed without beating the merged model.
+    # A tie must lose: the retrain is not better than what it replaces.
+    result = _retrain_gate(tmp_path, merged)
+    assert result is not None and not result.passed
+    assert "did not beat the merged model" in result.reason
 
 
 def test_the_script_asks_nothing_of_an_incumbent_when_there_is_none() -> None:

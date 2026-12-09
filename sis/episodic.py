@@ -618,7 +618,9 @@ def event_from_cycle_result(
     raw_usage = result.get("usage")
     usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
     return EpisodicEvent(
-        cycle_id=EpisodicEvent.new_cycle_id(),
+        # The cycle's own id when the driver gave it one, so a record made
+        # about the same cycle (a retrain's start) carries it too (OMNI-255).
+        cycle_id=_opt_str(result.get("cycle_id")) or EpisodicEvent.new_cycle_id(),
         ts=_now(clock),
         outcome=status,
         proposer=proposer,

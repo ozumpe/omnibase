@@ -169,7 +169,7 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
     return Intake(loop.model_error_trigger(
         loop.scored_steps(store, predictor), budget=budget, floor=floor,
         window_weeks=window, title=title, body=body, page=page,
-        may_start=brake.may_start, acted=brake.acted()), brake.started)
+        may_start=brake.may_start, acted=brake.acted(), resume=brake.resume), brake.started)
 
 
 def run_server_loop(

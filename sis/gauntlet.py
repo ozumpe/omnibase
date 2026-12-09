@@ -1049,10 +1049,10 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
     nonce = secrets.token_hex(8)
     worker = _install_proxy(ctx)
     # A retrain is also judged against the model it would replace (OMNI-237),
-    # which runs in a worker of its own, never in the harness.
+    # which runs in a worker of its own, never in the harness. Always, even
+    # when the two look alike: a tie must lose, never skip the check (OMNI-253).
     incumbent: dict[str, Any] | None = None
-    if (spec.skill is not None and ctx.incumbent_code is not None
-            and ctx.incumbent_code.strip() != ctx.code_str.strip()):
+    if spec.skill is not None and ctx.incumbent_code is not None:
         from sis.sandbox_worker import DEFAULT_CALL_TIMEOUT_S
 
         incumbent = {"source": str(ctx.put("incumbent.py", ctx.incumbent_code)),

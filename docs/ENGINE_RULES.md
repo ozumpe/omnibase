@@ -321,8 +321,9 @@ touch the code a rule is about. History (what changed when) belongs in
     convergence stop ends the run; failing (its spec changed), the
     reason starts a rebuild. A cycle the model-error trigger started is a
     retrain (OMNI-237): it skips that check, the SWE proposes from the merged
-    module, and a proposal identical to it is `noop` ("no change"), judged by
-    no gate. No timings anywhere, and `--canary serve` is
+    module, and a proposal that differs from it at most in trailing whitespace
+    is `noop` ("no change"), judged by no gate, in a review's revision too
+    (OMNI-253). No timings anywhere, and `--canary serve` is
     refused for a Class-2 contract.
   - **SLO gate** (`sis/slo.py`, OMNI-24): an optional latency *budget* from
     the spec (`FeatureContract.slo = DomainSLO(...)`), explicitly **not** a
@@ -356,7 +357,9 @@ touch the code a rule is about. History (what changed when) belongs in
     worker of its own, never in the harness; a worker that will not start, or
     an episode it answers with no number (raised, timed out, not a number), is
     scored as the baseline's answer, so a broken incumbent is never the
-    candidate's fault. The rejection shows neither error. Its first user is `ca_price_wholesale` (OMNI-163): next week's California
+    candidate's fault. The rejection shows neither error. The incumbent always
+    runs on a retrain, so a tie loses (OMNI-253), and QA's re-run of the
+    gauntlet passes it too. Its first user is `ca_price_wholesale` (OMNI-163): next week's California
     price from the LA spot price, stocks and the season, judged on every week
     from 2020 (each within 15%, and a mean absolute error at least 10% below
     persistence's). Its fixture is private, so the contract is registered only
@@ -407,9 +410,15 @@ touch the code a rule is about. History (what changed when) belongs in
     The wiring is `loop.RetrainBrake` (OMNI-231): `main.py --loop --loop-trigger
     model-error` asks it before each firing starts a cycle (a refused firing
     starts nothing and sends no error-budget page, since the stop has paged) and
-    records each cycle that asked for a proposal through
-    `serve(after_cycle=...)`; a refused cycle retrained nothing and is not
-    counted (OMNI-237). The basis is
+    records each retrain whose proposal came back through
+    `serve(after_cycle=...)`, under the cycle's own id (OMNI-255); a refused
+    cycle or a proposer error retrained nothing and is not counted (OMNI-237,
+    OMNI-254), so the firing stands for the next box. A retrain a cycle left
+    open (`review_requested`, `rolled_back`, `feature_step`) goes on at the
+    next tick as the same retrain (`RetrainBrake.resume`, OMNI-256): no new
+    record, page or futility check, so a weekly run that stops when idle still
+    revises or tries again within `--loop-max-cycles`. Over budget, the
+    trigger is not asked at all (OMNI-257): it would page that a cycle starts. The basis is
     the contract's training split, its span and series (`loop.futility_basis`),
     so a rotation or a new input series starts a fresh count.
   - **A held-out set is replaced only by weeks no candidate has seen judged**

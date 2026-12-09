@@ -13,6 +13,17 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-253..257 (L84-L88), the Phase B retrain seams from the 2026-12-09
+  mid-point review: a retrain is always judged against the merged model (a
+  tie loses; one that differs only in whitespace is `noop` before any gate,
+  in a revision too) and QA checks it again; the incumbent's sandbox worker
+  closes on every exit; `proposed` means a proposal came back, so a proposer
+  error is no futility strike and leaves the firing for the next box; each
+  retrain is recorded under its cycle's own id (`cycle_id` on every cycle
+  result); a retrain left open (`review_requested`, `rolled_back`,
+  `feature_step`) goes on at the next tick as the same retrain
+  (`RetrainBrake.resume`, `Work.continued`); over budget the loop no longer
+  asks the trigger.
 - OMNI-270: four data and reporting fixes. The fixture builder answers each
   week from its latest vintage, so a value the publisher withdrew after it was
   captured is no longer a held-out answer: the week is skipped and listed in
