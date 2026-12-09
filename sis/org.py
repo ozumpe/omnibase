@@ -765,6 +765,45 @@ def cycle_summary(result: Mapping[str, Any]) -> str:
     return f"[cycle] {status}: {detail}" + (f" ({'; '.join(money)})" if money else "")
 
 
+# Outcomes whose PR no cycle verified: QA or the live canary turned it down, or
+# a re-measurement could not tell (OMNI-70, L22). An ``error`` is not among
+# them: it is not the candidate's doing, and its PR is left for a person.
+UNVERIFIED_PR_STATUSES = frozenset({"qa_rejected", "canary_rejected",
+                                    *episodic.NEUTRAL_STATUSES})
+
+
+def pr_to_close(result: Mapping[str, Any]) -> str | None:
+    """The PR a cycle's *result* opened and did not verify, if any (OMNI-70)."""
+    pr_id = result.get("pr_id")
+    if not pr_id or result.get("status") not in UNVERIFIED_PR_STATUSES:
+        return None
+    return str(pr_id)
+
+
+def close_unverified_pr(ws: Any, result: Mapping[str, Any]) -> bool | None:
+    """Close, never merge, the PR of a cycle that did not verify it (OMNI-70).
+
+    Left open, the next start adopted it as a decision to wait for (OMNI-136)
+    and the loop stalled on its own rejected PR until a person closed it.
+    None when there is nothing to close; False when the close failed, which
+    is logged and never fails the cycle: the hold still catches the PR.
+    """
+    pr_id = pr_to_close(result)
+    if pr_id is None:
+        return None
+    reason = result.get("reason")
+    comment = (f"The loop closed this PR without merging it: the cycle ended "
+               f"`{result.get('status')}`" + (f": {reason}" if reason else ".") +
+               "\n\nNothing was promoted. A later cycle proposes afresh.")
+    try:
+        ray.get(ws.close_pr.remote(pr_id, comment))
+    except Exception as exc:  # noqa: BLE001 - the outcome stands; the hold catches the PR
+        print(f"[sis] WARNING: PR {pr_id} not closed after {result.get('status')}: {exc}. "
+              "The next start holds on it until a human closes it.", file=sys.stderr)
+        return False
+    return True
+
+
 def rejection_bug(
     story_id: str, judged: verdict.Verdict | None, *, pr_id: str | None = None
 ) -> tuple[str | None, str]:
@@ -986,6 +1025,9 @@ def run_cycle(
         # console line (cycle_summary, OMNI-123) reports both for every exit.
         res.setdefault("cost_usd", cost)
         res.setdefault("economics", ray.get(ceo.economics.remote()))
+        # A PR this cycle opened and did not verify is closed (OMNI-70).
+        if (closed := close_unverified_pr(ws, res)) is not None:
+            res["pr_closed"] = closed
         # Episodic logging + CEO-state persistence are auxiliary — they must never
         # break a cycle. The driver is the single writer (keeps DuckDB happy).
         try:

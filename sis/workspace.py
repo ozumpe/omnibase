@@ -166,6 +166,9 @@ class Workspace:
     def open_prs(self) -> list[PullRequest]:
         return self.vcs.open_prs()
 
+    def close_pr(self, pr_id: str, comment: str) -> PullRequest:
+        return self.vcs.close_pr(pr_id, comment=comment)
+
     def unproposed_branches(self, prefix: str) -> list[BranchState]:
         return self.vcs.unproposed_branches(prefix)
 

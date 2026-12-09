@@ -339,8 +339,7 @@ def test_a_pr_declined_offline_is_released_and_logged(handles, tmp_path, monkeyp
 def _open_agent_pr(handles, story: str) -> str:  # type: ignore[no-untyped-def]
     """A loop PR open on the VCS that this process holds nothing for.
 
-    How a rebuilt box sees the last box's PR, and how a feature PR that QA did
-    not approve is left: open, with no hold anywhere.
+    How a rebuilt box sees the last box's PR: open, with no hold anywhere.
     """
     ws = handles["Workspace"]
     branch = ray.get(ws.create_branch.remote(f"feature/{story}", "develop")).name
@@ -374,6 +373,63 @@ def test_the_loop_waits_until_every_open_pr_is_decided(handles) -> None:  # type
 
     _mark_closed(handles, second)
     assert _consulted(handles)
+
+
+# --- a cycle that did not verify its PR closes it (OMNI-70, L22) -------------
+
+
+@pytest.mark.parametrize("status", ["qa_rejected", "canary_rejected", "inconclusive"])
+def test_a_rejected_cycle_closes_its_pr_and_holds_nothing(handles, status) -> None:  # type: ignore[no-untyped-def]
+    # L22: the PR of a cycle QA or the canary turned down stayed open. Since
+    # OMNI-136 the next start adopted it as a decision to wait for, so the
+    # loop stalled on its own rejected PR until a human closed it.
+    pr_id = _open_agent_pr(handles, f"tes-{status}")
+
+    closed = org.close_unverified_pr(handles["Workspace"], {
+        "status": status, "pr_id": pr_id, "reason": "acceptance tests failed"})
+
+    assert closed is True
+    pr = ray.get(handles["Workspace"].get_pr.remote(pr_id, None))
+    assert pr.closed and not pr.merged, "closed, never merged"
+    assert _consulted(handles), "the loop held on a PR its own cycle rejected"
+    assert loop.pending_merge(_deployment(handles)) is None
+
+
+def test_a_verified_cycle_leaves_its_pr_for_a_human(handles) -> None:  # type: ignore[no-untyped-def]
+    pr_id = _open_agent_pr(handles, "tes-verified")
+    try:
+        assert org.close_unverified_pr(handles["Workspace"], {
+            "status": "verified_awaiting_human_merge", "pr_id": pr_id}) is None
+        assert not ray.get(handles["Workspace"].get_pr.remote(pr_id, None)).closed
+    finally:
+        _mark_closed(handles, pr_id)
+        ray.get(handles["SelfModel"].set_pending_pr.remote(None))
+
+
+def test_a_close_that_fails_is_no_cycle_failure() -> None:
+    # The outcome is already decided; a VCS outage on the close must not turn
+    # it into an error. The PR stays open and the OMNI-136 hold catches it.
+    class _Down:
+        class close_pr:  # noqa: N801 - mimics an actor method handle
+            @staticmethod
+            def remote(*_a, **_k):  # type: ignore[no-untyped-def]
+                raise RuntimeError("502 Bad Gateway")
+
+    assert org.close_unverified_pr(_Down(), {"status": "qa_rejected", "pr_id": "7"}) is False
+
+
+@pytest.mark.parametrize(("result", "closes"), [
+    ({"status": "qa_rejected", "pr_id": "7"}, True),
+    ({"status": "canary_rejected", "pr_id": "7"}, True),
+    ({"status": "inconclusive", "pr_id": "7"}, True),
+    ({"status": "no_change", "pr_id": "7"}, True),
+    ({"status": "verified_awaiting_human_merge", "pr_id": "7"}, False),
+    ({"status": "error", "pr_id": "7"}, False),      # not the candidate's doing: a human looks
+    ({"status": "rolled_back"}, False),             # rejected before any PR opened
+    ({"status": "qa_rejected", "pr_id": None}, False),
+])
+def test_which_outcomes_close_their_pr(result, closes) -> None:  # type: ignore[no-untyped-def]
+    assert org.pr_to_close(result) == ("7" if closes else None)
 
 
 def test_a_pr_outside_the_loops_namespace_does_not_hold(handles) -> None:  # type: ignore[no-untyped-def]

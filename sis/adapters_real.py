@@ -43,7 +43,7 @@ from typing import IO, TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
 from sis import config, sensor_trace
-from sis.adapters import InMemoryTelemetry, SimSensor
+from sis.adapters import InMemoryTelemetry, SimSensor, require_loop_pr
 from sis.clock import Clock, WallClock, parse_event_time
 from sis.paths import SENSOR_TRACES_DIR
 from sis.ports import (
@@ -110,6 +110,10 @@ class _TimeoutHTTP:
     def put(self, url: str, **kwargs: Any) -> requests.Response:
         kwargs.setdefault("timeout", self._timeout)
         return self._s.put(url, **kwargs)
+
+    def patch(self, url: str, **kwargs: Any) -> requests.Response:
+        kwargs.setdefault("timeout", self._timeout)
+        return self._s.patch(url, **kwargs)
 
 
 def _session(email: str | None, token: str) -> _TimeoutHTTP:
@@ -504,6 +508,24 @@ class GitHubVersionControl:
         return [PullRequest(id=str(p["number"]), branch=str(p["head"]["ref"]),
                             title=str(p.get("title", "")))
                 for p in cast("list[dict[str, Any]]", listing.json())]
+
+    def close_pr(self, pr_id: str, *, comment: str) -> PullRequest:
+        current = self.get_pr(pr_id, path=None)
+        require_loop_pr(current)
+        if current.closed:
+            return current
+        self._http.patch(self._api(f"/pulls/{pr_id}"), json={"state": "closed"}
+                         ).raise_for_status()
+        self._tel.emit("pr.closed", pr_id=pr_id, by="loop")
+        # The note goes after the close and cannot undo it, as with a Jira
+        # transition's comment: a reviewer still sees the PR closed.
+        try:
+            self._http.post(self._api(f"/issues/{pr_id}/comments"), json={"body": comment}
+                            ).raise_for_status()
+        except Exception as exc:  # noqa: BLE001
+            self._tel.emit("pr.comment_failed", pr_id=pr_id, error=str(exc))
+        return PullRequest(id=current.id, branch=current.branch, title=current.title,
+                           merged=current.merged, closed=True)
 
     # Pages of 100 PRs read to learn which branches were ever proposed. A repo
     # with more has outgrown a scratch target; reading part of the list could
