@@ -123,6 +123,18 @@ def test_every_turn_is_charged_when_a_later_turn_raises(
     assert proposer.last_model() == "claude-opus-4-8"
 
 
+def test_a_turn_lost_midway_is_charged_with_the_turns_before_it(
+        real_proposer: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-267: a turn that raised after it was sent added nothing.
+    client = _Fake(_run_turn("x", "a", cost=0.02),
+                   llm.LLMCallFailed("lost", cost_usd=0.30, model="claude-opus-4-8"))
+    monkeypatch.setattr(llm, "get_llm_client", lambda *a, **k: client)
+
+    with pytest.raises(llm.LLMCallFailed):
+        proposer.propose("", 0.0, contract=_spec())
+    assert proposer.last_cost_usd() == pytest.approx(0.32)
+
+
 def test_the_last_run_closes_the_workbench(real_proposer: list[str],
                                           monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SIS_WORKBENCH_RUNS", "1")

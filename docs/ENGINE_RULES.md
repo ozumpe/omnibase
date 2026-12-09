@@ -594,7 +594,13 @@ touch the code a rule is about. History (what changed when) belongs in
   by raising once a proposal was asked for; it returns the cost with the
   error. An error the proposer's own call raised (a rejected key, a rate
   limit) is labelled "in the proposer, while asking for the proposal", not
-  "after the proposal" (OMNI-175). `org.run_cycle` records anything else that raises as status `error`:
+  "after the proposal" (OMNI-175). A model call that fails after it was sent
+  (a lost connection, a timeout, a stream broken midway) may have been billed
+  for tokens nobody saw, so `sis.llm` raises `LLMCallFailed` with the call's
+  worst case (every request byte as an input token at the cache-write rate,
+  plus the whole output limit) and the proposal, workbench turn or review
+  charges it (OMNI-267); a request refused with an HTTP error status cost
+  nothing and is charged nothing. `org.run_cycle` records anything else that raises as status `error`:
   charged, counted toward the breaker in full, a bug filed, a human paged, a
   canary set by that cycle retired. Only the refusals before any spend still
   raise, and a CEO that cannot be told: a loop that cannot reach its brakes

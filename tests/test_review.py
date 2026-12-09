@@ -545,6 +545,20 @@ def test_a_failure_after_the_review_still_reports_its_cost(world: _World) -> Non
     assert result["cost_usd"] == pytest.approx(0.15)
 
 
+def test_a_review_call_lost_midway_is_charged(
+        world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-267: the review's call raised, so only the proposal was charged.
+    world.proposals = [HEAD]
+
+    def lost(subject: review.Subject) -> review.Review:
+        raise llm.LLMCallFailed("lost", cost_usd=0.20, model="m")
+
+    monkeypatch.setattr(roles.review_mod, "review", lost)
+    result = world.step()
+    assert not result["passed"] and "LLMCallFailed" in result["reason"]
+    assert result["cost_usd"] == pytest.approx(0.30)
+
+
 def test_a_given_up_branch_is_not_resumed_by_the_next_plan(
         monkeypatch: pytest.MonkeyPatch) -> None:
     # A given-up feature leaves a branch no PR was opened from, which is what

@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-267: a model call that fails after it was sent (a lost connection, a
+  timeout, a stream broken midway) is charged its worst case against the spend
+  brakes instead of $0.00. `sis.llm` raises `LLMCallFailed` carrying that cost
+  and the provider's error as its cause; the proposal, a workbench turn and the
+  review each charge it. A request refused with an HTTP error status is still
+  charged nothing.
 - OMNI-258: the review rules close the bypasses the 2026-12-09 mid-point
   review found: a module re-exported under another name (`enum.bltns`),
   `getattr`/`hasattr` reaching a private or foreign-module member, splatted
