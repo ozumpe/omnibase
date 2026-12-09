@@ -65,6 +65,22 @@ def test_live_target_source_empty_in_memory() -> None:
     assert InMemoryVersionControl(_tel()).live_target_source("runtime/target.py") == ""
 
 
+def test_the_loop_closes_only_its_own_pr_and_never_merges_it() -> None:
+    # OMNI-70 (L22): a cycle that did not verify its PR closes it.
+    vcs = InMemoryVersionControl(_tel())
+    own = vcs.open_pr(vcs.create_branch("feature/x").name, "t", path="runtime/target.py")
+    human = vcs.open_pr(vcs.create_branch("docs/y").name, "t", path="README.md")
+
+    closed = vcs.close_pr(own.id, comment="QA rejected it")
+
+    assert closed.closed and not closed.merged
+    assert [pr.id for pr in vcs.open_prs()] == [human.id]
+    assert vcs.close_pr(own.id, comment="again").closed      # decided: left as it is
+    with pytest.raises(RequiresHumanApproval, match="docs/y"):
+        vcs.close_pr(human.id, comment="x")
+    assert not vcs.get_pr(human.id, path=None).closed
+
+
 def test_destructive_actions_are_gated() -> None:
     tel = _tel()
     docs = InMemoryDocumentStore(tel)

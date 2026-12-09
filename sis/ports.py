@@ -207,6 +207,17 @@ class VersionControl(Protocol):
         """
         ...
 
+    def close_pr(self, pr_id: str, *, comment: str) -> PullRequest:
+        """Close one of the loop's own PRs without merging it; *comment* says why.
+
+        For a cycle that did not verify its candidate: QA or the live canary
+        rejected it, or a re-measurement could not tell. Left open, such a PR
+        held every later cycle as a decision still to make. A human can reopen
+        it. Refused for a PR whose branch is not the loop's own; a PR already
+        merged or closed comes back unchanged. Status only, as ``open_prs``.
+        """
+        ...
+
     def unproposed_branches(self, prefix: str) -> list[BranchState]:
         """Every branch under *prefix* that no PR was ever opened from.
 
