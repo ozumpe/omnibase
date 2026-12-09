@@ -139,6 +139,18 @@ def retrains(events: Iterable[EpisodicEvent], contract: str, basis: str) -> tupl
                  if e.outcome == RETRAIN_STARTED and e.trigger_basis == basis)
 
 
+def acted_firings(events: Iterable[EpisodicEvent], contract: str, basis: str
+                  ) -> frozenset[str]:
+    """The model-error firings a retrain for *contract* on *basis* acted on. Pure.
+
+    Since the last reset, as :func:`retrains` counts: a new input or a human's
+    reset makes an old firing worth acting on again.
+    """
+    return frozenset(key for e in _since_reset(events, contract)
+                     if e.outcome == RETRAIN_STARTED and e.trigger_basis == basis
+                     for key in (e.trigger_firings or "").split(",") if key)
+
+
 def judge(events: Iterable[EpisodicEvent], contract: str, *, basis: str,
           current_mae: float | None, rule: Rule) -> Verdict:
     """May a model-error trigger start another retrain for *contract*? Pure.
@@ -244,11 +256,17 @@ class Guard:
         return verdict
 
     def started(self, contract: str, *, cycle_id: str, trigger: str, basis: str,
-                mae: float | None) -> None:
-        """Record that *trigger* started retrain *cycle_id* from a window MAE of *mae*."""
+                mae: float | None, firings: Sequence[str] = ()) -> None:
+        """Record that *trigger* started retrain *cycle_id* from a window MAE of *mae*,
+        acting on *firings* (see :func:`acted_firings`)."""
         self.store.append(EpisodicEvent(
             cycle_id=cycle_id, ts=now_iso(self.clock), outcome=RETRAIN_STARTED,
-            contract=contract, trigger=trigger, trigger_mae=mae, trigger_basis=basis))
+            contract=contract, trigger=trigger, trigger_mae=mae, trigger_basis=basis,
+            trigger_firings=",".join(firings) or None))
+
+    def acted(self, contract: str, *, basis: str) -> frozenset[str]:
+        """The firings already acted on, on this box or an earlier one."""
+        return acted_firings(self._events(), contract, basis)
 
 
 def reset(store: EpisodicStore, contract: str, reason: str, *, clock: Clock | None = None
@@ -272,5 +290,5 @@ def status(events: Iterable[EpisodicEvent], contract: str) -> str:
 
 
 __all__ = ["FUTILE_STOPPED", "FUTILITY_RESET", "OUTCOMES", "RETRAIN_STARTED", "WORST_WEEKS",
-           "Guard", "Retrain", "Rule", "Verdict", "improved", "judge", "page_body", "reset",
-           "retrains", "status", "worst_weeks"]
+           "Guard", "Retrain", "Rule", "Verdict", "acted_firings", "improved", "judge",
+           "page_body", "reset", "retrains", "status", "worst_weeks"]

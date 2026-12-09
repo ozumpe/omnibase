@@ -149,9 +149,17 @@ class ConfluenceDocumentStore:
         self._tel = telemetry
         self._http = _session(settings.email, settings.api_token)
         self._space_ids: dict[str, str] = {}
+        self._account_id: str | None = None
 
     def _api(self, path: str) -> str:
         return f"{self._s.base_url}/wiki/api/v2{path}"
+
+    def _own_account_id(self) -> str:
+        """The Atlassian account this adapter writes as (cached)."""
+        if self._account_id is None:
+            data = _json(self._http.get(f"{self._s.base_url}/wiki/rest/api/user/current"))
+            self._account_id = str(data.get("accountId", ""))
+        return self._account_id
 
     def _space_id(self, key: str) -> str:
         if key not in self._space_ids:
@@ -189,7 +197,7 @@ class ConfluenceDocumentStore:
             # live tenant 400s on every fixed-title page (charter, specs, …).
             # Reuse the existing page and refresh its content instead.
             page_id = self._page_id_by_title(space, title)
-            changed = self._update_body(page_id, title, body)
+            changed = self._update_body(page_id, title, body, space=space)
             self._tel.emit("page.updated" if changed else "page.unchanged",
                            page_id=page_id, space=space, title=title)
             self._apply_labels(page_id, labels)
@@ -228,15 +236,28 @@ class ConfluenceDocumentStore:
             raise RuntimeError(f"Confluence page {title!r} not found in space {space!r}")
         return str(results[0]["id"])
 
-    def _update_body(self, page_id: str, title: str, body: str) -> bool:
+    def _update_body(self, page_id: str, title: str, body: str, *, space: str = "") -> bool:
         """Refresh a page's body in place. Returns whether a new version was
         written — a no-op body is skipped so re-runs don't churn the version
-        history on fixed-title pages (L2)."""
+        history on fixed-title pages (L2).
+
+        Only a page whose latest version this adapter's own account wrote is
+        refreshed. One someone else edited last (a human, or another tool) is
+        refused with :class:`RequiresHumanApproval`, as is one whose last
+        editor cannot be read: overwriting it would discard their work.
+        """
         current = _json(self._http.get(self._api(f"/pages/{page_id}"),
                                        params={"body-format": "storage"}))
         stored = str(current.get("body", {}).get("storage", {}).get("value", ""))
         if stored == body:
             return False
+        editor = current.get("version", {}).get("authorId")
+        if not editor or str(editor) != self._own_account_id():
+            self._tel.emit("page.overwrite_refused", page_id=page_id, space=space,
+                           title=title)
+            raise RequiresHumanApproval(
+                f"Confluence page {title!r} in space {space!r} was last edited by "
+                "another account; overwriting it requires human approval")
         version = int(current.get("version", {}).get("number", 0))
         _json(self._http.put(self._api(f"/pages/{page_id}"), json={
             "id": page_id,

@@ -345,11 +345,16 @@ def test_live_target_source_empty_when_base_has_no_target() -> None:
     assert gh.live_target_source("runtime/target.py") == ""
 
 
+_ENGINE_ACCOUNT = "engine-account"
+
+
 class _FakeConfluence:
     """Simulates a tenant where the page title is already taken (a re-run)."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, Any]] = []
+        self.stored = "old charter text"
+        self.last_editor = _ENGINE_ACCOUNT
 
     def post(self, url: str, json: Any = None) -> _Resp:
         self.calls.append(("POST", url, json))
@@ -367,7 +372,10 @@ class _FakeConfluence:
             return _Resp({"results": [{"id": 42, "title": "Project Charter"}]})
         if url.endswith("/pages/42"):
             return _Resp({"id": 42, "title": "Project Charter",
-                          "version": {"number": 3}})
+                          "body": {"storage": {"value": self.stored}},
+                          "version": {"number": 3, "authorId": self.last_editor}})
+        if url.endswith("/wiki/rest/api/user/current"):
+            return _Resp({"accountId": _ENGINE_ACCOUNT})
         return _Resp({}, status_code=404)
 
     def put(self, url: str, json: Any = None) -> _Resp:
@@ -381,6 +389,7 @@ def _docs() -> tuple[ConfluenceDocumentStore, _FakeConfluence]:
                                 api_token="tok", jira_project="SD")
     docs._tel = InMemoryTelemetry()
     docs._space_ids = {}
+    docs._account_id = None
     http = _FakeConfluence()
     docs._http = http
     return docs, http
@@ -404,6 +413,36 @@ def test_create_page_reuses_existing_page_on_duplicate_title() -> None:
     assert url.endswith("/pages/42")
     assert body["version"] == {"number": 4}  # bumped past the live version 3
     assert body["body"]["value"] == "new charter text"
+
+
+def test_create_page_refuses_to_overwrite_a_page_someone_else_edited() -> None:
+    # L35 (OMNI-80): a same-title page last edited by another account (a
+    # human) is not the engine's to overwrite. It needs human approval.
+    docs, http = _docs()
+    http.last_editor = "a-human"
+    with pytest.raises(RequiresHumanApproval, match="Project Charter"):
+        docs.create_page("TESTRUN", "Project Charter", "new charter text")
+    assert not [c for c in http.calls if c[0] == "PUT"]
+    assert any(e["event"] == "page.overwrite_refused" for e in docs._tel.events())
+
+
+def test_create_page_refuses_when_the_last_editor_is_unknown() -> None:
+    # Fails closed: a page whose last editor can't be read is not assumed ours.
+    docs, http = _docs()
+    http.last_editor = None
+    with pytest.raises(RequiresHumanApproval):
+        docs.create_page("TESTRUN", "Project Charter", "new charter text")
+    assert not [c for c in http.calls if c[0] == "PUT"]
+
+
+def test_an_unchanged_page_someone_else_edited_is_left_alone() -> None:
+    # Nothing would be overwritten, so there is nothing to approve.
+    docs, http = _docs()
+    http.last_editor = "a-human"
+    http.stored = "same text"
+    page = docs.create_page("TESTRUN", "Project Charter", "same text")
+    assert page.id == "42"
+    assert not [c for c in http.calls if c[0] == "PUT"]
 
 
 def test_create_page_drops_cross_space_parent_on_404() -> None:

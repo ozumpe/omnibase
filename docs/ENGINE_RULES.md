@@ -88,8 +88,11 @@ touch the code a rule is about. History (what changed when) belongs in
   --model-error-breach-weeks 4 --model-error-window-weeks 2
   --model-error-min-weeks 2`. **Leave it alone** once the model is good: a
   loose budget and a long breach, e.g. `--model-error-mae-budget 0.30
-  --model-error-breach-weeks 12`. A restarted loop acts once more on a
-  firing that still stands, since it cannot know an earlier process did.
+  --model-error-breach-weeks 12`. A firing is acted on once, also across
+  boxes (OMNI-252): each retrain's record names the firings it acted on
+  (`trigger@window end`, `trigger_firings`), and a new process seeds the
+  trigger with those on the same basis since the last futility reset. A new
+  input or a reset makes a firing that still stands worth one more retrain.
   **The real sensor is `EIASensor`** (OMNI-33, `sis/adapters_real.py`): EIA's
   bulk file `PET.zip` (no key), five weekly series (PADD 5 gasoline stocks;
   California, Los Angeles, San Francisco and US retail prices) and, since

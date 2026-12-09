@@ -41,13 +41,6 @@ None open.
   DevOps restart — leaving Serve's green attached, or "promoting" only in
   bookkeeping with nothing changing online. Fix: make the fallback loud.
 
-- [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrites any existing
-  page with the same title, including a human-authored one, without
-  approval. Fix: require the destructive-Confluence-action approval gate
-  here too.
-- [OMNI-81] **L36** — `scripts/aws_secret.py`'s routing guard checks the Jira project
-  and GitHub repo but not the Confluence space, which defaults to the real
-  `SD` space. Fix: add the same allowlist check for the Confluence space key.
 - [OMNI-83] **L38** — `Dockerfile.gauntlet` installs `mypy`/`pytest`/`hypothesis`
   unpinned, so the docker sandbox's gate toolchain can drift from
   `poetry.lock` (and thus from what CI and the subprocess sandbox actually
@@ -174,6 +167,8 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-81] **L36** — `scripts/aws_secret.py` uploaded a run's secrets whose Confluence spaces pointed at the real `SD` docs space
+- [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrote a same-title page without approval, even one a person had edited
 - [OMNI-69] **L20** — the operator audit log's path depended on the working directory, and entries did not say who made the change
 - [OMNI-70] **L22** — PRs from QA-rejected, inconclusive and canary-rejected cycles stayed open, and the next start held the loop on them
 - [OMNI-84] **L40** — CI never installed the `analytics` (duckdb) or `ui` (panel) groups, so their tests skipped without a word
@@ -217,6 +212,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-252] **L83 — Each weekly AWS box acted again on the same standing model-error firing, because the firings acted on lived only in memory**
 - [OMNI-251] **L82 — `run.json` counted this run's part of each file from the loop's start, so the capture's scored weeks and log lines read as an earlier run's**
 - [OMNI-250] **L81 — `bootstrap()` returned before every role actor had registered, so a registry read straight after it saw half the org**
 - [OMNI-248] **L80 — Four small gaps: `sis.admin` could not reset a tripped breaker with no loop running; a forecast note reached the viewer as Markdown; the release calendar left out PADD 5 utilisation, so a fixture rebuild was refused; the docs named the AWS account and a personal email**
@@ -479,3 +475,4 @@ None open.
 [OMNI-246]: https://olafzumpe.atlassian.net/browse/OMNI-246
 [OMNI-238]: https://olafzumpe.atlassian.net/browse/OMNI-238
 [OMNI-239]: https://olafzumpe.atlassian.net/browse/OMNI-239
+[OMNI-252]: https://olafzumpe.atlassian.net/browse/OMNI-252

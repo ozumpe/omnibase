@@ -49,6 +49,8 @@ DEFAULT_REGION = "us-east-1"
 # track the engine's own work; the engine repo is the code under development.
 PROTECTED_JIRA_PROJECTS = frozenset({"OMNI"})
 PROTECTED_REPOS = frozenset({"ozumpe/omnibase"})
+# SD is the engine's own docs space; a run's specs and charter go to a scratch one.
+PROTECTED_CONFLUENCE_SPACES = frozenset({"SD"})
 
 
 def build_payload(raw: dict[str, Any], anthropic_key: str) -> dict[str, Any]:
@@ -134,6 +136,14 @@ def routing_problems(settings: Settings) -> list[str]:
             f"jira_project is {settings.atlassian.jira_project!r} — the run would file "
             "real issues on the planning board; point it at the scratch project (TES)"
         )
+    if settings.atlassian is not None:
+        protected = sorted(f"{role}_space" for role, key in space_keys(settings).items()
+                           if key.upper() in PROTECTED_CONFLUENCE_SPACES)
+        if protected:
+            problems.append(
+                f"{', '.join(protected)} is the real docs space (SD) — the run would "
+                "write real Confluence pages there; point it at a scratch space"
+            )
     if settings.github is None:
         problems.append("no GitHub credentials (github.token)")
     else:

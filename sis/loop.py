@@ -25,7 +25,7 @@ from __future__ import annotations
 import signal
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -391,6 +391,18 @@ def model_error_work(decisions: Sequence[Decision], *, title: str,
                 trigger="+".join(d.trigger.value for d in fired), evidence=evidence)
 
 
+def firing_key(decision: Decision) -> str:
+    """The key a model-error firing is acted on once by: trigger and window end. Pure."""
+    through = decision.counted_through.date().isoformat() if decision.counted_through else None
+    return f"{decision.trigger.value}@{through}"
+
+
+def work_firings(work: Work) -> tuple[str, ...]:
+    """The :func:`firing_key` of each firing behind *work*, from its evidence. Pure."""
+    return tuple(f"{name}@{window.get('through')}" for name, window in work.evidence.items()
+                 if isinstance(window, Mapping))
+
+
 def model_error_page(decisions: Sequence[Decision]) -> tuple[str, str] | None:
     """The page an error-budget breach needs, as (title, body), or None. Pure.
 
@@ -416,6 +428,7 @@ def model_error_trigger(
     body: str,
     page: Callable[[str, str], None] | None = None,
     may_start: Callable[[float | None], bool] | None = None,
+    acted: Iterable[str] = (),
 ) -> Callable[[], Work | None]:
     """The model-error monitor, in the shape ``serve()``'s ``trigger`` expects.
 
@@ -423,9 +436,10 @@ def model_error_trigger(
     :func:`sis.model_error.replay`, so the streak is the series', not this
     process's, and acts on each firing that still stands
     (:func:`sis.model_error.standing`). A firing is acted on once: the window
-    that fired is remembered, and the same evidence read again starts
-    nothing. A restarted process acts once more on a firing that still
-    stands, since it cannot know an earlier process did. An error-budget
+    that fired is remembered (:func:`firing_key`), and the same evidence read
+    again starts nothing. *acted* seeds that memory with the firings earlier
+    processes acted on (:meth:`RetrainBrake.acted`); without it, a restarted
+    process acts once more on a firing that still stands. An error-budget
     firing pages through *page* before the cycle starts.
 
     *may_start* is asked, with the firing window's MAE, before any cycle
@@ -435,16 +449,16 @@ def model_error_trigger(
     """
     from sis import model_error
 
-    acted: set[str] = set()
+    done: set[str] = set(acted)
 
     def _trigger() -> Work | None:
         fired = [d for d in model_error.standing(model_error.replay(
             read_steps(), budget, floor, window_weeks=window_weeks))
-            if f"{d.trigger.value}@{d.counted_through}" not in acted]
+            if firing_key(d) not in done]
         work = model_error_work(fired, title=title, body=body)
         if work is None:
             return None
-        acted.update(f"{d.trigger.value}@{d.counted_through}" for d in fired)
+        done.update(firing_key(d) for d in fired)
         if may_start is not None and not may_start(evidence_mae(work.evidence)):
             return None
         if page is not None and (alert := model_error_page(fired)) is not None:
@@ -489,7 +503,8 @@ class RetrainBrake:
 
     :meth:`may_start` is the trigger's *may_start*; :meth:`started` is
     :func:`serve`'s *after_cycle*, and records each model-error cycle that ran
-    with the window MAE that started it.
+    with the window MAE that started it and the firings it acted on;
+    :meth:`acted` reads those back as the trigger's *acted*.
     """
 
     guard: Guard
@@ -514,7 +529,11 @@ class RetrainBrake:
         self.guard.started(self.contract,
                            cycle_id=str(result.get("spec_id") or EpisodicEvent.new_cycle_id()),
                            trigger=work.trigger, basis=self.basis,
-                           mae=evidence_mae(work.evidence))
+                           mae=evidence_mae(work.evidence), firings=work_firings(work))
+
+    def acted(self) -> frozenset[str]:
+        """The firings a recorded retrain on this basis acted on, this box's or earlier."""
+        return self.guard.acted(self.contract, basis=self.basis)
 
 
 def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
