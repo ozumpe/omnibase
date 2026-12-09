@@ -40,7 +40,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sis.operator import MIN_JUSTIFICATION_CHARS, OPERATOR_AUDIT_JSONL, AuditEntry, append_audit
+from sis.operator import (
+    MIN_JUSTIFICATION_CHARS,
+    OPERATOR_AUDIT_JSONL,
+    AuditEntry,
+    append_audit,
+    local_operator,
+)
 
 ACTIONS = ("status", "pause", "resume", "reset-breaker", "holdout", "futility",
            "reset-futility")
@@ -191,7 +197,7 @@ def reset_futility(contract: str, reason: str) -> tuple[int, str]:
         at=datetime.datetime.now(datetime.UTC).isoformat(),
         path=f"futility.reset.{contract}", tier="admin",
         before={"status": before}, after={"status": after},
-        justification=reason, note="sis.admin",
+        justification=reason, note="sis.admin", operator=local_operator(),
     )], OPERATOR_AUDIT_JSONL)
     return 0, f"futility reset for {contract}: its retrains count from zero. {after}"
 
@@ -202,7 +208,7 @@ def _audit(action: str, before: Mapping[str, Any], after: Mapping[str, Any],
         at=datetime.datetime.now(datetime.UTC).isoformat(),
         path=f"ceo.{action}", tier="admin",
         before=dict(before), after=dict(after),
-        justification=reason, note=note,
+        justification=reason, note=note, operator=local_operator(),
     )], OPERATOR_AUDIT_JSONL)
 
 

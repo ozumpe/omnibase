@@ -29,8 +29,8 @@ Four things this module exists to get right:
   ``choices`` list, the ``positive`` rule, boolean spellings — instead of
   growing a second, quietly different set.
 - **Audit.** Every successful write appends to ``runtime/operator_audit.jsonl``
-  (:func:`append_audit`): when, which key, from what to what, at which tier,
-  and the justification given. Written by :func:`save_edits` itself rather than
+  (:func:`append_audit`): when, who, which key, from what to what, at which
+  tier, and the justification given. Written by :func:`save_edits` itself rather than
   by the UI, so the record is a property of the write path and not of the
   caller remembering to log.
 """
@@ -38,6 +38,7 @@ Four things this module exists to get right:
 from __future__ import annotations
 
 import datetime
+import getpass
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
@@ -47,6 +48,7 @@ from typing import Any
 from sis import config
 from sis.atomic import write_text_atomic
 from sis.config import ConfigTier, Key, Source
+from sis.paths import RUNTIME_DIR
 from sis.policy import Justification
 
 
@@ -214,7 +216,7 @@ def plan_edits(
 # The audit log: what was changed, and why
 # --------------------------------------------------------------------------
 
-OPERATOR_AUDIT_JSONL = Path("runtime/operator_audit.jsonl")
+OPERATOR_AUDIT_JSONL = RUNTIME_DIR / "operator_audit.jsonl"
 
 
 @dataclass(frozen=True)
@@ -226,6 +228,10 @@ class AuditEntry:
     ``SIS_*`` variable shadows the key — recording the file layer keeps the log
     a true statement about the write rather than a guess about the process that
     will next read it.
+
+    ``operator`` is who made the change: ``github:<login>`` from the console's
+    signed-in session, else ``local:<account>`` (:func:`local_operator`). An
+    entry with no ``operator`` was written before the field existed.
     """
 
     at: str
@@ -235,6 +241,7 @@ class AuditEntry:
     after: Any
     justification: str
     note: str
+    operator: str = ""
 
 
 def _audit_now() -> str:
@@ -245,6 +252,20 @@ def _audit_now() -> str:
     spend cap and when is worth less if it can be repositioned.
     """
     return datetime.datetime.now(datetime.UTC).isoformat()
+
+
+def local_operator() -> str:
+    """Who acted, when no one signed in: the account the process runs as.
+
+    Used by the command-line tools and by a console served without sign-in.
+    An account that cannot be named is still recorded, as ``local:unknown``,
+    rather than failing the write that is being audited.
+    """
+    try:
+        name = getpass.getuser()
+    except (OSError, KeyError, ImportError):
+        name = ""
+    return f"local:{name.strip() or 'unknown'}"
 
 
 def audit_path_for(target: Path, override: Path | None = None) -> Path:
@@ -298,6 +319,7 @@ def save_edits(
     approval: Approval = UNJUSTIFIED,
     path: Path | None = None,
     audit_path: Path | None = None,
+    by: str | None = None,
 ) -> dict[str, Any]:
     """Apply *edits* to ``config.yml`` and return the values now on disk.
 
@@ -317,6 +339,9 @@ def save_edits(
     audit recorded only a harmless ``soft_`` edit. The write itself replaces
     the file atomically (:func:`sis.atomic.write_text_atomic`), so a crash
     cannot leave a half-written ``config.yml`` that no engine process can load.
+
+    *by* names who saved (``github:<login>``); left out, the local account is
+    recorded (:func:`local_operator`).
     """
     target = config.CONFIG_FILE if path is None else path
     # Read the file being written, not the process-wide one: otherwise a caller
@@ -339,6 +364,7 @@ def save_edits(
                 after=values[edit.path],
                 justification=approval.justification.value,
                 note=approval.reason,
+                operator=by or local_operator(),
             )
             for edit in edits
         ],

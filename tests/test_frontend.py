@@ -509,3 +509,22 @@ def test_a_served_app_is_guarded_too(monkeypatch: pytest.MonkeyPatch) -> None:
     assert guarded() != "the viewer"
     monkeypatch.setattr(frontend, "_current_user", lambda: "ozumpe")
     assert guarded() == "the viewer"
+
+
+def test_a_save_records_the_signed_in_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    # L20 (OMNI-69): the audit entry names the GitHub login that saved.
+    pn = pytest.importorskip("panel")
+    monkeypatch.setattr(frontend, "_SERVING", _GITHUB)
+    monkeypatch.setattr(frontend, "_current_user", lambda: "ozumpe")
+    panel = frontend.build_config_panel()
+    seen: dict[str, Any] = {}
+
+    def _save(*_a: Any, **kwargs: Any) -> None:
+        seen.update(kwargs)
+
+    monkeypatch.setattr(operator, "save_edits", _save)
+    monkeypatch.setattr(frontend, "_pending_edits",
+                        lambda *_a: [operator.Edit("loop.interval_seconds", 90.0)])
+    [button] = panel.select(pn.widgets.Button)
+    button.clicks += 1
+    assert seen["by"] == "github:ozumpe"

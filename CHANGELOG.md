@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-69 (L20): the operator audit log is always `runtime/operator_audit.jsonl`
+  under the project root, whatever the working directory, and each entry has
+  an `operator` field: `github:<login>` for a console save by a signed-in
+  user, else `local:<account>` (`sis.admin`, `contract_author promote`, a
+  console served without sign-in). Older entries read back with it empty.
 - OMNI-251 (L82): the weekly run marks its start before the EIA capture
   (`python -m sis.artifact_sync mark`, and again for the scored series once
   it is fetched), and `run.json` counts from that mark. The capture's scored

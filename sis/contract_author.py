@@ -920,6 +920,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         AuditEntry,
         _audit_now,
         append_audit,
+        local_operator,
     )
 
     parser = argparse.ArgumentParser(prog="python -m sis.contract_author",
@@ -971,6 +972,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         at=_audit_now(), path=f"specs/{staged.name}", tier="contract-author",
         before=None, after={"digest": args.digest, "files": list(staged.files)},
         justification=args.reason, note="sis.contract_author promote",
+        operator=local_operator(),
     )], OPERATOR_AUDIT_JSONL)
     print(f"promoted {staged.name} into {target}; commit it through a pull request")
     return 0
