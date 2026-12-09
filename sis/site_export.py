@@ -6,7 +6,8 @@ goes through in pure functions and is POLICY-FORBIDDEN: a loop able to edit it
 could publish its own exam, or a licensed value.
 
 - **Only public series reach the page.** A scoreboard is built only for a
-  target that EIA lets us redistribute (:data:`PUBLIC_TARGETS`); the licensed
+  target that EIA lets us redistribute (:data:`PUBLIC_TARGETS`), from the rows
+  scored for the page's own contract; the licensed
   LA spot price is modelled, never shown. The finished page data is checked
   once more for any licensed series id (:func:`check_public`).
 - **A rejection shows neither error.** What the loop tried is published as
@@ -40,20 +41,31 @@ QUESTIONS: Mapping[str, str] = {
     "ca_price_persistence": "What will California's average retail gasoline price be next week?",
 }
 
-# The plain sentence shown for each verdict. Keyed by the episodic outcome,
-# then by the gate that stopped a cycle. The gate's own reason is never shown.
+# The plain sentence shown for each verdict, keyed by the gate that stopped a
+# cycle as the episodic log records it (``EpisodicEvent.reject_gate``). The
+# gate's own reason is never shown.
 _GATE_SENTENCES: Mapping[str, str] = {
-    "syntax": "The code did not parse.",
+    "ast": "The code did not parse.",
     "noop": "It changed nothing that matters.",
     "mypy": "It failed the type check.",
     "interface": "It did not keep the contract's interface.",
     "acceptance": "It failed the contract's acceptance tests.",
-    "invariants": "It broke a rule every answer must keep.",
+    "pytest": "It failed the contract's acceptance tests.",
+    "invariant": "It broke a rule every answer must keep.",
     "backtest": "It did not beat the baseline on history it had never seen.",
-    "differential": "Its answers differed from the reference.",
+    "correctness": "Its answers differed from the reference.",
     "benchmark": "It was not measurably faster.",
+    "benchmark_inconclusive": "The timing could not tell whether it was faster.",
+    "benchmark_unmeasurable": "Its speed could not be measured.",
+    "benchmark_malformed": "Its speed could not be measured.",
+    "benchmark_worker": "It crashed while being timed.",
+    "timeout": "It ran out of time.",
     "slo": "It missed its service level.",
+    "slo_error": "It failed while its service level was measured.",
+    "tampering": "It tried to change its own exam.",
+    "policy": "It changed code it is not allowed to change.",
     "review": "Its own review did not approve it.",
+    "review_requested": "Its own review asked for changes.",
     "built": "Nothing left to improve: the merged version already passes every gate.",
 }
 _OUTCOME_WORDS: Mapping[str, str] = {
@@ -89,17 +101,19 @@ class Week:
         return abs(self.predicted - self.actual) < abs(self.baseline - self.actual)
 
 
-def weeks(series: Iterable[ScoredWeek], *, target: str,
+def weeks(series: Iterable[ScoredWeek], *, target: str, contract: str | None = None,
           predictor: str | None = None) -> list[Week]:
     """The scored weeks of one predictor on one public target, oldest first.
 
+    With *contract*, only rows scored for that contract's predictor count.
     Each week's latest revision wins. With no *predictor*, the one scored most
     recently is shown. Persistence's forecast for ``next_week`` is the actual
     of ``week``, read from the row that forecast ``week``.
     """
     if target not in PUBLIC_TARGETS:
         raise ExportRefused(f"{target}: not a public series, so the page never shows it")
-    rows = [row for row in series if row.target == target]
+    rows = [row for row in series if row.target == target
+            and (contract is None or row.contract == contract)]
     if predictor is None and rows:
         predictor = max(rows, key=lambda row: (row.ts, row.week)).predictor
     latest: dict[str, ScoredWeek] = {}
@@ -178,7 +192,7 @@ def page_data(*, records: Sequence[Mapping[str, Any]], series: Iterable[ScoredWe
     """Everything the landing page shows, checked to be public."""
     if contract not in QUESTIONS:
         raise ExportRefused(f"{contract}: no plain question for it, so the page does not show it")
-    shown = weeks(series, target=target)[-WEEKS_SHOWN:]
+    shown = weeks(series, target=target, contract=contract)[-WEEKS_SHOWN:]
     ours = [record for record in records if record.get("contract") == contract]
     data: dict[str, Any] = {
         "generated_at": generated_at,

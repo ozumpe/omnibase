@@ -13,6 +13,18 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-270: four data and reporting fixes. The fixture builder answers each
+  week from its latest vintage, so a value the publisher withdrew after it was
+  captured is no longer a held-out answer: the week is skipped and listed in
+  the README. The landing page's rejection sentences use the gate names the
+  episodic log records (`ast`, `invariant`, `correctness`, and the rest, not
+  `syntax`, `invariants`, `differential`), and its scoreboard shows only rows
+  scored for the page's contract (rows from before OMNI-230 carry no contract
+  and are left out). `feature.earlier_rejections` keeps a candidate judged on
+  a baseline once however many history logs repeat it, so copies no longer
+  push distinct rejections out of the cap. The futility page's worst weeks
+  are one contract's, from its most recently scored predictor, and the page
+  names that predictor.
 - OMNI-272: the docs contradictions OMNI-210 left are fixed. CONTRIBUTING no
   longer calls the fixed OAuth defect (OMNI-53) open; OPERATOR_FRONTEND no
   longer calls the fixed YAML defect (OMNI-52) open, nor promises deployment

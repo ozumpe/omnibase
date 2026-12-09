@@ -397,7 +397,8 @@ touch the code a rule is about. History (what changed when) belongs in
     the next, or the window's now) is at most `1 - brakes.futility_min_improvement`
     of the error that started it. `brakes.futility_retrains` non-improving ones
     in a row stop the trigger for that contract: a `futile_stopped` record, one
-    WARNING page naming the weeks with the largest errors, and no further
+    WARNING page naming the weeks with the largest errors (the contract's
+    most recently scored predictor's), and no further
     retrain, so no spend. An improving retrain resets the count; so does a new
     basis (a new input) or `sis.admin reset-futility --contract <name> --reason
     "..."`. It is not the breaker: it trips nothing, and the breaker still

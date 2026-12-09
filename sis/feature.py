@@ -171,12 +171,18 @@ def earlier_rejections(events: Iterable[episodic.EpisodicEvent]) -> list[dict[st
     Only a record with both shas and a verdict counts, the last
     :data:`MAX_REJECTED` of each contract, oldest first. A verdict that was
     not the candidate's is left out, as :func:`with_rejection` leaves it out,
-    and so is a resubmission: the record it repeats is already there.
+    and so is a resubmission: the record it repeats is already there. A
+    candidate judged on a baseline counts once, at its first record, however
+    many logs repeat it.
     """
     by_contract: dict[str, list[dict[str, str]]] = {}
+    seen: set[tuple[str, str, str]] = set()
     for event in events:
         reason = event.reject_reason
         if not (event.contract and event.candidate_sha and event.baseline_sha and reason):
+            continue
+        key = (event.contract, event.candidate_sha, event.baseline_sha)
+        if key in seen:
             continue
         # A record: its gate as the log wrote it, or as its reason reads.
         gate = event.reject_gate or verdict.legacy_gate(reason)
@@ -186,6 +192,7 @@ def earlier_rejections(events: Iterable[episodic.EpisodicEvent]) -> list[dict[st
                                  "baseline": event.baseline_sha, "reason": reason}
         if gate:
             entry[verdict.KEY] = Verdict.of(gate, reason).to_dict()
+        seen.add(key)
         by_contract.setdefault(event.contract, []).append(entry)
     return [entry for entries in by_contract.values() for entry in entries[-MAX_REJECTED:]]
 

@@ -10,7 +10,8 @@ question, its inputs in a ``_fixture.json`` and the recorded answer apart in an
 known, given everything known then, what is its value for week *w* + 1? The
 inputs are the as-of view at that moment (:func:`sis.replay.as_of`): every
 series, latest vintage per period, nothing not yet known, back to a lookback.
-The answer is the value for *w* + 1, as the trace holds it now. A question may
+The answer is the value for *w* + 1, as the trace holds it now: a week whose
+value the publisher has since withdrawn has no answer and is skipped. A question may
 wait (``ask_after``) for an input published later in the week: the wholesale
 price comes out the day after the retail one (OMNI-163).
 
@@ -234,10 +235,18 @@ def build(lines: Sequence[Mapping[str, Any]], rules: SourceRules, calendar: Rele
     for reading in targets:
         by_week.setdefault(reading.event_time.astimezone(calendar.timezone).date(),
                            []).append(reading)
+    # Every vintage of a target week, a blanking included: the first decides
+    # whether the week was known before its question, the latest is the answer.
+    vintages: dict[datetime.date, list[Reading | Absent]] = {}
+    for item in sorted((i for i in adjusted if i.series == question.target),
+                       key=lambda i: (i.event_time, i.known_at)):
+        vintages.setdefault(item.event_time.astimezone(calendar.timezone).date(),
+                            []).append(item)
 
     files: dict[str, str] = {}
     episodes: list[str] = []
     skipped: list[str] = []
+    withdrawn: list[str] = []
     week = question.first
     while week <= question.last:
         asked = week - question.horizon
@@ -252,9 +261,16 @@ def build(lines: Sequence[Mapping[str, Any]], rules: SourceRules, calendar: Rele
         # question, so it is skipped and listed, never an episode, as the
         # prediction-error report skips it (M34, OMNI-170).
         at = by_week[asked][0].known_at + question.ask_after
-        answer = by_week[week][-1]
-        if by_week[week][0].known_at <= at:
+        answer = vintages[week][-1]
+        if vintages[week][0].known_at <= at:
             skipped.append(week.isoformat())
+            week += question.horizon
+            continue
+        if isinstance(answer, Absent):
+            # The publisher withdrew the value after it was captured: the trace
+            # holds no answer now, so the week is no episode (OMNI-270), as the
+            # prediction-error report scores no withdrawn week.
+            withdrawn.append(week.isoformat())
             week += question.horizon
             continue
         view = as_of([r for r in adjusted if isinstance(r, Reading)],
@@ -277,7 +293,7 @@ def build(lines: Sequence[Mapping[str, Any]], rules: SourceRules, calendar: Rele
     if not episodes:
         raise FixtureRefused(f"{question.target}: every week from {question.first} to "
                              f"{question.last} was known before the question about it "
-                             "was asked")
+                             "was asked, or withdrawn since")
     if private:
         index = []
         for week_name in episodes:
@@ -289,7 +305,8 @@ def build(lines: Sequence[Mapping[str, Any]], rules: SourceRules, calendar: Rele
         files[PRIVATE_INDEX] = _dump({"schema": PRIVATE_INDEX_SCHEMA, "episodes": index})
     files[CALENDAR_FILE] = calendar.raw
     files["README.md"] = _readme(lines, calendar, question, name=name, spec_ref=spec_ref,
-                                 episodes=episodes, skipped=skipped, private=private)
+                                 episodes=episodes, skipped=skipped, withdrawn=withdrawn,
+                                 private=private)
     return ContractDraft(name=name, spec_ref=spec_ref, files=files)
 
 
@@ -401,7 +418,7 @@ def _dump_compact(body: Mapping[str, Any]) -> str:
 
 def _readme(lines: Sequence[Mapping[str, Any]], calendar: ReleaseCalendar, question: Question,
             *, name: str, spec_ref: str, episodes: Sequence[str], skipped: Sequence[str],
-            private: bool) -> str:
+            withdrawn: Sequence[str], private: bool) -> str:
     captures = [line for line in lines if line["kind"] == "capture"]
     provenance = []
     for line in captures:
@@ -415,7 +432,8 @@ def _readme(lines: Sequence[Mapping[str, Any]], calendar: ReleaseCalendar, quest
         f"# `{name}`: recorded fixture ({spec_ref})\n\n",
         f"Built by `scripts/build_fixture.py` from a sensor trace. **{len(episodes)} "
         "episodes**, all held out (`Split.HOLDOUT`)",
-        f"; {len(skipped)} week(s) skipped (below)" if skipped else "",
+        f"; {len(skipped) + len(withdrawn)} week(s) skipped (below)"
+        if skipped or withdrawn else "",
         ".\n\n",
         f"**The question.** {_when(question)}, given everything known then (",
         "every series" if question.inputs is None
@@ -449,8 +467,11 @@ def _readme(lines: Sequence[Mapping[str, Any]], calendar: ReleaseCalendar, quest
         *(["\n## Skipped\n\n",
            "Each week's value was already known when the question about it would be "
            "asked (released with, or before, the week before it), so there is no "
-           "honest question and it is not an episode.\n\n",
-           "".join(f"- {week}\n" for week in skipped)] if skipped else []),
+           "honest question and it is not an episode. A week marked withdrawn had its "
+           "value withdrawn by the publisher since, so there is no answer.\n\n",
+           "".join(f"- {week}\n" for week in skipped),
+           "".join(f"- {week} (withdrawn by the publisher)\n" for week in withdrawn)]
+          if skipped or withdrawn else []),
     ])
 
 

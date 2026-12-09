@@ -707,3 +707,39 @@ def test_the_drafted_calendar_covers_every_day_the_wholesale_fixture_can_show() 
                                (SPOT, "20220617", "2022-06-29")):
         released = calendar.released(series, eia_period(period))
         assert released is not None and released.date().isoformat() == on
+
+
+def _withdrawn_trace(week: str) -> list[dict[str, Any]]:
+    """The trace plus a later capture in which EIA withdrew the CA price for *week*."""
+    first = _trace()
+    withdrawn: dict[str, object] = dict(CA_PRICES, **{week: "NA"})
+    second = capture_lines(
+        first, [Fetched(STOCKS, "Thousand Barrels", _series(FRIDAYS, STOCK_LEVELS, 27000.0)),
+                Fetched(CA, "Dollars per Gallon",
+                        [(eia_period(day.strftime("%Y%m%d")), withdrawn.get(day.isoformat(), 4.60))
+                         for day in MONDAYS]),
+                Fetched(US, "Dollars per Gallon", _series(MONDAYS, US_PRICES, 3.90))],
+        EIA_RULES, capture="eia-20261016T020000.000000Z-abcdef02",
+        fetched_at=FETCHED + datetime.timedelta(days=1), published=eia_published,
+        provenance={"url": "https://www.eia.gov/opendata/bulk/PET.zip", "sha256": "cd" * 32,
+                    "attribution": "Source: U.S. Energy Information Administration (Oct 2026)"})
+    return [*first, *second]
+
+
+def test_a_withdrawn_answer_is_skipped_and_listed_not_kept() -> None:
+    # OMNI-270: the answer is the week's value as the trace holds it now. The
+    # publisher withdrew the 3 Oct price after it was captured, so the trace
+    # now holds no value for that week; the builder took the withdrawn 6.213
+    # as the held-out answer, which a candidate would then be judged against.
+    files = build(_withdrawn_trace("2022-10-03"), EIA_RULES, _calendar(), QUESTION,
+                  name="ca_price_next_week", spec_ref="OMNI-35").files
+    assert "backtests/2022-10-03_expect.json" not in files
+    readme = files["README.md"]
+    assert "16 episodes**" in readme and "1 week(s) skipped" in readme
+    skipped = readme.split("## Skipped", 1)[1]
+    assert "- 2022-10-03 (withdrawn" in skipped
+    # The week after is still asked: what was known in October 2022 included
+    # 6.213, and the as-of view shows it, as it was shown then.
+    state, _ = _episode(files, "2022-10-10")
+    assert _latest(state, CA)["value"] == 6.213
+

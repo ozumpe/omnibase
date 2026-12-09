@@ -140,6 +140,9 @@ aws s3 sync specs/ca_price_wholesale/private s3://sis-first-run-artifacts-<accou
   New weeks come only by rotation.
 - The build stops at the last week the release calendar covers and prints it.
   `--last YYYY-MM-DD` picks an earlier end.
+- A week whose answer EIA has since withdrawn is skipped and listed in the
+  README, like a week known before its question. A promoted private fixture
+  then rebuilds with a different digest, so it needs a review and a promotion.
 - On another machine, sync the private files back (AWS_RUN.md step 5a). The
   scheduled AWS run fetches and checks them itself. The backtest gate refuses
   a missing or changed file as a `harness:` fault.
