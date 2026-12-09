@@ -24,6 +24,10 @@ None open.
   stay open with nothing tracking them; merging one later promotes nothing
   but leaves a merged-looking PR with no effect. Fix: close (not merge) the
   PR as part of recording the rejected outcome.
+- [OMNI-69] **L20** — The operator audit log (`runtime/operator_audit.jsonl`) path
+  depends on the process's working directory, and entries don't record which
+  operator made the edit. Fix: resolve the path against a fixed root; add the
+  OAuth-authenticated login to each record.
 - [OMNI-72] **L26** — A live-canary rejection files two bugs for the same event. Fix:
   file one.
 - [OMNI-74] **L28** — Candidate return values are unpickled by value inside the
@@ -179,6 +183,7 @@ None open.
 ## Resolved (Low)
 
 - [OMNI-69] **L20** — the operator audit log's path depended on the working directory, and entries did not say who made the change
+- [OMNI-70] **L22** — PRs from QA-rejected, inconclusive and canary-rejected cycles stayed open, and the next start held the loop on them
 - [OMNI-84] **L40** — CI never installed the `analytics` (duckdb) or `ui` (panel) groups, so their tests skipped without a word
 - [OMNI-144] **L49** — a run's S3 folder carried every earlier run on the box, with nothing to say which part was its own
 - [OMNI-222] **L77** — climatology averaged up to five years of seasons while the predictor is shown 52 weeks, so its skill counted history no code change could use

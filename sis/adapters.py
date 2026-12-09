@@ -24,6 +24,7 @@ from typing import Any
 
 from sis import config
 from sis.clock import ReplayClock
+from sis.feature import BRANCH_PREFIX
 from sis.metrics import summarise
 from sis.ports import (
     Branch,
@@ -151,6 +152,18 @@ class InMemoryWorkTracker:
         raise RequiresHumanApproval(f"deleting issue {issue_id} requires human approval")
 
 
+def require_loop_pr(pr: PullRequest) -> None:
+    """Raise unless *pr* comes from the loop's own branch namespace (OMNI-70).
+
+    The loop may close a PR its own cycle turned down. Any other PR is a
+    person's to decide, whatever a cycle concluded about it.
+    """
+    if not pr.branch.startswith(BRANCH_PREFIX):
+        raise RequiresHumanApproval(
+            f"PR {pr.id} is from {pr.branch!r}, not the loop's {BRANCH_PREFIX}: "
+            "closing it is a human's decision")
+
+
 class InMemoryVersionControl:
     """GitHub stand-in. Refuses to commit to main and to merge PRs (human gate)."""
 
@@ -213,6 +226,15 @@ class InMemoryVersionControl:
         # Insertion order is creation order. Status only, like get_pr(path=None).
         return [dataclasses.replace(pr, artifact="", path="")
                 for pr in self._prs.values() if not pr.closed]
+
+    def close_pr(self, pr_id: str, *, comment: str) -> PullRequest:
+        if (pr := self._prs.get(pr_id)) is None:
+            raise PullRequestNotFound(f"no PR {pr_id!r} in this in-memory adapter")
+        require_loop_pr(pr)
+        if not pr.closed:
+            pr.closed = True
+            self._tel.emit("pr.closed", pr_id=pr_id, by="loop", comment=comment)
+        return dataclasses.replace(pr, artifact="", path="")
 
     def unproposed_branches(self, prefix: str) -> list[BranchState]:
         # No base branch history in memory, so nothing is ever behind it.

@@ -250,6 +250,74 @@ def test_an_outage_is_not_mistaken_for_a_missing_pr() -> None:
         gh.get_pr("11", path=None)
 
 
+class _ClosingGitHub:
+    """Serves a PR GET and records the close PATCH and the comment POST."""
+
+    def __init__(self, *, branch: str = "feature/story-3", state: str = "open",
+                 comment_fails: bool = False) -> None:
+        self.branch, self.state, self.comment_fails = branch, state, comment_fails
+        self.calls: list[tuple[str, str, Any]] = []
+
+    def get(self, url: str, params: Any = None) -> _Resp:
+        self.calls.append(("GET", url, params))
+        return _Resp({"number": 7, "head": {"ref": self.branch}, "title": "t",
+                      "state": self.state, "merged": False})
+
+    def patch(self, url: str, json: Any = None) -> _Resp:
+        self.calls.append(("PATCH", url, json))
+        self.state = "closed"
+        return _Resp({})
+
+    def post(self, url: str, json: Any = None) -> _Resp:
+        self.calls.append(("POST", url, json))
+        if self.comment_fails:
+            raise RuntimeError("GitHub 500 on comment")
+        return _Resp({})
+
+
+def _closing(**kw: Any) -> tuple[GitHubVersionControl, _ClosingGitHub]:
+    gh, _ = _github()
+    http = _ClosingGitHub(**kw)
+    gh._http = http  # type: ignore[assignment]
+    return gh, http
+
+
+def test_close_pr_closes_without_merging_and_says_why() -> None:
+    # OMNI-70 (L22): a cycle that did not verify its PR closes it.
+    gh, http = _closing()
+    pr = gh.close_pr("7", comment="QA rejected it: acceptance tests failed")
+
+    assert pr.closed and not pr.merged
+    writes = [(verb, url.rsplit("/repos/o/r", 1)[-1], body)
+              for verb, url, body in http.calls if verb != "GET"]
+    assert ("PATCH", "/pulls/7", {"state": "closed"}) in writes
+    assert ("POST", "/issues/7/comments",
+            {"body": "QA rejected it: acceptance tests failed"}) in writes
+    assert not [c for c in http.calls if "/merge" in c[1]], "never a merge"
+
+
+def test_close_pr_refuses_a_pr_that_is_not_the_loops() -> None:
+    # A human's PR is theirs to decide, whatever a cycle concluded.
+    gh, http = _closing(branch="docs/readme")
+    with pytest.raises(RequiresHumanApproval, match="docs/readme"):
+        gh.close_pr("7", comment="x")
+    assert [c[0] for c in http.calls] == ["GET"]
+
+
+def test_close_pr_leaves_a_decided_pr_alone() -> None:
+    gh, http = _closing(state="closed")
+    assert gh.close_pr("7", comment="x").closed
+    assert [c[0] for c in http.calls] == ["GET"]
+
+
+def test_close_pr_survives_a_failed_comment() -> None:
+    # As with a Jira transition: the note must not cost the state change.
+    gh, http = _closing(comment_fails=True)
+    assert gh.close_pr("7", comment="x").closed
+    assert http.state == "closed"
+    assert "pr.comment_failed" in [e["event"] for e in gh._tel.events()]
+
+
 def test_live_target_source_reads_the_base_branch() -> None:
     # A cycle following a merge must start from the merged target, so
     # live_target_source fetches the file at the default base (main), not a
