@@ -218,8 +218,8 @@ def _strict_enabled() -> bool:
     return enabled
 
 
-def _rel(path: str | pathlib.Path) -> str:
-    """Repo-root-relative posix path; falls back to a cleaned string.
+def _inside_repo(path: str | pathlib.Path) -> str | None:
+    """Repo-root-relative posix path, or ``None`` if *path* resolves outside ``PROJECT_ROOT``.
 
     A *relative* path is resolved against ``PROJECT_ROOT``, not the process's
     cwd. Every tier list here is repo-root-relative, and the loop spawns
@@ -232,11 +232,18 @@ def _rel(path: str | pathlib.Path) -> str:
     if not candidate.is_absolute():
         candidate = PROJECT_ROOT / candidate
     try:
-        return candidate.resolve().relative_to(PROJECT_ROOT).as_posix()
+        return candidate.resolve().relative_to(PROJECT_ROOT.resolve()).as_posix()
     except (ValueError, OSError):
-        # Strip a leading "./" *prefix* — not `.`/`/` *characters*, which
-        # lstrip("./") does (mangling e.g. "../x" → "x", ".github/x" → "github/x").
-        return str(path).replace("\\", "/").removeprefix("./")
+        return None
+
+
+def _rel(path: str | pathlib.Path) -> str:
+    """Repo-root-relative posix path; falls back to a cleaned string."""
+    if (rel := _inside_repo(path)) is not None:
+        return rel
+    # Strip a leading "./" *prefix* — not `.`/`/` *characters*, which
+    # lstrip("./") does (mangling e.g. "../x" → "x", ".github/x" → "github/x").
+    return str(path).replace("\\", "/").removeprefix("./")
 
 
 def _under_guardrail_dir(rel: str) -> bool:
@@ -255,7 +262,10 @@ def _under_guardrail_dir(rel: str) -> bool:
 
 def classify(path: str | pathlib.Path) -> ChangeTier:
     """Classify a path into its change tier."""
-    rel = _rel(path)
+    rel = _inside_repo(path)
+    if rel is None:
+        # Anything outside the repository is never STRICT or SOFT (OMNI-262).
+        return ChangeTier.FORBIDDEN
     # Guardrail precedence is absolute: a path that is both listed as a target
     # AND is guardrail code is still FORBIDDEN. Guardrails are matched in any
     # case: on a case-insensitive filesystem `SIS/policy.py` is this file, and
