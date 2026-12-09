@@ -34,6 +34,9 @@ release renames that heading to the new tag.
   loop's branches are read past the first hundred. A page body is escaped
   as storage XHTML and read back as written, so an `&` or `<` in an intake
   proposal no longer breaks the page or turns into markup.
+  The DuckDB episodic store opens the file for each call and closes it, and
+  waits up to 10 s for another process's lock: `sis.admin` beside a running
+  loop no longer fails on the lock, and stores no longer leak connections.
 - OMNI-268: six small follow-ups from the 2026-12-09 mid-point review.
   `bootstrap()` waits for the role actors at most 300 s and then names the
   ones not ready (`org.wait_ready`), instead of hanging on a stuck
