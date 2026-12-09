@@ -65,8 +65,10 @@ class _Run:
 
         def run_cycle(work: loop.Work) -> dict[str, Any]:
             self.cycles.append(work)
-            result = {"status": "rolled_back", "spec_id": f"spec-{len(self.cycles)}",
-                      "proposed": True}
+            # One open plan, so one spec id for every cycle: each retrain is
+            # its own record all the same (OMNI-255).
+            result = {"status": "rolled_back", "spec_id": "plan-1",
+                      "cycle_id": f"cycle-{len(self.cycles)}", "proposed": True}
             brake.started(work, result)
             return result
 
@@ -90,7 +92,7 @@ def test_a_breach_no_retrain_fixes_starts_n_retrains_then_stops_with_one_page(
     assert run.stops() == [f"likely missing input: {C}"]
     assert len(run.error_pages) == RULE.retrains    # the refused firing pages only once
     started = futility.retrains(run.store.events(), C, "b1")
-    assert [r.cycle_id for r in started] == ["spec-1", "spec-2", "spec-3"]
+    assert [r.cycle_id for r in started] == ["cycle-1", "cycle-2", "cycle-3"]
     assert all(r.mae is not None and abs(r.mae - 0.30) < 1e-9 for r in started)
 
 
@@ -134,7 +136,7 @@ def test_a_new_box_does_not_act_again_on_a_firing_an_earlier_box_acted_on(
     run.drive([0.30] * 8)                 # four new weeks of breach: a new firing
     assert len(run.cycles) == 2
     assert [r.cycle_id for r in futility.retrains(run.store.events(), C, "b1")] == [
-        "spec-1", "spec-2"]
+        "cycle-1", "cycle-2"]
 
 
 def test_the_recorded_firing_is_the_one_the_trigger_keys_on(tmp_path: pathlib.Path) -> None:
@@ -183,8 +185,76 @@ def test_a_retrain_that_proposed_nothing_is_not_counted(tmp_path: pathlib.Path) 
     for status in ("budget_denied", "holdout_spent", "paused", "no_gain"):
         brake.started(work, {"status": status, "spec_id": status})
     assert futility.retrains(run.store.events(), C, "b1") == ()
-    brake.started(work, {"status": "rolled_back", "spec_id": "s", "proposed": True})
-    assert [r.cycle_id for r in futility.retrains(run.store.events(), C, "b1")] == ["s"]
+    brake.started(work, {"status": "error", "spec_id": "s", "cycle_id": "c0",
+                         "proposed": False})          # the proposer failed (OMNI-254)
+    assert futility.retrains(run.store.events(), C, "b1") == ()
+    brake.started(work, {"status": "rolled_back", "spec_id": "s", "cycle_id": "c1",
+                         "proposed": True})
+    assert [r.cycle_id for r in futility.retrains(run.store.events(), C, "b1")] == ["c1"]
+
+
+def test_retrains_of_one_open_plan_are_each_counted(tmp_path: pathlib.Path) -> None:
+    # OMNI-255: recorded under the plan's spec id, the second retrain of a
+    # plan still open read as a copy of the first and was dropped, with its
+    # futility count and the firings it acted on.
+    run = _Run(tmp_path)
+    brake = loop.RetrainBrake(run.guard, C, "b1")
+    for n, through in enumerate(("2026-01-26", "2026-02-23"), start=1):
+        work = loop.Work("t", "b", trigger="error_budget",
+                         evidence={"error_budget": {"mae": 0.3, "through": through}})
+        brake.started(work, {"status": "no_change", "spec_id": "plan-1",
+                             "cycle_id": f"cycle-{n}", "proposed": True})
+    assert [r.cycle_id for r in futility.retrains(run.store.events(), C, "b1")] == [
+        "cycle-1", "cycle-2"]
+    assert brake.acted() == frozenset({"error_budget@2026-01-26", "error_budget@2026-02-23"})
+
+
+def test_a_retrain_left_open_goes_on_as_the_same_retrain_in_a_batch_run(
+        tmp_path: pathlib.Path) -> None:
+    # OMNI-256: the weekly run stops when idle. After one cycle the firing was
+    # spent, so a review's revision or another attempt never ran, and the
+    # branch was left behind with the remaining --loop-max-cycles unused.
+    run = _Run(tmp_path)
+    budget, floor, window = loop.model_error_rules(SETTINGS)
+    brake = loop.RetrainBrake(run.guard, C, "b1", target="T")
+    series = _series([0.30] * 4)
+    trigger = loop.model_error_trigger(
+        lambda: series, budget=budget, floor=floor, window_weeks=window, title="t", body="b",
+        page=lambda title, _: run.error_pages.append(title), may_start=brake.may_start,
+        acted=brake.acted(), resume=brake.resume)
+    outcomes = iter([("review_requested", "c1"), ("rolled_back", "c2"),
+                     ("verified_awaiting_human_merge", "c3")])
+
+    def run_cycle(work: loop.Work) -> dict[str, Any]:
+        status, cycle_id = next(outcomes)
+        run.cycles.append(work)
+        result = {"status": status, "spec_id": "plan-1", "cycle_id": cycle_id,
+                  "proposed": True}
+        brake.started(work, result)
+        return result
+
+    loop.run_loop(lambda: loop.Tick(breaker_open=False, budget_ok=True, work=trigger()),
+                  run_cycle, interval_s=0, max_cycles=10, stop_when_idle=True,
+                  sleep=lambda _: None)
+    assert [w.continued for w in run.cycles] == [False, True, True]
+    assert all(w.retrain for w in run.cycles)
+    assert len(run.error_pages) == 1                    # one firing, one page
+    assert [r.cycle_id for r in futility.retrains(run.store.events(), C, "b1")] == ["c1"]
+
+
+def test_a_finished_retrain_leaves_nothing_to_resume(tmp_path: pathlib.Path) -> None:
+    run = _Run(tmp_path)
+    brake = loop.RetrainBrake(run.guard, C, "b1")
+    work = loop.Work("t", "b", trigger="error_budget", evidence={"error_budget": {"mae": 0.3}})
+    for status in ("verified_awaiting_human_merge", "no_change", "error", "budget_denied"):
+        brake.started(work, {"status": status, "cycle_id": status, "proposed": True})
+        assert brake.resume() is None, status
+    brake.started(work, {"status": "rolled_back", "cycle_id": "r", "proposed": True})
+    again = brake.resume()
+    assert again is not None and again.continued and again.trigger == work.trigger
+    assert brake.resume() is None                        # handed out once
+    brake.started(loop.Work("t", "b"), {"status": "rolled_back", "cycle_id": "x"})
+    assert brake.resume() is None                        # a canned cycle is no retrain
 
 
 def test_the_basis_names_the_training_split(tmp_path: pathlib.Path) -> None:

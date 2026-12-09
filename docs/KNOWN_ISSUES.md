@@ -212,6 +212,11 @@ None open.
 
 ## Resolved
 
+- [OMNI-257] **L88 — Over budget, the loop still asked the model-error trigger, which paged "an improvement cycle starts" and spent the firing before the loop stopped**
+- [OMNI-256] **L87 — A weekly retrain run stopped as idle after one cycle, so a review's revision or a second attempt never ran**
+- [OMNI-255] **L86 — A retrain was recorded under its plan's spec id, so a second retrain on the same open plan read as a copy and was dropped**
+- [OMNI-254] **L85 — A proposer error counted as a retrain: a futility strike, and the firing marked acted on for every later box**
+- [OMNI-253] **L84 — A retrain equal to the merged model up to whitespace skipped the "must beat the incumbent" check, and QA never made it**
 - [OMNI-252] **L83 — Each weekly AWS box acted again on the same standing model-error firing, because the firings acted on lived only in memory**
 - [OMNI-251] **L82 — `run.json` counted this run's part of each file from the loop's start, so the capture's scored weeks and log lines read as an earlier run's**
 - [OMNI-250] **L81 — `bootstrap()` returned before every role actor had registered, so a registry read straight after it saw half the org**
@@ -476,3 +481,8 @@ None open.
 [OMNI-238]: https://olafzumpe.atlassian.net/browse/OMNI-238
 [OMNI-239]: https://olafzumpe.atlassian.net/browse/OMNI-239
 [OMNI-252]: https://olafzumpe.atlassian.net/browse/OMNI-252
+[OMNI-253]: https://olafzumpe.atlassian.net/browse/OMNI-253
+[OMNI-254]: https://olafzumpe.atlassian.net/browse/OMNI-254
+[OMNI-255]: https://olafzumpe.atlassian.net/browse/OMNI-255
+[OMNI-256]: https://olafzumpe.atlassian.net/browse/OMNI-256
+[OMNI-257]: https://olafzumpe.atlassian.net/browse/OMNI-257

@@ -256,6 +256,17 @@ def _sha(source: str) -> str:
     return hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
 
 
+def _same_code(a: str, b: str) -> bool:
+    """Whether *a* and *b* differ at most in trailing whitespace (OMNI-253).
+
+    A retrain that only adds or drops a newline is the merged model again,
+    not a new one, and must not reach the held-out weeks as one.
+    """
+    def norm(source: str) -> list[str]:
+        return [line.rstrip() for line in source.strip().splitlines()]
+    return norm(a) == norm(b)
+
+
 def _built(spec: contract.Contract, source: str) -> dict[str, Any]:
     """The SWE's result for a feature already built: neutral, no model called."""
     return {"passed": False, "no_gain": True, "pr_id": None, "cost_usd": 0.0,
@@ -818,7 +829,7 @@ class SWE(Role):
         *retrain* is a cycle the model-error trigger started (OMNI-237): a
         built feature that still passes its gates is not "nothing to build",
         since lowering its error is the point; the result's ``proposed`` says
-        whether a proposal was asked for at all.
+        whether a proposal came back (OMNI-254).
 
         **What the proposal cost is never lost** (OMNI-55, M16). The cost is
         known only here, and the driver learns it from the return value. So
@@ -837,8 +848,10 @@ class SWE(Role):
             if not paid:
                 raise
             result = self._failed_after_proposal(story_id, exc, paid)
-        # "proposing" is set once a proposal is asked for, and stays set.
-        result.setdefault("proposed", "proposing" in paid)
+        # A proposal that came back, cut off or whole: an error before one
+        # (a 429, a 5xx, a dropped connection) retrained nothing, so it is no
+        # futility strike and acts on no firing (OMNI-254).
+        result.setdefault("proposed", bool(paid.get("proposed")))
         if (usage := proposer.last_usage()) is not None:
             result["usage"] = usage  # token counts only, never text (OMNI-220)
         return result
@@ -991,7 +1004,7 @@ class SWE(Role):
                 output_limit=output_limit)
         except proposer.ProposalCutOff as exc:
             # The proposer answered: what fails from here on is the step's.
-            paid.update(proposing=False, cost=proposer.last_cost_usd())
+            paid.update(proposing=False, proposed=True, cost=proposer.last_cost_usd())
             # Nothing to judge, and not the candidate's doing: a failed cycle
             # the log names as the proposer's, its spend kept (L33, OMNI-78).
             reason = f"proposer: {exc}"
@@ -1003,7 +1016,7 @@ class SWE(Role):
                     "cost_usd": proposer.last_cost_usd(), "candidate_sha": None,
                     "contract": spec.name, "model": proposer.last_model(),
                     "cut_off": True}
-        paid.update(proposing=False, cost=proposer.last_cost_usd())
+        paid.update(proposing=False, proposed=True, cost=proposer.last_cost_usd())
         # The model this cycle called, None for the stub: what the episodic log
         # records, rather than whatever is configured (L53, OMNI-150).
         model = proposer.last_model()
@@ -1018,9 +1031,12 @@ class SWE(Role):
             unchanged = verdict_mod.Verdict.of(
                 "noop", "no change: the revision is identical to the head the review sent back")
             report = gauntlet.Result(passed=False, reason=unchanged.detail, verdict=unchanged)
-        elif retrain and building and candidate_sha == _sha(current_source):
+        elif (building and (retrain or bool(feature and feature.get("retrain")))
+              and judged_against and _same_code(candidate, judged_against)):
             # The merged module, proposed back: no retrain, and no held-out
-            # judgement spent on it (OMNI-237).
+            # judgement spent on it (OMNI-237). Up to trailing whitespace, and
+            # in a revision too, where the head is not the merged module
+            # (OMNI-253).
             unchanged = verdict_mod.Verdict.of(
                 "noop", "no change: the retrain proposed the merged module unchanged")
             report = gauntlet.Result(passed=False, reason=unchanged.detail, verdict=unchanged)
@@ -1238,7 +1254,8 @@ class QA(Role):
         super().__init__("QA", "QA", parent="CTO")
 
     def review(
-        self, story_id: str, pr_id: str, contract_name: str | None = None
+        self, story_id: str, pr_id: str, contract_name: str | None = None,
+        retrain: bool = False,
     ) -> tuple[bool, str | None, dict[str, str] | None]:
         """Verify the PR against its story: ``(approved, gauntlet_reason, verdict)``.
 
@@ -1247,6 +1264,9 @@ class QA(Role):
         rejection from a neutral one — an *inconclusive* benchmark (OMNI-41) is
         the same fact at QA as at the SWE stage and must not become a bug and a
         breaker count just because QA re-measured.
+
+        A *retrain* (OMNI-237) must beat the merged model at QA too, as it had
+        to at the SWE's step (OMNI-253).
         """
         issue = ray.get(self._ws.get_issue.remote(story_id))
         # Resolved before the PR is read: which file holds the candidate is a
@@ -1271,7 +1291,8 @@ class QA(Role):
             baseline_source = merged or (
                 local.read_text(encoding="utf-8") if local.exists() else None)
             report = gauntlet.validate(
-                pr.artifact, 0.0, baseline_source=baseline_source, contract=spec)
+                pr.artifact, 0.0, baseline_source=baseline_source, contract=spec,
+                incumbent_source=merged if (retrain and merged) else None)
             ok = report.passed
             reason = report.reason
             judged = verdict_mod.of_result(report)

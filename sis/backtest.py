@@ -521,6 +521,9 @@ def build_script(
                     inc = _sw.SandboxWorker(
                         fh.read(), {entry!r}, name=incumbent["worker"],
                         call_timeout_s=incumbent["timeout"]).start()
+                # Every early exit below closes it too (OMNI-253).
+                import atexit
+                atexit.register(inc.close)
             except Exception:
                 inc = False  # judged as the baseline: never the candidate's fault
 

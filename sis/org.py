@@ -892,8 +892,8 @@ def run_cycle(
     *retrain* is a cycle the model-error trigger started (OMNI-237). A built
     feature is then not "nothing to build": the already-built shortcut is
     skipped and the SWE proposes from the merged module. The result's
-    ``proposed`` says whether any proposal was asked for, which is what the
-    futility stop counts.
+    ``proposed`` says whether a proposal came back (OMNI-254), which is what
+    the futility stop counts.
 
     **An exception inside a cycle is an outcome, not a crash** (OMNI-55, M16).
     Whatever raises once the cycle has started (a 403 from the VCS, a 500 from
@@ -1007,6 +1007,9 @@ def run_cycle(
                               holdout.recorded_events(store), count_repeats=repeats)
 
     def _record(res: dict[str, Any], cost: float = 0.0) -> dict[str, Any]:
+        # The id the cycle's episodic record is written under, on the result
+        # too: the futility stop records a retrain under it (OMNI-255).
+        res.setdefault("cycle_id", episodic.EpisodicEvent.new_cycle_id())
         res.setdefault("contract", known_contract["name"])
         budget = held["budget"]
         if budget is not None and res["contract"] == budget.contract:
@@ -1018,8 +1021,8 @@ def run_cycle(
         # The call's token counts and limit, so a cut-off shows in the log and on
         # the console line (OMNI-220). None when no call was made.
         res.setdefault("usage", called["usage"])
-        # Whether the SWE asked for a proposal: the futility stop counts only
-        # retrains that did (OMNI-237).
+        # Whether a proposal came back: the futility stop counts only retrains
+        # that got one (OMNI-237, OMNI-254).
         res.setdefault("proposed", bool(seen.get("proposed")))
         # What the cycle cost and where spend stands, on every result — the
         # console line (cycle_summary, OMNI-123) reports both for every exit.
@@ -1297,7 +1300,7 @@ def run_cycle(
 
         # 6. Verify (QA + deterministic gauntlet).
         approved, qa_reason, qa_typed = ray.get(
-            qa.review.remote(story_id, impl["pr_id"], contract_name))
+            qa.review.remote(story_id, impl["pr_id"], contract_name, retrain))
         qa_verdict = verdict.from_dict(qa_typed)
 
         # QA re-measures, so it can land on a neutral verdict the SWE's run did not

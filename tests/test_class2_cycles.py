@@ -184,6 +184,51 @@ def test_a_retrain_that_proposes_the_built_module_again_is_no_change(
     assert result["status"] not in ("verified_awaiting_human_merge", "error")
 
 
+def test_a_retrain_that_differs_from_the_built_module_only_in_whitespace_is_no_change(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    # OMNI-253: compared unstripped, one trailing newline more was a "new"
+    # model that went on to the held-out weeks and could open a PR.
+    name = _register(handles, workdir, "roman_newline", built=_STUB, answer=_STUB + "\n\n")
+    result = org.run_cycle(handles, "Roman numerals", "Retrain.", contract_name=name,
+                           retrain=True)
+    assert result["reason"].startswith("no change: the retrain proposed the merged module"), \
+        result["reason"]
+    assert result["status"] not in ("verified_awaiting_human_merge", "error")
+
+
+def test_a_retrain_whose_proposer_failed_proposed_nothing(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    # OMNI-254: a proposer error (a 429, a 5xx, a dropped connection) returned
+    # proposed=True, so it burned a futility strike and marked the firing acted
+    # on, which silenced the breach on every later box.
+    target = workdir / "roman_no_answer.py"
+    target.write_text(_STUB, encoding="utf-8")
+    ray.get(handles["SelfModel"].register_contract.remote(
+        replace(ROMAN, name="roman_no_answer", entry_module=str(target),
+                stub_candidate_path=str(workdir / "never_written.py"))))
+    result = org.run_cycle(handles, "Roman numerals", "Retrain.",
+                           contract_name="roman_no_answer", retrain=True)
+    assert result["status"] == "error", result
+    assert result["proposed"] is False
+
+
+def test_every_cycle_result_carries_the_id_its_record_is_written_under(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    # OMNI-255: the futility stop records a retrain under the cycle's own id;
+    # the spec id it used is shared by every cycle of an open plan.
+    from sis import episodic
+
+    name = _register(handles, workdir, "roman_cycle_id", built=_STUB)
+    first = org.run_cycle(handles, "Roman numerals", "As specified.", contract_name=name)
+    second = org.run_cycle(handles, "Roman numerals", "As specified.", contract_name=name)
+    assert first.get("cycle_id") and second.get("cycle_id"), (first, second)
+    assert first["cycle_id"] != second["cycle_id"]
+    assert episodic.event_from_cycle_result(first).cycle_id == first["cycle_id"]
+
+
 def test_the_serve_canary_is_refused_for_a_feature(handles: dict[str, Any]) -> None:
     with pytest.raises(RuntimeError, match="cannot judge contract 'roman'"):
         org.run_cycle(handles, "Roman numerals", "As specified.", contract_name="roman",

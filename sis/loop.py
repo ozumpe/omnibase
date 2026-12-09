@@ -26,7 +26,7 @@ import signal
 import sys
 import threading
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -62,6 +62,9 @@ class Work:
     body: str
     trigger: str = ""
     evidence: Mapping[str, Any] = field(default_factory=dict)
+    # A later cycle of a retrain already started and recorded: a review's
+    # revision or another attempt (OMNI-256). It is not a new retrain.
+    continued: bool = False
 
     @property
     def retrain(self) -> bool:
@@ -429,6 +432,7 @@ def model_error_trigger(
     page: Callable[[str, str], None] | None = None,
     may_start: Callable[[float | None], bool] | None = None,
     acted: Iterable[str] = (),
+    resume: Callable[[], Work | None] | None = None,
 ) -> Callable[[], Work | None]:
     """The model-error monitor, in the shape ``serve()``'s ``trigger`` expects.
 
@@ -446,12 +450,18 @@ def model_error_trigger(
     starts (the futility stop, :class:`RetrainBrake`). When it refuses, the
     firing is spent and neither a cycle nor the error-budget page follows:
     the stop has paged already.
+
+    *resume* is asked first, each tick: a retrain an earlier cycle left open
+    (:meth:`RetrainBrake.resume`) goes on before any new firing is read, with
+    no page and no futility check, since it is the same retrain (OMNI-256).
     """
     from sis import model_error
 
     done: set[str] = set(acted)
 
     def _trigger() -> Work | None:
+        if resume is not None and (again := resume()) is not None:
+            return again
         fired = [d for d in model_error.standing(model_error.replay(
             read_steps(), budget, floor, window_weeks=window_weeks))
             if firing_key(d) not in done]
@@ -497,20 +507,29 @@ def futility_basis(contract: FeatureContract) -> str:
             f"series={','.join(split.series())}")
 
 
+# A retrain cycle that ended in one of these is not over: a review sent its
+# head back, a gate rejected the attempt, or a step was committed. The next
+# tick carries it on (OMNI-256) rather than letting a batch run stop as idle.
+RETRAIN_CONTINUES = frozenset({"feature_step", "rolled_back", "review_requested"})
+
+
 @dataclass(frozen=True)
 class RetrainBrake:
     """The futility stop (:mod:`sis.futility`) around the model-error trigger (OMNI-231).
 
     :meth:`may_start` is the trigger's *may_start*; :meth:`started` is
-    :func:`serve`'s *after_cycle*, and records each model-error cycle that ran
-    with the window MAE that started it and the firings it acted on;
-    :meth:`acted` reads those back as the trigger's *acted*.
+    :func:`serve`'s *after_cycle*, and records each model-error retrain that
+    got a proposal with the window MAE that started it and the firings it
+    acted on; :meth:`acted` reads those back as the trigger's *acted*.
+    :meth:`resume` is the trigger's *resume*: the retrain a cycle left open,
+    carried on as the same retrain, not a new one (OMNI-256).
     """
 
     guard: Guard
     contract: str
     basis: str
     target: str | None = None
+    _open: dict[str, Work] = field(default_factory=dict, compare=False, repr=False)
 
     def may_start(self, mae: float | None) -> bool:
         verdict = self.guard.may_start(self.contract, basis=self.basis, current_mae=mae,
@@ -520,16 +539,29 @@ class RetrainBrake:
         return not verdict.stop
 
     def started(self, work: Work, result: Mapping[str, Any]) -> None:
-        # Only a retrain that asked for a proposal counts: a refused cycle
-        # (budget, holdout, pause) retrained nothing (OMNI-237).
-        if not work.retrain or not result.get("proposed"):
+        self._open.pop("work", None)
+        if not work.retrain:
+            return
+        if str(result.get("status")) in RETRAIN_CONTINUES:
+            self._open["work"] = replace(work, continued=True)
+        # Only a retrain that got a proposal counts: a refused cycle (budget,
+        # holdout, pause) or a proposer error retrained nothing (OMNI-237,
+        # OMNI-254). A later cycle of the same retrain is not another one.
+        if work.continued or not result.get("proposed"):
             return
         from sis.episodic import EpisodicEvent
 
+        # Under the cycle's own id: a plan's spec id is shared by every cycle
+        # of the plan, and the second retrain would be read as a copy of the
+        # first (OMNI-255).
         self.guard.started(self.contract,
-                           cycle_id=str(result.get("spec_id") or EpisodicEvent.new_cycle_id()),
+                           cycle_id=str(result.get("cycle_id") or EpisodicEvent.new_cycle_id()),
                            trigger=work.trigger, basis=self.basis,
                            mae=evidence_mae(work.evidence), firings=work_firings(work))
+
+    def resume(self) -> Work | None:
+        """The retrain the last cycle left open, once; None when there is none."""
+        return self._open.pop("work", None)
 
     def acted(self) -> frozenset[str]:
         """The firings a recorded retrain on this basis acted on, this box's or earlier."""
@@ -776,7 +808,9 @@ def serve(
                     ray.get(workspace.emit.remote("loop.held_for_open_pr", detail=line))
         # Don't pull new work while frozen or while a canary is still being
         # evaluated — decide() will SKIP/STOP on a None work item.
-        work = None if (breaker_open or held_by or paused) else trigger()
+        # Nor over budget: decide() stops anyway, and a trigger asked now
+        # could page that a cycle starts and spend a firing on none (OMNI-257).
+        work = None if (breaker_open or held_by or paused or not budget_ok) else trigger()
         return Tick(breaker_open=breaker_open, budget_ok=budget_ok, work=work,
                     paused=paused)
 

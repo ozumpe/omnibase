@@ -106,3 +106,20 @@ def test_a_refused_cycle_ends_the_run_rather_than_paging_on(handles, monkeypatch
     note = loop.budget_stop_note({"status": "budget_denied"})
     assert note is not None and "budget_usd" in note
     assert loop.budget_stop_note({"status": "rolled_back"}) is None
+
+
+def test_over_budget_the_trigger_is_not_asked(handles, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-257: the model-error trigger was asked even when the next cycle
+    # could not be afforded. It paged "an improvement cycle starts" and spent
+    # the firing, then decide() stopped without a cycle.
+    consulted: list[int] = []
+
+    def _trigger():  # type: ignore[no-untyped-def]
+        consulted.append(1)
+        return loop.Work("x", "y", trigger="error_budget")
+
+    monkeypatch.setattr(org, "planned_estimate_usd", lambda *args, **kwargs: 1e9)
+    results = loop.serve(handles, _trigger, interval_s=0.0, max_cycles=3,
+                         watch_merges=False, one_canary_in_flight=False)
+    assert results == []
+    assert consulted == []
