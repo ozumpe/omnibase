@@ -534,7 +534,9 @@ def test_a_docker_sandbox_cannot_write_the_exam_but_can_write_its_scratch(
     assert result.stdout.count("REFUSED 30") == 2, result.stdout + result.stderr  # EROFS
     assert "WROTE" not in result.stdout and "SCRATCH OK" in result.stdout
     assert (exam / "oracle.py").read_text() == "X = 1\n" and not (exam / "planted.py").exists()
-    assert (scratch / "ok.txt").read_text() == "ok"
+    # The scratch is a tmpfs inside the container (OMNI-259): the write worked
+    # there and never reaches the host directory of the same name.
+    assert not (scratch / "ok.txt").exists()
 
 
 def test_a_gate_that_raises_is_a_harness_verdict_not_a_crash(monkeypatch) -> None:  # type: ignore[no-untyped-def]
