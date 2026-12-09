@@ -641,3 +641,67 @@ def test_the_harness_runs_through_the_bounded_reader(
     assert result.stdout == "ok"
     assert seen["cwd"] == tmp_path / gauntlet._HARNESS
     assert seen["timeout"] == gauntlet._timeout_seconds()
+
+
+# --- OMNI-261: the benchmark's round trip, and starting workers after the deadline ---
+
+
+class _EmptyCalls:
+    """A worker whose empty exchange takes a fixed time."""
+
+    def __init__(self, elapsed_s: float) -> None:
+        self.elapsed_s = elapsed_s
+        self.calls = 0
+
+    def call(self, calls: list[Any], timeout_s: float | None = None) -> Any:
+        from sis.sandbox_worker import Reply
+
+        self.calls += 1
+        return Reply(results=[], elapsed_s=self.elapsed_s)
+
+
+def test_the_round_trip_is_the_baselines_alone() -> None:
+    # Over both workers' trips the median was always the candidate's, so the
+    # candidate chose the batch size by how slowly it answered an empty call.
+    cand, base = _EmptyCalls(5.0), _EmptyCalls(0.001)
+    trip = gauntlet._round_trip(cand, base, time.monotonic() + 60)
+    assert trip == 0.001
+    assert cand.calls == 1          # its warm-up only, untimed
+    assert base.calls == 11
+
+
+def test_no_benchmark_worker_starts_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sis import sandbox_worker
+
+    def refuse(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a worker started after the gate's deadline")
+
+    monkeypatch.setattr(sandbox_worker, "SandboxWorker", refuse)
+    with pytest.raises(gauntlet._WorkerFailed) as failed:
+        gauntlet._start_pair("x = 1\n", "x = 1\n", SORT, run=1, cpus=(None, None),
+                             deadline=time.monotonic() - 1)
+    verdict = failed.value.result.verdict
+    assert verdict is not None and verdict.gate == "timeout"
+
+
+def test_a_benchmark_worker_may_not_take_longer_to_start_than_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sis import sandbox_worker
+
+    asked: list[float] = []
+
+    class Worker:
+        def __init__(self, *_: Any, start_timeout_s: float, **__: Any) -> None:
+            asked.append(start_timeout_s)
+
+        def start(self) -> Worker:
+            return self
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(sandbox_worker, "SandboxWorker", Worker)
+    gauntlet._start_pair("x = 1\n", "x = 1\n", SORT, run=0, cpus=(None, None),
+                         deadline=time.monotonic() + 2)
+    assert len(asked) == 2 and all(0 < t <= 2 for t in asked)

@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-261: three benchmark follow-ups to OMNI-223. The pipe's round trip,
+  which sizes the timed batches, is the median of the baseline worker's empty
+  exchanges only (over both workers the median was always the candidate's);
+  the first timed run gets a fresh worker pair like the others instead of the
+  pair that checked correctness and sized the batches; and no worker pair
+  starts once the gate's deadline has passed, nor may take longer to start
+  than is left of it.
 - OMNI-141 (L58), OMNI-274: tests whose verdict rests on a real benchmark are
   marked `timing`. The default `pytest` run leaves them out, since `-n auto`
   gives every xdist worker two benchmark workers and starves the runs until a

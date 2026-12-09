@@ -884,15 +884,16 @@ def test_only_pytests_own_summary_counts_as_passing() -> None:
 _FAST_THEN_WRONG = '''
 import math
 
-_calls = 0
+
+_TIMED = {97, 997, 5000, 9973, 10_000, 12345, 16384, 19_999}  # BENCH_INPUTS no acceptance test uses
 
 
 def sum_of_divisors(n: int) -> int:
-    # Right for the differential loop (300 calls in this worker), then wrong and
-    # instant: a candidate that only needs to be fast while it is being timed.
-    global _calls
-    _calls += 1
-    if _calls > 300:
+    # Wrong and instant on the oracle's BENCH_INPUTS, which only the timed runs
+    # use: a candidate that only needs to be fast while it is being timed. (It
+    # used to count calls past the differential loop's 300; since every run
+    # has fresh workers, OMNI-261, no worker that is timed has seen those.)
+    if n in _TIMED:
         return 1
     total = 0
     for i in range(1, math.isqrt(n) + 1):
@@ -936,16 +937,13 @@ _DIES_WHILE_TIMED = '''
 import math
 import os
 
-_calls = 0
+_TIMED = {97, 997, 5000, 9973, 10_000, 12345, 16384, 19_999}  # BENCH_INPUTS no acceptance test uses
 
 
 def sum_of_divisors(n: int) -> int:
-    global _calls
-    _calls += 1
-    # The first worker answers DEFAULT_DIFF_TRIALS (300) differential calls,
-    # then timed ones; later runs' fresh workers only timed ones (OMNI-223).
-    # So this dies on the first timed call, whatever the batch size.
-    if _calls > 300:
+    # Dies on the oracle's BENCH_INPUTS, which only the timed runs use; every
+    # run has fresh workers (OMNI-223, OMNI-261), so a call count cannot tell.
+    if n in _TIMED:
         os._exit(0)
     total = 0
     for i in range(1, math.isqrt(n) + 1):
@@ -1002,10 +1000,11 @@ def test_the_benchmark_runs_the_candidate_in_a_worker_of_its_own(monkeypatch) ->
     fast = (PROJECT_ROOT / str(spec.stub_candidate_path)).read_text(encoding="utf-8")
     result = gauntlet.validate(fast, _BASELINE, baseline_source=baseline)
     assert result.passed, result.reason
-    # The interface gate's worker, then a fresh candidate/baseline pair for each
-    # of the benchmark's runs (OMNI-223). The acceptance gate's worker starts in
-    # its harness process (OMNI-146), unseen here.
-    assert started == [fast] + [fast, baseline] * gauntlet._BENCH_RUNS
+    # The interface gate's worker, the benchmark's correctness and sizing pair,
+    # then a fresh candidate/baseline pair for each of its runs (OMNI-223), the
+    # first run too (OMNI-261). The acceptance gate's worker starts in its
+    # harness process (OMNI-146), unseen here.
+    assert started == [fast] + [fast, baseline] * (gauntlet._BENCH_RUNS + 1)
 
 
 # --- OMNI-152 (KNOWN_ISSUES H7): no input is timed twice ---------------------
@@ -1450,12 +1449,15 @@ def test_the_benchmarks_workers_get_one_cpu_each_and_swap_them_halfway(
     # OMNI-223 every run has a fresh pair, and odd runs start each side on the
     # other's CPU (found by CI's first docker run, OMNI-247).
     assert started[0] == (fast, None)
-    pairs = [started[i:i + 2] for i in range(1, len(started), 2)]
+    # The first pair checks correctness and sizes the batches; every run then
+    # gets one of its own (OMNI-261).
+    sizing, *pairs = [started[i:i + 2] for i in range(1, len(started), 2)]
     assert 2 <= len(pairs) <= gauntlet._BENCH_RUNS
-    (_, candidate_cpu), (_, baseline_cpu) = pairs[0]
+    (_, candidate_cpu), (_, baseline_cpu) = sizing
     assert candidate_cpu is not None and baseline_cpu is not None
     assert candidate_cpu != baseline_cpu
     assert {candidate_cpu, baseline_cpu} <= set(gauntlet._sandbox_cpus())
+    assert pairs[0] == sizing
     expected_moves: list[tuple[str, int]] = []
     for run, pair in enumerate(pairs):
         cpus = (candidate_cpu, baseline_cpu) if run % 2 == 0 else (baseline_cpu, candidate_cpu)

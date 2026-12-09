@@ -238,6 +238,9 @@ touch the code a rule is about. History (what changed when) belongs in
     by up to 0.33, and one run's paired bootstrap cannot see it, so a
     candidate 13% slower measured 0.85 in one run in eight and was accepted.
     Odd runs give each side the other's CPU and start with the other side.
+    The pair that checked correctness and sized the batches times nothing:
+    the first run gets a fresh pair too, and no pair starts after the gate's
+    deadline (OMNI-261).
     Each run scores **total cost** — `sum(candidate)/sum(baseline)`
     (`gauntlet.run_score`) — never a per-input median (a candidate fast on
     typical inputs and 4x slower on large ones passed a median rule while ~2x
@@ -255,7 +258,9 @@ touch the code a rule is about. History (what changed when) belongs in
     `specs/`, and every exchange is timed on the host and decoded from JSON.
     Exchanges carry a batch of fresh inputs, sized by time so the baseline's
     batch takes ~20 pipe round trips (`_WINDOW_OVER_ROUND_TRIP`; ~20 µs a round
-    trip in the subprocess sandbox, ~350 µs in docker on a Mac). **No input
+    trip in the subprocess sandbox, ~350 µs in docker on a Mac). The round
+    trip is the median of the baseline's empty exchanges only, so the
+    candidate cannot steer the batch size (OMNI-261). **No input
     is timed twice, and none is timed after a worker has met it** (OMNI-152,
     H7; `gauntlet._UnusedInputs`, `gauntlet._timed_work`):
     not in another timed batch, a sizing exchange or `BENCH_INPUTS`, and not

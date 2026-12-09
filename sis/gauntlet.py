@@ -1946,8 +1946,6 @@ def _gate_differential_benchmark(ctx: _GateContext) -> Result | None:
     except Exception as exc:  # noqa: BLE001 - trusted code that fails is the harness's fault
         return _harness(f"harness: the contract oracle does not load ({exc})")
 
-    from sis.sandbox_worker import SandboxWorker, WorkerStartError
-
     cand_cpu: int | None = None
     base_cpu: int | None = None
     if sandbox_mode() == "docker":
@@ -1960,34 +1958,72 @@ def _gate_differential_benchmark(ctx: _GateContext) -> Result | None:
     baseline_code = ctx.baseline_code
 
     def start_pair(run: int) -> tuple[Any, Any]:
-        """A fresh candidate worker and baseline worker for one run (OMNI-223).
-
-        Odd runs give each side the other's CPU, so which side starts on which
-        core differs from run to run too.
-        """
-        theirs, ours = (cand_cpu, base_cpu) if run % 2 == 0 else (base_cpu, cand_cpu)
-        try:
-            cand = SandboxWorker(ctx.code_str, spec.entry, cpu=theirs).start()
-        except WorkerStartError as exc:
-            # Probe before blame (OMNI-37), for the confinement too: if a trusted
-            # worker cannot start on that CPU either, the candidate was not judged.
-            fault = _confinement_fault(theirs)
-            if fault is not None:
-                raise _WorkerFailed(_harness(f"harness: a benchmark worker cannot be "
-                                             f"confined to CPU {theirs} ({fault})")) from exc
-            raise _WorkerFailed(_candidate_start_failure(exc, spec)) from exc
-        try:
-            base = SandboxWorker(baseline_code, spec.entry, cpu=ours).start()
-        except WorkerStartError as exc:
-            cand.close()
-            raise _WorkerFailed(_harness(f"harness: the baseline did not start in its "
-                                         f"worker ({exc}) — the benchmark cannot run")) from exc
-        return cand, base
+        return _start_pair(ctx.code_str, baseline_code, spec, run=run,
+                           cpus=(cand_cpu, base_cpu), deadline=deadline)
 
     try:
         return _judge(ctx, oracle, start_pair, deadline)
     except _WorkerFailed as failed:
         return failed.result
+
+
+def _start_pair(code: str, baseline_code: str, spec: Contract, *, run: int,
+                cpus: tuple[int | None, int | None], deadline: float) -> tuple[Any, Any]:
+    """A fresh candidate worker and baseline worker for one run (OMNI-223).
+
+    Odd runs give each side the other's CPU, so which side starts on which
+    core differs from run to run too. Neither worker starts once the gate's
+    deadline has passed, and neither may take longer to start than is left of
+    it (OMNI-261).
+    """
+    from sis.sandbox_worker import START_TIMEOUT_S, SandboxWorker, WorkerStartError
+
+    def time_left() -> float:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise _WorkerFailed(_reject("timeout", "benchmark gate timed out"))
+        return min(START_TIMEOUT_S, remaining)
+
+    cand_cpu, base_cpu = cpus
+    theirs, ours = (cand_cpu, base_cpu) if run % 2 == 0 else (base_cpu, cand_cpu)
+    try:
+        cand = SandboxWorker(code, spec.entry, cpu=theirs,
+                             start_timeout_s=time_left()).start()
+    except WorkerStartError as exc:
+        # Probe before blame (OMNI-37), for the confinement too: if a trusted
+        # worker cannot start on that CPU either, the candidate was not judged.
+        fault = _confinement_fault(theirs)
+        if fault is not None:
+            raise _WorkerFailed(_harness(f"harness: a benchmark worker cannot be "
+                                         f"confined to CPU {theirs} ({fault})")) from exc
+        raise _WorkerFailed(_candidate_start_failure(exc, spec)) from exc
+    try:
+        base = SandboxWorker(baseline_code, spec.entry, cpu=ours,
+                             start_timeout_s=time_left()).start()
+    except WorkerStartError as exc:
+        cand.close()
+        raise _WorkerFailed(_harness(f"harness: the baseline did not start in its "
+                                     f"worker ({exc}) — the benchmark cannot run")) from exc
+    except _WorkerFailed:
+        cand.close()
+        raise
+    return cand, base
+
+
+def _round_trip(cand: Any, base: Any, deadline: float) -> float:
+    """The pipe's own cost per exchange: the median of ten empty calls to the baseline.
+
+    After one untimed warm-up each. The baseline's worker only (OMNI-261): over
+    both workers' trips the median is always one of the candidate's, and the
+    candidate's worker decides how long its empty call takes. The median, not
+    the fastest: on a loaded machine the best case is the rare one, and a
+    window sized to it let one slow exchange end the sizing at a single call,
+    where the pipe's cost hid a 200x gain (OMNI-141).
+    """
+    for worker, who in ((cand, "candidate"), (base, "baseline")):
+        _exchange(worker, [], deadline, who)
+    trips = sorted(_exchange(base, [], deadline, "baseline").elapsed_s for _ in range(10))
+    return float(trips[len(trips) // 2])
 
 
 def _confinement_fault(cpu: int | None) -> str | None:
@@ -2126,17 +2162,8 @@ def _judge_on(ctx: _GateContext, oracle: Any, cand: Any, base: Any,
             if got.value != reference(args):
                 raise _mismatch(args, "the candidate's answer differs from the reference")
 
-    # (b) The pipe's own round trip, after a warm-up, then a batch size. The
-    # median of ten, not the fastest: on a loaded machine the best case is the
-    # rare one, and a window sized to it let one slow exchange end the sizing at
-    # a single call, where the pipe's cost hid a 200x gain (OMNI-141).
-    for worker, who in ((cand, "candidate"), (base, "baseline")):
-        _exchange(worker, [], deadline, who)
-    trips = sorted(
-        _exchange(worker, [], deadline, who).elapsed_s
-        for _ in range(5) for worker, who in ((cand, "candidate"), (base, "baseline"))
-    )
-    round_trip = trips[len(trips) // 2]
+    # (b) The pipe's own round trip, then a batch size.
+    round_trip = _round_trip(cand, base, deadline)
     window = _WINDOW_OVER_ROUND_TRIP * round_trip
     bench_rng = random.Random(bench_seed)
     # The contract's own BENCH_INPUTS are timed too, at most once each, spread
@@ -2202,12 +2229,14 @@ def _judge_on(ctx: _GateContext, oracle: Any, cand: Any, base: Any,
             base_seconds += b_reply.elapsed_s
         return pairs
 
+    # The pair that checked correctness and sized the batches is done: every
+    # run, the first too, gets a fresh one (OMNI-261), so no run is timed on
+    # workers that have already served other calls.
+    base.close()
+    cand.close()
     runs: list[list[tuple[float, float]]] = []
     for run in range(run_count):
         calls_of_run = work[run::run_count]
-        if run == 0:
-            runs.append(time_run(run, cand, base, calls_of_run))
-            continue
         # A fresh pair: what holds for one worker process for its life is
         # then a difference between runs, which the decision can see (M40).
         run_cand, run_base = start_pair(run)
