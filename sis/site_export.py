@@ -112,7 +112,8 @@ def weeks(series: Iterable[ScoredWeek], *, target: str,
     value_at = {row.next_week: row.actual for row in latest.values()}
     return [Week(week=row.week, next_week=row.next_week, predicted=row.predicted,
                  baseline=value_at.get(row.week), actual=row.actual)
-            for row in sorted(latest.values(), key=lambda row: row.week)]
+            for row in sorted(latest.values(), key=lambda row: row.week)
+            if row.predicted is not None]  # a week the predictor failed shows nothing
 
 
 def streak(shown: Sequence[Week]) -> int:

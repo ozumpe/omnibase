@@ -76,6 +76,16 @@ def test_only_the_latest_predictor_is_shown_by_default() -> None:
     assert [w.predicted for w in weeks(series, target=CALIFORNIA)] == [4.69]
 
 
+def test_a_week_the_predictor_failed_is_not_shown() -> None:
+    # OMNI-265: the series keeps failed weeks; the page has no forecast to show.
+    from dataclasses import replace
+
+    failed = replace(_row("2026-11-09", "2026-11-16", 0.0, 4.6), predicted=None,
+                     note="the predictor failed: boom")
+    shown = weeks([_row("2026-11-02", "2026-11-09", 4.5, 4.55), failed], target=CALIFORNIA)
+    assert [w.week for w in shown] == ["2026-11-02"]
+
+
 def test_streak_counts_the_latest_judged_weeks() -> None:
     series = [
         _row("2026-10-26", "2026-11-02", 4.00, 4.60),   # no baseline yet

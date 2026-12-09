@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-265: a predictor that starts crashing now breaches the error budget
+  instead of freezing the model-error trigger on its last healthy weeks. The
+  error series keeps a week the predictor failed as a row with no prediction
+  (`ScoredWeek.predicted` may be None), asks it again after each capture, and
+  writes an answer at last as the next revision, noted `retried`. A window
+  failed on at least half the weeks asked, over at least `min_scored`, is over
+  the budget; the landing page skips failed weeks.
 - OMNI-267: a model call that fails after it was sent (a lost connection, a
   timeout, a stream broken midway) is charged its worst case against the spend
   brakes instead of $0.00. `sis.llm` raises `LLMCallFailed` carrying that cost

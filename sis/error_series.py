@@ -8,9 +8,14 @@ episodic store as a :class:`~sis.episodic.ScoredWeek`.
 
 - **Each week is scored once per predictor version.** A week already in the
   series is not asked again, so scoring twice after one capture adds nothing.
-  A week that could not be scored yet (its next week not yet published, the
-  predictor failed, nothing to compare with) is not written, and is tried
-  again after the next capture.
+  A week that could not be scored yet (its next week not yet published,
+  nothing to compare with) is not written, and is tried again after the next
+  capture.
+- **A week the predictor failed is kept** (OMNI-265): a row with no prediction
+  and the failure as its note, so the triggers see a twin that crashes rather
+  than its last healthy weeks. It is asked again after each capture; failing
+  again adds nothing, and an answer at last is a row with the next
+  ``revision`` and the note ``retried``.
 - **A revision is a new row, never an overwrite.** When a later vintage of the
   actual differs from the one a row saw, the week gets a row with the next
   ``revision``: the same prediction, the new actual and errors. A withdrawn
@@ -38,7 +43,15 @@ from typing import TYPE_CHECKING, Any
 from sis.clock import Clock, now_iso
 from sis.episodic import EpisodicStore, ScoredWeek
 from sis.ports import Reading, Telemetry
-from sis.prediction_error import CALIFORNIA, Question, Step, questions, score, skill
+from sis.prediction_error import (
+    CALIFORNIA,
+    Question,
+    Step,
+    failed,
+    questions,
+    score,
+    skill,
+)
 from sis.sensor_input import Absent, SourceRules
 
 if TYPE_CHECKING:
@@ -48,6 +61,11 @@ if TYPE_CHECKING:
 # the last question the trace asks: a quarter of history to judge from, not
 # every week since the trace began.
 FIRST_WEEKS = 13
+
+# A failed week's note is the predictor's own error text, so it is clipped.
+MAX_NOTE = 200
+# The note on the answer to a week the predictor had failed.
+RETRIED = "retried"
 
 Ask = Callable[[Sequence[Question]], Sequence[Any]]
 
@@ -97,10 +115,11 @@ def plan(asked: Sequence[Question], held: dict[str, ScoredWeek], *,
          since: datetime.datetime | None) -> Plan:
     """Which questions to ask, and which held rows to revise. Pure.
 
-    A question is new when its week is not held, it can be scored (a next
-    week, an actual, no skip) and it was asked at or after *since*. A held
-    week is revised when the trace's actual for it differs from the row's,
-    whatever *since* says: a revision can reach any week.
+    A question is new when it can be scored (a next week, an actual, no skip)
+    and its week is either not held and asked at or after *since*, or held as
+    one the predictor failed: that one is asked again. A held week is revised
+    when the trace's actual for it differs from the row's, whatever *since*
+    says: a revision can reach any week.
     """
     new: list[Question] = []
     revised: list[tuple[Question, ScoredWeek]] = []
@@ -112,6 +131,10 @@ def plan(asked: Sequence[Question], held: dict[str, ScoredWeek], *,
                 new.append(question)
             continue
         if question.skip or question.next_week is None:
+            continue
+        if row.predicted is None:
+            if question.actual is not None:
+                new.append(question)   # failed before: ask again
             continue
         if question.actual != row.actual:
             revised.append((question, row))
@@ -136,9 +159,11 @@ def rows(the_plan: Plan, steps: Sequence[Step], *, target: str, predictor: str, 
          ts: str, contract: str = "") -> list[ScoredWeek]:
     """The rows one scoring appends, in week order, with a running skill. Pure.
 
-    *steps* are the scored answers to ``the_plan.new``, one each. A step with
-    no error (the predictor failed, or answered no number) is not written, so
-    the week is asked again next time. A revision keeps the held prediction.
+    *steps* are the scored answers to ``the_plan.new``, one each. A step the
+    predictor failed is written with no prediction, once: failing again adds
+    nothing. An answer to a week held as failed is its next revision, noted
+    ``retried``. A step with no error for another reason is not written. A
+    revision keeps the held prediction.
     """
     if len(steps) != len(the_plan.new):
         raise ValueError(f"{len(steps)} steps for {len(the_plan.new)} new questions")
@@ -150,17 +175,27 @@ def rows(the_plan: Plan, steps: Sequence[Step], *, target: str, predictor: str, 
         return stamp.isoformat() if stamp is not None else None
 
     for question, step in zip(the_plan.new, steps, strict=True):
-        if step.error is None or step.predicted is None:
+        before = held.get(question.week.isoformat())
+        if failed(step):
+            if before is not None:
+                continue           # failed again: nothing new
+            predicted, error, note = None, None, step.note[:MAX_NOTE]
+        elif step.error is None or step.predicted is None:
             continue
+        else:
+            predicted, error, note = step.predicted, step.error, (
+                RETRIED if before is not None else "")
         assert question.next_week is not None
         out.append(ScoredWeek(
             target=target, predictor=predictor, capture=capture,
             week=question.week.isoformat(), at=question.at.isoformat(),
-            next_week=question.next_week.isoformat(), predicted=step.predicted,
-            actual=step.actual, actual_known_at=when(question), error=step.error,
+            next_week=question.next_week.isoformat(), predicted=predicted,
+            actual=step.actual, actual_known_at=when(question), error=error,
             climatology=step.climatology, climatology_error=step.climatology_error,
-            skill=None, revision=0, note="", ts=ts, contract=contract))
+            skill=None, revision=0 if before is None else before.revision + 1,
+            note=note, ts=ts, contract=contract))
     for question, row in the_plan.revised:
+        assert row.predicted is not None   # a failed week is asked again, not revised
         actual = question.actual
         base = question.climatology
         out.append(ScoredWeek(
@@ -182,6 +217,10 @@ def rows(the_plan: Plan, steps: Sequence[Step], *, target: str, predictor: str, 
         upto = [r for week, r in latest_rows.items() if week <= item.week]
         finished.append(_with_skill(item, upto))
     return finished
+
+
+def _first_answer(row: ScoredWeek) -> bool:
+    return row.predicted is not None and (row.revision == 0 or row.note == RETRIED)
 
 
 def _with_skill(row: ScoredWeek, upto: Sequence[ScoredWeek]) -> ScoredWeek:
@@ -222,11 +261,17 @@ class Scored:
 
     @property
     def new(self) -> int:
-        return sum(1 for row in self.rows if row.revision == 0)
+        """Weeks answered for the first time, a retry of a failed week included."""
+        return sum(1 for row in self.rows if _first_answer(row))
+
+    @property
+    def failed(self) -> int:
+        """Weeks the predictor failed, written this time."""
+        return sum(1 for row in self.rows if row.predicted is None)
 
     @property
     def revised(self) -> int:
-        return len(self.rows) - self.new
+        return len(self.rows) - self.new - self.failed
 
     def report(self) -> str:
         """One line: never silent, even when nothing was new."""
@@ -235,6 +280,8 @@ class Scored:
         text = (f"scored {whose}predictor {self.predictor}{where} after {self.capture}: "
                 f"{self.new} new week(s), {self.revised} revision(s), "
                 f"{self.asked} question(s) asked")
+        if self.failed:
+            text += f"; the predictor failed: {self.failed} failed week(s)"
         last = next((row for row in reversed(self.rows) if row.skill is not None), None)
         if last is not None:
             text += f"; skill to date {last.skill:+.3f}"
@@ -281,8 +328,10 @@ def score_new(readings: Sequence[Reading], absent: Sequence[Absent], *, source: 
         telemetry.emit("prediction.scored", ref=capture, target=target, contract=contract,
                        predictor=predictor,
                        capture=capture, asked=len(the_plan.new),
-                       new=sum(1 for row in new_rows if row.revision == 0),
-                       revised=sum(1 for row in new_rows if row.revision > 0))
+                       new=sum(1 for row in new_rows if _first_answer(row)),
+                       failed=sum(1 for row in new_rows if row.predicted is None),
+                       revised=sum(1 for row in new_rows
+                                   if row.predicted is not None and not _first_answer(row)))
     return Scored(predictor=predictor, capture=capture, asked=len(the_plan.new),
                   rows=tuple(new_rows), contract=contract, origin=origin)
 

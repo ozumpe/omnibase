@@ -65,7 +65,12 @@ touch the code a rule is about. History (what changed when) belongs in
   that share no week, reset on firing: a window overlapping the last one
   counted, such as an outlier still inside it or an unchanged window ticked
   again, adds nothing, OMNI-221) and a minimum of scored weeks; skipped weeks never count,
-  and every threshold is an argument, per actor. The series they judge is kept
+  and every threshold is an argument, per actor. A week the predictor failed
+  (raised, timed out, answered no number) is not a skipped week (OMNI-265): the
+  series keeps it as a row with no prediction, asked again after each capture,
+  and a window failed on at least half the weeks asked, over at least the
+  minimum, is over the error budget, so a twin that starts crashing cannot sit
+  behind its last healthy weeks. The series they judge is kept
   after each capture (OMNI-198, `sis/error_series.py`, STRICT): each week
   scored once per predictor version, appended to the episodic store, a later
   vintage of an actual a revision row, never an overwrite; `as_steps` turns it

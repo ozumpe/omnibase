@@ -193,7 +193,7 @@ class ScoredWeek:
     week: str                        # ISO: the last week the predictor was shown
     at: str                          # ISO: when it was asked (that week's first known_at)
     next_week: str                   # ISO: the week it forecast
-    predicted: float
+    predicted: float | None          # None: the predictor failed this week (see note)
     actual: float | None             # the next week's value, the vintage this row saw
     actual_known_at: str | None      # when that vintage became known
     error: float | None              # predicted - actual
