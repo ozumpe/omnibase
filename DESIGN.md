@@ -178,8 +178,8 @@ there is still refused until a human lifts that refusal (M19). Every finished fe
 ## 6. Guardrails (MCP + repo)
 
 - **Never run untrusted code in the main process** (see §5 sandbox).
-- **GitHub:** agent works only on feature branches; enforce with branch protection +
-  required status checks + CODEOWNERS so it *cannot* touch `main`. Use signed/verified
+- **GitHub:** agent works only on feature branches; enforced by server rulesets
+  (required status checks) and the `hooks/` push guard so it *cannot* touch `main`. Use signed/verified
   commits so agent commits are distinguishable. Restrict the GitHub MCP toolsets
   (`repos`, `issues`, `pull_requests`, `actions`) to only what the current sprint needs.
 - **Atlassian (Jira/Confluence via Rovo MCP):** dedicated service account, scoped

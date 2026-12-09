@@ -13,6 +13,17 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-272: the docs contradictions OMNI-210 left are fixed. CONTRIBUTING no
+  longer calls the fixed OAuth defect (OMNI-53) open; OPERATOR_FRONTEND no
+  longer calls the fixed YAML defect (OMNI-52) open, nor promises deployment
+  files it later says not to write; the RUNBOOK's Serve note says a replica
+  forwards to a sandbox worker (OMNI-48); OMNITRACK_VISION's capability table,
+  E1 note and Phase B row match what is built; README says domain modelling
+  has started; DESIGN names the rulesets and push guard, not a CODEOWNERS file
+  that does not exist. `tests/test_doc_references.py` now also fails on a
+  plain-word repository file that does not exist and on a resolved
+  KNOWN_ISSUES key called open, and reports true line numbers past fenced
+  blocks.
 - OMNI-83 (L38): the docker sandbox image installs its gate tools (mypy,
   pytest, hypothesis and their dependencies) from `gauntlet-requirements.txt`,
   generated from `poetry.lock` by `scripts/gauntlet_requirements.py` and

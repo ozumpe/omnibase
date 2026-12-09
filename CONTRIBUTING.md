@@ -141,10 +141,10 @@ Markdown must carry the `docs` marker.
   worker (OMNI-48), and `--canary serve` is still refused for any non-stub
   proposer, with no override, until a human lifts that. It is also refused for
   Class-2 contracts. See `docs/KNOWN_ISSUES.md` H3 and M19.
-- The operator console has a known authentication defect (OMNI-53; the
-  YAML-rendering one, OMNI-52, is fixed). Use it only behind the loopback/SSM boundary described
-  in `docs/OPERATOR_FRONTEND.md`; the configured OAuth mode is not currently an
-  effective authentication boundary.
+- The operator console's GitHub OAuth is installed (OMNI-53) and its
+  YAML rendering is fixed (OMNI-52), but nobody has signed in through a real
+  OAuth app yet. Until someone has, use it only behind the loopback/SSM boundary
+  described in `docs/OPERATOR_FRONTEND.md`.
 
 ## Reporting issues
 
