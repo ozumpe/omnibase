@@ -259,6 +259,29 @@ def test_the_cycle_reservation_covers_a_cycle_at_the_token_limits() -> None:
     assert worst <= org.DEFAULT_ESTIMATE_USD, f"${worst:.3f} > ${org.DEFAULT_ESTIMATE_USD}"
 
 
+def test_a_dearer_model_or_a_higher_limit_reserves_its_own_worst_case(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-268: the reservation was a fixed $0.60, which a dearer model or a
+    # raised output_limit outspends, so the last cycle under the cap overshot it.
+    from sis import cost, org
+    from sis.contract import ROMAN
+
+    dear = max(cost.PRICING, key=lambda m: cost.price(m)[1])
+    monkeypatch.setenv("SIS_PROPOSER", "claude")
+    monkeypatch.setenv("SIS_LLM_MODEL", dear)
+    worst = org.retry_estimate_usd(16000, dear)
+    assert worst > org.DEFAULT_ESTIMATE_USD
+    assert org.reserved_usd(ROMAN) == org.proposal_estimate_usd() == worst
+    monkeypatch.setenv("SIS_PROPOSER_OUTPUT_LIMIT", "20000")
+    assert org.reserved_usd(ROMAN) == org.retry_estimate_usd(20000, dear) > worst
+    # The stub spends nothing; an unpriced model is refused by run_cycle, not here.
+    monkeypatch.setenv("SIS_PROPOSER", "stub")
+    assert org.reserved_usd(ROMAN) == org.DEFAULT_ESTIMATE_USD
+    monkeypatch.setenv("SIS_PROPOSER", "claude")
+    monkeypatch.setenv("SIS_LLM_MODEL", "no-such-model")
+    assert org.reserved_usd(ROMAN) == org.DEFAULT_ESTIMATE_USD
+
+
 def test_the_last_call_reports_its_tokens_and_limit(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     # OMNI-220 (L76): the cycle logs these, so a cut-off can be told from the log.
     from sis import llm

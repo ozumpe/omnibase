@@ -13,6 +13,20 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-268: six small follow-ups from the 2026-12-09 mid-point review.
+  `bootstrap()` waits for the role actors at most 300 s and then names the
+  ones not ready (`org.wait_ready`), instead of hanging on a stuck
+  `__init__`. The 2021-22 release calendar lists the PADD 5 utilisation
+  series (OMNI-227) under the weekly report, with no date changed, so
+  `build_fixture.py ca_price_next_week` builds again; the committed fixture
+  is unchanged. `scripts/score_capture.py --predictor` asks each week when
+  its contract does (`ask_after`, OMNI-239). A real proposer's cycle
+  reserves the larger of $0.60 and its model's price at
+  `proposer.output_limit` (`org.proposal_estimate_usd`); a dearer model
+  used to outspend the reservation. A rejection on a held-out episode no
+  longer names the episode (its name is the week's date). The test that
+  checks the committed brand marks is marked `docs`, and the layout test
+  now flags any unmarked test that reads a committed `.svg` or `.png`.
 - OMNI-253..257 (L84-L88), the Phase B retrain seams from the 2026-12-09
   mid-point review: a retrain is always judged against the merged model (a
   tie loses; one that differs only in whitespace is `noop` before any gate,

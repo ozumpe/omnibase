@@ -600,9 +600,13 @@ def build_script(
                     # rejection reason reaches the next proposer prompt through
                     # the feature's notes: a held-out answer must not (M31).
                     detail = "outside the comparator's tolerance (held out: no values shown)"
+            # A held-out episode's name is its date: which held-out week broke
+            # reaches the log, Jira and the next prompt like the rest, so it is
+            # not said either (OMNI-268). Replay it locally to find it.
+            shown = bt["name"] if bt["split"] != "holdout" else "a held-out episode"
             if not ok:
                 print("MISMATCH", json.dumps({{
-                    "backtest": bt["name"],
+                    "backtest": shown,
                     "split": bt["split"],
                     "comparator": bt["compare"],
                     "detail": str(detail),
@@ -612,7 +616,7 @@ def build_script(
                 continue
             if not (_number(actual) and _number(expected)):
                 print("MISMATCH", json.dumps({{
-                    "backtest": bt["name"],
+                    "backtest": shown,
                     "split": bt["split"],
                     "comparator": "skill",
                     "detail": "the skill check scores numbers, and this output or the "
