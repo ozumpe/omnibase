@@ -911,7 +911,9 @@ in `CHANGELOG.md`):
   benchmark is neutral too but resets that count (OMNI-145).
 - **The run's dataset syncs itself** (OMNI-140, `sis/artifact_sync.py`) every
   `loop.artifact_sync_every` cycles and when the loop stops for any reason;
-  a failed sync warns and never stops the loop. Only `--loop` syncs. On AWS
+  a failed sync warns and never stops the loop. Only `--loop` syncs, and it
+  names its folder before the first cycle, so a hand sync after a killed loop
+  aims at it rather than a new folder (OMNI-143). On AWS
   the loop runs inside tmux and tees `runtime/loop.log` (OMNI-139), and
   SIGHUP is a graceful stop like SIGTERM.
 - **The Serve canary**: Ray Serve has no weighted split, so `CanaryRouter`

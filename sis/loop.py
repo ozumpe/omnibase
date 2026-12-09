@@ -742,6 +742,11 @@ def serve(
     idle_stops = (stop_when_idle if stop_when_idle is not None
                   else bool(config.config().loop.stop_when_idle))
     sync = (artifacts or artifact_sync.from_config)()
+    if sync is not None:
+        # Named before the first cycle, so a hand sync after a killed loop can
+        # aim at this run's folder rather than start another (OMNI-143).
+        print(f"[sis] artifacts go to {sync.destination} every {sync_every} cycle(s) and "
+              "when the loop stops", flush=True)
     ceo = handles["CEO"]
     self_model = handles["SelfModel"]
     workspace = handles["Workspace"]

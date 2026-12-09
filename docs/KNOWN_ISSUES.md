@@ -56,15 +56,6 @@ None open.
   pure brake-decision functions into their own FORBIDDEN module so
   safety-critical logic doesn't share a STRICT file with ordinary actor code.
 
-- [OMNI-143] **L48** — The runbook's manual sync copies a `--loop` run a
-  second time, under a folder named for the wrong time *(found 2026-09-29
-  reviewing AWS run #5's artifacts)*. Since OMNI-140 the loop syncs itself to
-  `runs/<start time>/`, yet the runbook still has the operator run
-  `aws s3 sync runtime/ ".../runs/$(date +%Y%m%d-%H%M)/"` afterwards. Run #5
-  left `runs/20260929-2230/` beside `-2218/` and `-2238/` beside `-2233/`,
-  each identical but for one log line; `-2238` reads as a third run that never
-  happened. Fix: keep the manual sync for a single `main.py` run only, or aim
-  it at the folder the loop printed.
 - [OMNI-249] **L57** — The scheduled-run keys can read every run secret
   through the box *(found 2026-10-26 by the weekly code review; narrowed
   2026-12-02)*. The runner policy (`infra/aws/scheduled_runner_policy.template.json`) grants
@@ -148,6 +139,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-143] **L48** — the runbook's hand sync after a `--loop` copied the run again under a folder named for the time of the copy; the loop now names its folder before its first cycle, and the runbook aims at it
 - [OMNI-85] **L41** — `commit-lint` exempted `fixup!`/`squash!` commits from the key rule on the assumption they are squashed before merge; it now fails any `fixup!`/`squash!`/`amend!` commit that reaches CI
 - [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `gauntlet-requirements.txt`, hash-locked from `poetry.lock`, and the gauntlet refuses an image built from other pins
 - [OMNI-141] **L58** — `test_fast_on_typical_inputs_but_slower_in_total_is_rejected` (and OMNI-274's full cycle) came out `inconclusive` under `-n auto`, which oversubscribes the benchmark's CPUs; such tests are now marked `timing` and run serially

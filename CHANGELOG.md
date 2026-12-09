@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-143 (L48): the loop prints where its artifacts go (`[sis] artifacts go
+  to s3://…/runs/<start time>/ …`) before its first cycle; only the last sync
+  named the folder, so a killed loop never did. AWS_RUN.md's hand sync after a
+  killed `--loop` now aims at that folder; the dated folder is for a single
+  `main.py` run only, so a hand sync no longer leaves a second copy that reads
+  as a run that never happened.
 - OMNI-85 (L41): the `commit-lint` CI job no longer exempts `fixup!` and
   `squash!` commits from the key rule. A `fixup!`, `squash!` or `amend!`
   commit that reaches CI was never squashed, so it fails whatever its message
