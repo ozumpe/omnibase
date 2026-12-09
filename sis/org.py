@@ -65,16 +65,38 @@ NAMESPACE = "sis"
 # literal repeated at each lookup site, which is how the two come to disagree.
 CEO_NAME = "CEO"
 
-# What the CEO reserves for one cycle before it spends (OMNI-157). It has to
-# cover a proposal and its review both run to their token limits
+# What the CEO reserves for one cycle before it spends (OMNI-157), at least.
+# It covers a proposal and its review both run to their token limits
 # (proposer.output_limit, review.MAX_TOKENS) on the default model, or the last
-# cycle under the cap can overshoot it (OMNI-218).
+# cycle under the cap can overshoot it (OMNI-218). A real proposer on a dearer
+# model or a higher output_limit reserves its own worst case instead
+# (proposal_estimate_usd, OMNI-268).
 DEFAULT_ESTIMATE_USD = 0.6
 
 # A generous prompt for each of the two calls a proposal leads to (the
 # proposal and its review), billed at the cache-write rate: the input side of
 # the reservations below and of DEFAULT_ESTIMATE_USD.
 _PROMPT_ALLOWANCE = 2 * 6000 * 1.25
+
+
+# How long bootstrap waits for the role actors' __init__ to finish (OMNI-268).
+# Generous: a cold Ray worker on a small box takes seconds, not minutes.
+READY_TIMEOUT_S = 300.0
+
+
+def wait_ready(handles: Mapping[str, Any], timeout_s: float) -> None:
+    """Return once every actor in *handles* has finished its ``__init__``.
+
+    Raises RuntimeError naming the actors still not ready after *timeout_s*,
+    and re-raises an exception one of them raised while starting.
+    """
+    refs = {name: handle.__ray_ready__.remote() for name, handle in handles.items()}
+    ready, _ = ray.wait(list(refs.values()), num_returns=len(refs), timeout=timeout_s)
+    late = sorted(name for name, ref in refs.items() if ref not in ready)
+    if late:
+        raise RuntimeError(f"bootstrap: {', '.join(late)} not ready after {timeout_s:g}s; "
+                           "see the Ray worker logs for a stuck or crashing __init__")
+    ray.get(ready)
 
 
 def retry_estimate_usd(output_limit: int, model: str | None = None) -> float:
@@ -101,18 +123,38 @@ def workbench_estimate_usd(spend_usd: float, model: str | None = None) -> float:
     return spend_usd + review_usd
 
 
+def proposal_estimate_usd(estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
+    """What a one-shot proposal and its review may cost at most. Reads the configuration.
+
+    *estimate_usd*, or for a real proposer the configured model's price at
+    ``proposer.output_limit`` if that is larger (OMNI-268): a fixed $0.60
+    undershot a dearer model or a raised limit, and the last cycle under the
+    cap could overshoot it. The stub spends nothing. A model with no price
+    keeps *estimate_usd*: ``run_cycle`` refuses it before any spend (L25).
+    """
+    if str(config.get("proposer.backend")) == "stub":
+        return estimate_usd
+    try:
+        model = llm.configured_model()
+    except cost.UnpricedModel:
+        return estimate_usd
+    return max(estimate_usd, retry_estimate_usd(int(config.get("proposer.output_limit")), model))
+
+
 def reserved_usd(spec: Any, estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
     """What the CEO reserves for a cycle on *spec*. Reads the configuration.
 
-    *estimate_usd*, or the workbench's reservation if a proposal for *spec*
-    uses the workbench (OMNI-206) and that is larger. One function for the
-    cycle and for the loop's poll, which must not let a cycle start that the
-    cycle's own reservation refuses (OMNI-240).
+    :func:`proposal_estimate_usd` of *estimate_usd*, or the workbench's
+    reservation if a proposal for *spec* uses the workbench (OMNI-206) and
+    that is larger. One function for the cycle and for the loop's poll, which
+    must not let a cycle start that the cycle's own reservation refuses
+    (OMNI-240).
     """
+    one_shot = proposal_estimate_usd(estimate_usd)
     backend, runs = str(config.get("proposer.backend")), int(config.get("proposer.workbench_runs"))
     if not workbench.applies(spec, backend, runs):
-        return estimate_usd
-    return max(estimate_usd, workbench_estimate_usd(
+        return one_shot
+    return max(one_shot, workbench_estimate_usd(
         float(config.get("proposer.workbench_spend_usd")), llm.configured_model()))
 
 
@@ -659,8 +701,9 @@ def bootstrap() -> dict[str, Any]:
     # Every role registers with the SelfModel in its __init__, which runs on its
     # own after creation. Waiting for each one here means nothing that reads the
     # registry after bootstrap (the console, `sis.admin status`) sees half an
-    # org (OMNI-250).
-    ray.get([handle.__ray_ready__.remote() for handle in handles.values()])
+    # org (OMNI-250), and a role that never comes up stops bootstrap with its
+    # name instead of hanging it (OMNI-268).
+    wait_ready(handles, READY_TIMEOUT_S)
 
     # The CEO sets the top-level charter once (idempotent) — the goal the
     # provenance graph roots at: charter → spec → epic → story → outcome.

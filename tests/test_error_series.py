@@ -380,3 +380,19 @@ def test_the_score_script_refuses_without_a_trace(
     monkeypatch.setenv("SIS_EPISODIC_STORE", "jsonl")
     assert _module("score_capture").main(["--trace", str(tmp_path / "none.jsonl")]) == 1
     assert "no trace" in capsys.readouterr().err
+
+
+def test_a_predictor_file_is_asked_when_its_contract_asks(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-268: --predictor scored the file at the retail release, a day before
+    # a contract that waits for the spot price (ask_after, OMNI-239) asks.
+    from types import SimpleNamespace
+
+    waits = datetime.timedelta(days=1)
+    monkeypatch.setattr(error_series, "forecast_contract", lambda name: SimpleNamespace(
+        name="ca_price_wholesale", entry="predict", ask_after=waits))
+    path = tmp_path / "predictor.py"
+    path.write_text("def predict(state):\n    return 0.0\n", encoding="utf-8")
+    given = _module("score_capture")._given(path, "ca_price_wholesale")
+    assert given.ask_after == waits and given.contract == "ca_price_wholesale"
+    assert given.origin == str(path)

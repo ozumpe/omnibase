@@ -1,5 +1,7 @@
 """Tests for the episodic store (port + backends). No Ray, no network."""
 
+import pathlib
+
 import pytest
 
 from sis.episodic import (
@@ -282,3 +284,28 @@ def test_a_duckdb_file_without_token_columns_gets_them(tmp_path) -> None:  # typ
     assert by_id["old"].output_tokens is None
     new = next(e for e in store.events() if e.cycle_id != "old")
     assert (new.output_tokens, new.stop_reason) == (7570, "max_tokens")
+
+
+def test_a_second_process_can_use_the_duckdb_store_beside_a_running_one(
+        tmp_path: pathlib.Path) -> None:
+    # OMNI-271: the store held its connection for life, so `sis.admin` beside
+    # a running loop failed on DuckDB's file lock, and each store leaked one.
+    pytest.importorskip("duckdb")
+    import subprocess
+    import sys
+
+    from sis.paths import PROJECT_ROOT
+
+    path = tmp_path / "ep.duckdb"
+    held = DuckDBEpisodicStore(path)         # the loop's store, alive the whole time
+    held.save_state("brakes", {"version": 1})
+    other = subprocess.run(
+        [sys.executable, "-c",
+         "import sys; from pathlib import Path; from sis.episodic import DuckDBEpisodicStore; "
+         "s = DuckDBEpisodicStore(Path(sys.argv[1])); "
+         "print(s.load_state('brakes')); s.save_state('admin', {'version': 1})",
+         str(path)],
+        cwd=PROJECT_ROOT, capture_output=True, text=True, timeout=60)
+    assert other.returncode == 0, other.stderr[-600:]
+    assert "'version': 1" in other.stdout
+    assert held.load_state("admin") == {"version": 1}

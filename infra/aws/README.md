@@ -27,7 +27,8 @@ State is local and gitignored, like `terraform.tfvars`.
 builds it while `create_instance` is true, the default and the human runbook.
 `box/` builds it alone, for scheduled runs: `scripts/aws_scheduled_run.py
 --box ephemeral` applies and destroys it, with its state and lock in the
-artifacts bucket, under keys limited to `scheduled_runner_policy.json`. Set
+artifacts bucket, under keys limited to the runner policy (`scheduled_runner_policy.template.json`,
+filled in for your account by `scripts/runner_policy.py`). Set
 `create_instance = false` here before using `box/`, so this stack keeps only
 the base (secret, pager, bucket, role, group, budget) and two boxes never share
 a Name tag. See `docs/AWS_RUN.md` "Scheduled runs". The Secrets Manager

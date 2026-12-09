@@ -593,10 +593,13 @@ touch the code a rule is about. History (what changed when) belongs in
   **Spend is reserved and saved before it is spent** (OMNI-157, H12): after
   the budget gate the CEO reserves the cycle's estimate, and the state is
   saved before the cycle goes on; the outcome replaces the reservation with
-  the real cost. The estimate (`org.DEFAULT_ESTIMATE_USD`) must cover a
+  the real cost. The floor (`org.DEFAULT_ESTIMATE_USD`) must cover a
   proposal and its review both run to their token limits
   (`proposer.output_limit`, `review.MAX_TOKENS`) on the default model; a test
-  pins it, so raising a limit means raising the estimate (OMNI-218). A
+  pins it (OMNI-218). A real proposer reserves the larger of the floor and
+  that worst case priced for the configured model and `output_limit`
+  (`org.proposal_estimate_usd`, OMNI-268), so a dearer model or a raised
+  limit reserves what it may spend. A
   workbench cycle reserves more (`org.reserved_usd`); the loop's poll checks
   the same figure, and a refused cycle ends the run with one page (OMNI-240).
   **A cut-off proposal is retried once, reserved like a cycle of its own**
@@ -680,8 +683,9 @@ touch the code a rule is about. History (what changed when) belongs in
   `main`/`develop` always gets the full run. No `paths-ignore`: a skipped
   workflow never reports `test`, and the PR waits on it forever. Decisions in
   `scripts/ci_gate.py` (pure, `tests/test_ci_gate.py`); shape pinned by
-  `tests/test_test_layout.py`. **A test that reads repo Markdown must be
-  marked `docs`** — the layout test flags an unmarked one. Every job installs
+  `tests/test_test_layout.py`. **A test that reads repo Markdown, or a
+  committed `.svg`/`.png`, must be marked `docs`** — the layout test flags an
+  unmarked one (images since OMNI-268). Every job installs
   the `analytics` and `ui` groups (`.github/actions/setup`, OMNI-84): a test
   that `importorskip`s duckdb or panel would otherwise pass as skipped.
   `tests/test_ci_groups.py` fails when a test skips without a package only an

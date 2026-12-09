@@ -369,11 +369,12 @@ def test_a_candidate_reproducing_the_record_passes(tmp_path: pathlib.Path) -> No
 def test_a_candidate_contradicting_the_record_is_rejected(tmp_path: pathlib.Path) -> None:
     fixture = _write_fixture(tmp_path / "f.json", [6])
     expect = _write_expect(tmp_path / "e.json", 999)
-    result = _gate(tmp_path, (Backtest(name="six", fixture=fixture, expect=expect),))
+    result = _gate(tmp_path, (Backtest(name="six", fixture=fixture, expect=expect,
+                                       split=Split.TRAIN),))
     assert result is not None and not result.passed
     assert "did not reproduce recorded history" in result.reason
-    # The episode's name and the comparator that judged it survive into the
-    # reason, so the log says which fixture broke and how it was measured.
+    # A training episode's name and the comparator that judged it survive into
+    # the reason, so the log says which fixture broke and how it was measured.
     assert "six" in result.reason
     assert "within_tolerance" in result.reason
 
@@ -391,12 +392,14 @@ def test_a_rejection_names_the_split_it_was_judged_against(tmp_path: pathlib.Pat
 def test_a_holdout_rejection_shows_no_recorded_value(tmp_path: pathlib.Path) -> None:
     # OMNI-162 (M31): the comparator's detail ("expected 999, got 12") became
     # the rejection reason, a note on the feature, and so the next prompt. A
-    # held-out answer is the exam's; only which episode failed may be said.
+    # held-out answer is the exam's. Nor which held-out episode failed: its
+    # name is the week's date (OMNI-268).
     fixture = _write_fixture(tmp_path / "f.json", [6])
     expect = _write_expect(tmp_path / "e.json", 999.25)
-    result = _gate(tmp_path, (Backtest(name="six", fixture=fixture, expect=expect),))
+    result = _gate(tmp_path, (Backtest(name="2022-08-08", fixture=fixture, expect=expect),))
     assert result is not None and not result.passed
-    assert "six" in result.reason and "holdout" in result.reason
+    assert "a held-out episode" in result.reason and "holdout" in result.reason
+    assert "2022-08-08" not in result.reason
     assert "999" not in result.reason and "expected" not in result.reason
     notes = feature_mod.with_note({"attempts": []}, f"rejected: {result.reason}")["attempts"]
     prompt = proposer._history_section(notes, building=True)
@@ -647,7 +650,7 @@ def test_a_held_out_failure_shows_nothing_the_candidate_wrote(
     assert result is not None and not result.passed
     assert not result.reason.startswith("harness"), result.reason
     assert gate_from_reason(result.reason) == "backtest"
-    assert "six" in result.reason and "held out" in result.reason
+    assert "a held-out episode" in result.reason and "six" not in result.reason
     assert "4417" not in result.reason and "Leak" not in result.reason, result.reason
 
 

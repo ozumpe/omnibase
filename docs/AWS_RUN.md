@@ -546,7 +546,13 @@ stays yours, the box becomes the task's.
    this apply destroys it, so sync its `runtime/` first (step 5d).
 2. Upload the secret (step 2) and confirm the pager subscription (step 3).
    Both now survive every scheduled run, because no run destroys the base.
-3. Give the task's IAM user `infra/aws/scheduled_runner_policy.json`. It can
+3. Give the task's IAM user the policy `scripts/runner_policy.py` writes to
+   `infra/aws/scheduled_runner_policy.local.json` (gitignored). The repository
+   keeps only `infra/aws/scheduled_runner_policy.template.json`, with
+   `${account_id}` where your account goes; the script fills it in from
+   `--account-id` or from `aws.account_id` (quoted) in `secrets.local.yml`
+   (OMNI-273). The scheduled run itself never reads either file: it asks STS
+   for the account. The policy can
    launch an instance only with the tags `Name=sis-first-run` and
    `sis:created-by=scheduled-run`, only of the box's size (`m7i.xlarge`, the
    `instance_type` default; OMNI-172), only from Canonical's images and into
@@ -614,7 +620,7 @@ What it will not do:
   release needs only `--repo-ref` on an ephemeral run, and step 1 on a stopped
   box.
 
-The caller's AWS keys get `infra/aws/scheduled_runner_policy.json` and
+The caller's AWS keys get the runner policy (step 3 above) and
 nothing else. Everything in it is scoped to the one tagged instance, its role,
 its group and the artifacts bucket, apart from the read-only describes.
 `ssm:SendCommand` with `AWS-RunShellScript` is a root shell on a box that can

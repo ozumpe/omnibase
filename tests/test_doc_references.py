@@ -31,6 +31,7 @@ _DOTTED = re.compile(r"(?:sis\.)?(\w+)\.(\w+)(?:\(\))?")
 _ALLOWED = {
     ("docs/DELIVERY_CONTRACT.md", "sis/delivery.py"),
     ("docs/AWS_RUN.md", "infra/aws/terraform.tfvars"),
+    ("docs/AWS_RUN.md", "infra/aws/scheduled_runner_policy.local.json"),   # gitignored, rendered
     ("docs/CLASS2_CONTRACT.md", "contract.gates()"),
 }
 

@@ -13,6 +13,44 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-273: no AWS account ID and no personal email in the repository. The
+  scheduled runner's IAM policy is now
+  `infra/aws/scheduled_runner_policy.template.json` with `${account_id}`;
+  `scripts/runner_policy.py` writes the filled-in policy to
+  `infra/aws/scheduled_runner_policy.local.json` (gitignored) from
+  `--account-id` or `aws.account_id` in `secrets.local.yml`. For the same ID
+  it is byte for byte the file it replaces. `pyproject.toml`'s author is a
+  name only. The weekly AWS run reads neither: it asks STS for the account,
+  and the pager email stays in the gitignored `terraform.tfvars`.
+- OMNI-271: `main.py` (and the console and the Phase B demo) refuse a
+  mistyped flag, naming the nearest one, where it used to be skipped and the
+  run went on with the default. `--flag=value` works, and a flag followed by
+  another flag has no value instead of taking it.
+  The Atlassian and GitHub adapters retry a read that meets a 429, a 5xx, a
+  dropped connection or a timeout (three tries, the server's `Retry-After`
+  capped at 30 s, else 2 s then 4 s); a write is repeated only on 429, so an
+  issue or page is never opened twice. Confluence `list_pages` follows the
+  v2 cursor, Jira `children` reads every page of `/search/jql`, and the
+  loop's branches are read past the first hundred. A page body is escaped
+  as storage XHTML and read back as written, so an `&` or `<` in an intake
+  proposal no longer breaks the page or turns into markup.
+  The DuckDB episodic store opens the file for each call and closes it, and
+  waits up to 10 s for another process's lock: `sis.admin` beside a running
+  loop no longer fails on the lock, and stores no longer leak connections.
+- OMNI-268: six small follow-ups from the 2026-12-09 mid-point review.
+  `bootstrap()` waits for the role actors at most 300 s and then names the
+  ones not ready (`org.wait_ready`), instead of hanging on a stuck
+  `__init__`. The 2021-22 release calendar lists the PADD 5 utilisation
+  series (OMNI-227) under the weekly report, with no date changed, so
+  `build_fixture.py ca_price_next_week` builds again; the committed fixture
+  is unchanged. `scripts/score_capture.py --predictor` asks each week when
+  its contract does (`ask_after`, OMNI-239). A real proposer's cycle
+  reserves the larger of $0.60 and its model's price at
+  `proposer.output_limit` (`org.proposal_estimate_usd`); a dearer model
+  used to outspend the reservation. A rejection on a held-out episode no
+  longer names the episode (its name is the week's date). The test that
+  checks the committed brand marks is marked `docs`, and the layout test
+  now flags any unmarked test that reads a committed `.svg` or `.png`.
 - OMNI-253..257 (L84-L88), the Phase B retrain seams from the 2026-12-09
   mid-point review: a retrain is always judged against the merged model (a
   tie loses; one that differs only in whitespace is `noop` before any gate,

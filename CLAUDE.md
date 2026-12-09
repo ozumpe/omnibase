@@ -83,7 +83,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
   - `lint`, `fast`, `serve` and `sandbox-docker` run in parallel;
   - a docs-only PR (only `.md`/`.svg`/`.png`) runs just `docs`;
   - `test` aggregates them and is the required check.
-- **A test that reads repo Markdown must be marked `docs`.** A test that needs the sandbox image is marked `docker` and calls `skip_without_docker()`.
+- **A test that reads repo Markdown or docs images must be marked `docs`.** A test that needs the sandbox image is marked `docker` and calls `skip_without_docker()`.
 - After any `pyproject.toml` change, run `poetry lock`, then `scripts/gauntlet_requirements.py` (the docker sandbox's pins).
 - Cutting a release:
   - bump `pyproject.toml`'s version and the infra `repo_ref` defaults (`tests/test_release_ref.py` pins them);

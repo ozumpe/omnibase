@@ -294,7 +294,7 @@ def test_the_gate_accepts_a_model_that_reproduces_the_episode_and_rejects_persis
     result = _gate(tmp_path / "persistence", files, persistence)
     assert result is not None and not result.passed
     assert "holdout" in result.reason
-    # Held out: the reason names the episode, never the recorded price (OMNI-162).
+    # Held out: the reason names neither the recorded price (OMNI-162) nor the week (OMNI-268).
     assert "6.213" not in result.reason and "expected" not in result.reason
 
 
@@ -324,6 +324,25 @@ def test_the_committed_calendar_covers_every_week_a_fixture_can_show() -> None:
     # The one irregular delay in the window, as EIA's archive records it.
     released = calendar.released(STOCKS, eia_period("20220617"))
     assert released is not None and released.date() == datetime.date(2022, 6, 29)
+
+
+def test_each_fixtures_calendar_covers_every_series_it_shows() -> None:
+    # OMNI-268: the 2021-22 calendar never gained the PADD 5 utilisation series
+    # (OMNI-227), so ca_price_next_week could no longer be built.
+    for name, fixture in _script().FIXTURES.items():
+        calendar = ReleaseCalendar.parse(fixture.calendar.read_text(encoding="utf-8"))
+        shown = set(fixture.question.inputs or ()) | {fixture.question.target}
+        assert shown <= set(calendar.releases), (name, sorted(shown - set(calendar.releases)))
+
+
+def test_the_two_calendars_agree_where_both_cover_the_stocks_report() -> None:
+    # The 2021-22 calendar was checked by hand, the 2018-26 one is re-drafted
+    # from saved sources in CI: on the weekly report they must say the same.
+    old, new = (json.loads((CALENDAR_DRAFT.parent / f"eia_release_calendar_{years}.json")
+                           .read_text(encoding="utf-8"))["reports"]["wpsr"]
+                for years in ("2021_2022", "2018_2026"))
+    assert old["series"] == new["series"]
+    assert old["releases"].items() <= new["releases"].items()
 
 
 def _script() -> Any:

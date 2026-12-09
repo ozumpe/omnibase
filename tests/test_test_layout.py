@@ -188,6 +188,9 @@ def test_the_suites_run_on_code_changes_and_the_docs_gate_on_docs_changes() -> N
     assert "-m docs" in docs
 
 
+DOCS_SUFFIXES = ('.md"', '.svg"', '.png"')
+
+
 def test_the_docs_marker_is_registered() -> None:
     markers = _pytest_config()["markers"]
     assert isinstance(markers, list)
@@ -198,18 +201,21 @@ def test_every_test_that_reads_the_repos_markdown_is_marked_docs() -> None:
     """A docs-only PR runs only `-m docs`, so an unmarked reader goes unrun there.
 
     Heuristic, and deliberately so: a module that globs for Markdown, or joins a
-    `.md` path onto PROJECT_ROOT, reads the repository's docs. A generated
-    README in a temp directory does not, and is not flagged.
+    `.md`, `.svg` or `.png` path (what a docs-only PR may change) onto
+    PROJECT_ROOT, reads the repository's docs (OMNI-268: test_brand checks the
+    committed marks). A generated README in a temp directory does not, and is
+    not flagged.
     """
     for path in sorted(TESTS_DIR.glob("test_*.py")):
         if path.name == "test_test_layout.py":
             continue
         source = path.read_text(encoding="utf-8")
         reads_docs = '"*.md"' in source or any(
-            "PROJECT_ROOT" in line and '.md"' in line for line in source.splitlines())
+            "PROJECT_ROOT" in line and any(ext in line for ext in DOCS_SUFFIXES)
+            for line in source.splitlines())
         if reads_docs:
             assert "mark.docs" in source, (
-                f"{path.name} reads the repo's Markdown but is not marked `docs`, so a "
+                f"{path.name} reads the repo's docs but is not marked `docs`, so a "
                 "docs-only PR would skip it in CI"
             )
 

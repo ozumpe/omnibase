@@ -8,9 +8,10 @@
   "wpsr": {
    "name": "Weekly Petroleum Status Report",
    "source": "https://www.eia.gov/petroleum/supply/weekly/archive/ (release date and 'data ending' columns, read from the page's HTML)",
-   "note": "Wednesday releases, Thursday in a holiday week. One irregular delay: the week ending 2022-06-17 was released 2022-06-29 (the archive's 2022_06_17_data entry), with the week ending 2022-06-24.",
+   "note": "Wednesday releases, Thursday in a holiday week. One irregular delay: the week ending 2022-06-17 was released 2022-06-29 (the archive's 2022_06_17_data entry), with the week ending 2022-06-24. PET.W_NA_YUP_R50_PER.W (PADD 5 refinery utilisation, OMNI-227) comes out in the same report; it was added to the series 2026-12-09 (OMNI-268) with no date changed, and every date here equals eia_release_calendar_2018_2026.json's (tests/test_fixture_builder.py checks it).",
    "series": [
-    "PET.WGTSTP51.W"
+    "PET.WGTSTP51.W",
+    "PET.W_NA_YUP_R50_PER.W"
    ],
    "releases": {
     "2021-06-04": "2021-06-09",
