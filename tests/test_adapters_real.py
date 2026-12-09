@@ -870,3 +870,150 @@ def test_a_lasting_5xx_or_any_other_failure_is_raised_not_read_as_absent(
     with pytest.raises(RuntimeError, match="403"):
         gh.read_file("feature/x", "runtime/roman.py")
     assert seen == [403], "not a 5xx: no retry"
+
+
+# --- OMNI-271: retries, pagination, XHTML ---------------------------------------
+
+
+class _Flaky:
+    """Answers each verb with the next of *replies*: a status code, or an exception."""
+
+    def __init__(self, *replies: int | BaseException, headers: dict[str, str] | None = None
+                 ) -> None:
+        self.replies = list(replies)
+        self.headers = headers or {}
+        self.calls: list[str] = []
+
+    def _next(self, verb: str) -> _Resp:
+        self.calls.append(verb)
+        reply = self.replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        response = _Resp({}, status_code=reply)
+        response.headers = self.headers  # type: ignore[attr-defined]
+        return response
+
+    def get(self, url: str, **kw: Any) -> _Resp:
+        return self._next("get")
+
+    def post(self, url: str, **kw: Any) -> _Resp:
+        return self._next("post")
+
+
+def _retrying(session: _Flaky) -> tuple[_TimeoutHTTP, list[float]]:
+    waits: list[float] = []
+    return _TimeoutHTTP(session, 1.0, sleep=waits.append), waits  # type: ignore[arg-type]
+
+
+def test_a_read_that_meets_a_busy_or_broken_tenant_is_tried_again() -> None:
+    session = _Flaky(503, ConnectionError("reset"), 200)
+    http, waits = _retrying(session)
+    assert http.get("u").status_code == 200
+    assert session.calls == ["get"] * 3 and waits == [2.0, 4.0]
+
+
+def test_the_servers_retry_after_is_honoured_and_capped() -> None:
+    http, waits = _retrying(_Flaky(429, 429, 200, headers={"Retry-After": "120"}))
+    assert http.get("u").status_code == 200 and waits == [30.0, 30.0]
+
+
+def test_a_read_still_failing_after_three_tries_is_returned_as_it_is() -> None:
+    session = _Flaky(502, 502, 502)
+    http, _ = _retrying(session)
+    assert http.get("u").status_code == 502 and len(session.calls) == 3
+    with pytest.raises(ConnectionError):
+        _retrying(_Flaky(*[ConnectionError()] * 3))[0].get("u")
+
+
+def test_a_write_is_repeated_only_when_the_tenant_said_it_did_nothing() -> None:
+    # A 500 or a dropped connection may come after the issue was created: a
+    # second POST would open it twice. A 429 says nothing was done.
+    session = _Flaky(500)
+    assert _retrying(session)[0].post("u").status_code == 500 and session.calls == ["post"]
+    with pytest.raises(ConnectionError):
+        _retrying(_Flaky(ConnectionError(), 200))[0].post("u")
+    session = _Flaky(429, 201)
+    assert _retrying(session)[0].post("u").status_code == 201 and len(session.calls) == 2
+
+
+def test_a_page_body_is_escaped_as_storage_and_read_back_as_written() -> None:
+    docs, http = _docs()
+    text = "Beat persistence <by 5%> & keep A&B's \"quotes\""
+    http.stored = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    # Stored escaped, it reads back as the same text: no new version is written.
+    assert docs.get_page("42").body == text
+    docs.create_page("TESTRUN", "Project Charter", text)
+    assert not [c for c in http.calls if c[0] == "PUT"], "the same text is no new version"
+    sent = next(c for c in http.calls if c[0] == "POST")[2]["body"]["value"]
+    assert sent == "Beat persistence &lt;by 5%&gt; &amp; keep A&amp;B's \"quotes\""
+    docs.create_page("TESTRUN", "Project Charter", "a < b")
+    put = next(c for c in http.calls if c[0] == "PUT")[2]["body"]["value"]
+    assert put == "a &lt; b"
+
+
+def test_list_pages_follows_the_cursor_to_the_last_page() -> None:
+    docs, _ = _docs()
+    pages = [
+        {"results": [{"id": 1, "title": "a"}], "_links": {"next": "/wiki/api/v2/pages?cursor=X"}},
+        {"results": [{"id": 2, "title": "b"}], "_links": {}},
+    ]
+    asked: list[tuple[str, Any]] = []
+
+    class _Pages:
+        def get(self, url: str, params: Any = None) -> _Resp:
+            asked.append((url, params))
+            return _Resp(pages[len(asked) - 1])
+
+    docs._http = _Pages()  # type: ignore[assignment]
+    assert [p.title for p in docs.list_pages()] == ["a", "b"]
+    assert asked[1] == ("https://x.atlassian.net/wiki/api/v2/pages?cursor=X", {})
+
+
+def test_children_reads_every_page_of_the_search() -> None:
+    jt, http = _tracker()
+    bodies: list[Any] = []
+
+    def _paged(url: str, json: Any = None) -> _Resp:
+        bodies.append(json)
+        if "nextPageToken" not in json:
+            return _Resp({"issues": [{"key": "SD-2"}], "nextPageToken": "T"})
+        return _Resp({"issues": [{"key": "SD-3"}], "isLast": True})
+
+    http.post = _paged  # type: ignore[method-assign]
+    assert [i.id for i in jt.children("SD-1")] == ["SD-2", "SD-3"]
+    assert bodies[1]["nextPageToken"] == "T"
+
+
+def test_the_loops_branches_are_read_past_the_first_hundred() -> None:
+    gh, _ = _github()
+    refs = [[{"ref": f"refs/heads/feature/b{i}"} for i in range(100)],
+            [{"ref": "refs/heads/feature/last"}]]
+
+    class _Refs:
+        pages: list[Any] = []
+
+        def get(self, url: str, params: Any = None) -> Any:
+            if "/matching-refs/" in url:
+                self.pages.append(params["page"])
+                return _JsonList(refs[params["page"] - 1])
+            if url.endswith("/pulls"):
+                return _JsonList([{"head": {"ref": f"feature/b{i}"}} for i in range(100)]
+                                 if params["page"] == 1 else
+                                 [{"head": {"ref": "feature/last"}}])
+            raise AssertionError(url)
+
+    fake = _Refs()
+    gh._http = fake  # type: ignore[assignment]
+    assert gh.unproposed_branches("feature/") == []
+    assert fake.pages == [1, 2]
+
+
+class _JsonList:
+    def __init__(self, items: list[Any]) -> None:
+        self._items = items
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> list[Any]:
+        return self._items

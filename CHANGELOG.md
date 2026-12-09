@@ -26,6 +26,14 @@ release renames that heading to the new tag.
   mistyped flag, naming the nearest one, where it used to be skipped and the
   run went on with the default. `--flag=value` works, and a flag followed by
   another flag has no value instead of taking it.
+  The Atlassian and GitHub adapters retry a read that meets a 429, a 5xx, a
+  dropped connection or a timeout (three tries, the server's `Retry-After`
+  capped at 30 s, else 2 s then 4 s); a write is repeated only on 429, so an
+  issue or page is never opened twice. Confluence `list_pages` follows the
+  v2 cursor, Jira `children` reads every page of `/search/jql`, and the
+  loop's branches are read past the first hundred. A page body is escaped
+  as storage XHTML and read back as written, so an `&` or `<` in an intake
+  proposal no longer breaks the page or turns into markup.
 - OMNI-268: six small follow-ups from the 2026-12-09 mid-point review.
   `bootstrap()` waits for the role actors at most 300 s and then names the
   ones not ready (`org.wait_ready`), instead of hanging on a stuck
