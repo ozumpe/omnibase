@@ -480,6 +480,13 @@ touch the code a rule is about. History (what changed when) belongs in
     head back for a revision judged against the base (neutral
     `review_requested`); after `loop.review_max_rounds` the feature is given
     up as a counted `review:` failure. See `docs/STAGED_DELIVERY.md`.
+    **The rules are hygiene, not the execution boundary** (OMNI-258): they
+    keep the easy routes to I/O (an off-list import, a module re-exported
+    under another name, reflection with a computed, private or splatted name,
+    a module bound to a new name, a `ZoneInfo` key that is a path) out of a
+    human's queue. Python offers more routes than a static check can list;
+    what stops generated code at run time is the docker sandbox. A new bypass
+    is closed when it is cheap to, not chased.
   - Every gate ends in a human PR. Generated code MUST be fully typed. What
     counts as correct/better is per-target — see `sis/contract.py`.
 - **Change-authorization policy (`sis/policy.py`) — what the loop may rewrite:**

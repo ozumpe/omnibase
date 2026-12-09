@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-258: the review rules close the bypasses the 2026-12-09 mid-point
+  review found: a module re-exported under another name (`enum.bltns`),
+  `getattr`/`hasattr` reaching a private or foreign-module member, splatted
+  or keyword arguments to them, `getattr` and friends bound to another name,
+  a module bound to a new name or passed as a value, `attrgetter`/
+  `methodcaller` imported under an alias, and a `ZoneInfo` key that is not a
+  plain zone name (or `from_file`/`reset_tzpath`). ENGINE_RULES now states
+  the rules are hygiene and the docker sandbox is the boundary.
 - OMNI-81 (L36): `scripts/aws_secret.py` refuses to upload secrets whose
   `spec_space`, `proposal_space` or `charter_space` is the real `SD` docs space,
   as it already did for the `OMNI` board and the engine repo. The defaults are
