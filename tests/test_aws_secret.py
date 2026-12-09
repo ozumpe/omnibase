@@ -32,7 +32,9 @@ def _secrets(tmp_path: pathlib.Path, *, jira: str = "TES", repo: str = "testrun"
              extra: dict[str, Any] | None = None) -> pathlib.Path:
     data: dict[str, Any] = {
         "atlassian": {"base_url": "https://x.atlassian.net", "email": "a@b.c",
-                      "api_token": _TOKENS[0], "jira_project": jira},
+                      "api_token": _TOKENS[0], "jira_project": jira,
+                      # Scratch spaces: the defaults point at the real SD space.
+                      "spec_space": "TESDOCS", "charter_space": "TESDOCS"},
         "github": {"token": _TOKENS[1], "owner": "ozumpe", "repo": repo},
     }
     data.update(extra or {})
@@ -87,6 +89,39 @@ def test_routing_at_the_real_board_or_engine_repo_is_refused(
     assert aws_secret.main(["--upload", "--secrets-file", str(path)]) == 1
     assert needle in capsys.readouterr().out
     assert no_upload == []  # refused before any AWS call
+
+
+@pytest.mark.parametrize("space", ["spec_space", "proposal_space", "charter_space"])
+@pytest.mark.parametrize("key", ["SD", "sd"])  # case-insensitive
+def test_routing_at_the_real_docs_space_is_refused(
+    tmp_path: pathlib.Path, no_upload: list[Any], capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, space: str, key: str,
+) -> None:
+    # L36 (OMNI-81): a run writes real Confluence pages; SD is the engine's own docs.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _TOKENS[2])
+    path = _secrets(tmp_path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["atlassian"][space] = key
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert aws_secret.main(["--upload", "--secrets-file", str(path)]) == 1
+    out = capsys.readouterr().out
+    assert "real docs space" in out and space in out
+    assert no_upload == []  # refused before any AWS call
+
+
+def test_the_default_confluence_spaces_are_refused(
+    tmp_path: pathlib.Path, no_upload: list[Any], capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Leaving the spaces out means SD (sis.settings defaults), so it is refused too.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _TOKENS[2])
+    path = _secrets(tmp_path)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    del raw["atlassian"]["spec_space"], raw["atlassian"]["charter_space"]
+    path.write_text(json.dumps(raw), encoding="utf-8")
+    assert aws_secret.main(["--upload", "--secrets-file", str(path)]) == 1
+    assert "real docs space" in capsys.readouterr().out
+    assert no_upload == []
 
 
 def test_dry_run_is_the_default_and_prints_no_credential(

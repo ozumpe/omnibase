@@ -41,9 +41,6 @@ None open.
   DevOps restart — leaving Serve's green attached, or "promoting" only in
   bookkeeping with nothing changing online. Fix: make the fallback loud.
 
-- [OMNI-81] **L36** — `scripts/aws_secret.py`'s routing guard checks the Jira project
-  and GitHub repo but not the Confluence space, which defaults to the real
-  `SD` space. Fix: add the same allowlist check for the Confluence space key.
 - [OMNI-83] **L38** — `Dockerfile.gauntlet` installs `mypy`/`pytest`/`hypothesis`
   unpinned, so the docker sandbox's gate toolchain can drift from
   `poetry.lock` (and thus from what CI and the subprocess sandbox actually
@@ -170,6 +167,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-81] **L36** — `scripts/aws_secret.py` uploaded a run's secrets whose Confluence spaces pointed at the real `SD` docs space
 - [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrote a same-title page without approval, even one a person had edited
 - [OMNI-69] **L20** — the operator audit log's path depended on the working directory, and entries did not say who made the change
 - [OMNI-70] **L22** — PRs from QA-rejected, inconclusive and canary-rejected cycles stayed open, and the next start held the loop on them

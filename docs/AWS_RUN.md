@@ -53,8 +53,10 @@ Already done if you have run this before; skip to
      won't do: the box needs a key.
 
    `secrets.local.yml` must route to the scratch tenant (`TES`,
-   `ozumpe/testrun`), never `OMNI` or `ozumpe/omnibase`; the upload helper
-   refuses otherwise.
+   `ozumpe/testrun`, and a scratch Confluence space for `spec_space`,
+   `proposal_space` and `charter_space`), never `OMNI`, `ozumpe/omnibase` or
+   the `SD` docs space; the upload helper refuses otherwise. The space keys
+   default to `SD`, so set them.
 2. **Prove them, read-only** (laptop). Every line should be ✓:
    ```bash
    SIS_ADAPTERS=real poetry run python scripts/check_connections.py --deep
@@ -833,7 +835,8 @@ out-of-band, so it never enters Terraform state**, by
 It uses the **same scratch tenant as Level 2** — `github.repo` pointing at
 `ozumpe/testrun`, `atlassian.jira_project: TES` — because the loop files real
 artifacts, and they belong in the sandbox project, not `OMNI`. The helper
-refuses to upload a document routed at `OMNI` or at `ozumpe/omnibase`.
+refuses to upload a document routed at `OMNI`, at `ozumpe/omnibase` or at the
+`SD` Confluence space.
 
 **Why the docker sandbox is non-negotiable here.** On EC2, the instance role's
 credentials are served by the metadata endpoint (IMDS) to any process on the
