@@ -4,8 +4,9 @@ name: CI
 # against the engine. The one required status check is `test` — the last job
 # below, which passes only when the jobs this change needed have succeeded.
 #
-# OMNI-60: lint, the fast suite and the Serve suite run as parallel jobs, and a
-# docs-only PR skips all three for the `docs` job. Deliberately NOT
+# OMNI-60: lint, the fast suite, the Serve suite and (OMNI-247) the docker
+# sandbox suite run as parallel jobs, and a docs-only PR skips all four for the
+# `docs` job. Deliberately NOT
 # `paths-ignore`: a workflow skipped that way never reports `test`, and the PR
 # waits for the required check forever. The decisions (what counts as docs, and
 # whether `test` passes) live in scripts/ci_gate.py, unit-tested in
@@ -90,6 +91,26 @@ jobs:
         # passes it `-n auto` — an unrecognised-argument error, not a serial run.
         run: poetry run pytest -q -m serve -n 0
 
+  # OMNI-247: the gates' real sandbox. Without the sis-gauntlet image every
+  # docker-marked test skips, so the fast and serve jobs never exercised the
+  # sandbox a real proposer requires. This job builds the image and runs those
+  # tests with --require-docker, which turns a missing image into a failure,
+  # not a quiet skip. Serial: the benchmark tests pin workers to CPUs and one
+  # of them stands up Serve.
+  sandbox-docker:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+
+      - name: Build the sandbox image
+        run: docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .
+
+      - name: pytest (docker sandbox gate)
+        run: poetry run pytest -q -m docker -n 0 --require-docker
+
   # A docs-only change is not an untested one: the tests that read the repo's
   # Markdown (marked `docs`) still run — a doc naming a SIS_* variable the
   # config schema lacks, a KNOWN_ISSUES entry without its ticket.
@@ -105,7 +126,7 @@ jobs:
         run: poetry run pytest -q -m docs -n 0
 
   test:
-    needs: [changes, lint, fast, serve, docs]
+    needs: [changes, lint, fast, serve, sandbox-docker, docs]
     if: always()   # must report even when jobs were skipped or failed
     runs-on: ubuntu-latest
     steps:

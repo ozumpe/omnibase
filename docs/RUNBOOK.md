@@ -407,6 +407,10 @@ the accumulated spend (the hard cap can't be bypassed by a reset). After an
 unreadable-state boot, repair or move the state file aside *before* resetting,
 or nothing gets persisted. See `docs/BRAKE_STATE_AND_ORACLE.md`.
 
+With no loop running (no cluster to reach and `runtime/loop.lock` free), the
+same commands act on the saved CEO state instead, as the CEO would have, and
+say so (OMNI-248). A loop that holds the lock but cannot be reached is refused.
+
 ---
 
 ## Level 3 — kernel-enforced sandbox (required for a real proposer)

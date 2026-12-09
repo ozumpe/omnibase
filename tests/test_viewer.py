@@ -180,3 +180,19 @@ def test_the_panel_layer_builds(no_writes: None) -> None:
     app = viewer.build_replay(timeline)
     app.get_root()    # renders the first moment: chain, charts, forecast table
     viewer.build_app(timeline, _persistence).main[0].get_root()
+
+
+def test_a_forecast_note_is_shown_as_text_never_as_markup() -> None:
+    # OMNI-248: a note can carry a predictor's exception text. Rendered as
+    # Markdown, HTML in it reached the page and a `|` or newline broke the table.
+    markdown_it = pytest.importorskip("markdown_it")
+    note = "<script>alert(1)</script> | spill\n| next | row [x](javascript:alert(1)) **bold**"
+    row = twin_view.Forecast(
+        week=datetime.datetime(2026, 11, 2), asked_at=datetime.datetime(2026, 10, 30),
+        predicted=None, actual=None, actual_known_at=None, note=note)
+    table = viewer._forecast_table([row])
+    assert len(table.splitlines()) == 3                 # header, rule, one row
+    rendered = markdown_it.MarkdownIt("commonmark").enable("table").render(table)
+    assert "<script" not in rendered and "<a " not in rendered and "<strong>" not in rendered
+    assert rendered.count("<td>") == 6                  # the note did not add a cell
+    assert "&lt;script&gt;alert(1)&lt;/script&gt; | spill | next | row" in rendered

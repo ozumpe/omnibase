@@ -656,6 +656,11 @@ def bootstrap() -> dict[str, Any]:
         "QA": _get_or_create("QA", QA),
         "DevOps": _get_or_create("DevOps", DevOps),
     }
+    # Every role registers with the SelfModel in its __init__, which runs on its
+    # own after creation. Waiting for each one here means nothing that reads the
+    # registry after bootstrap (the console, `sis.admin status`) sees half an
+    # org (OMNI-250).
+    ray.get([handle.__ray_ready__.remote() for handle in handles.values()])
 
     # The CEO sets the top-level charter once (idempotent) — the goal the
     # provenance graph roots at: charter → spec → epic → story → outcome.

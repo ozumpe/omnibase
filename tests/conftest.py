@@ -8,7 +8,10 @@ candidate. Running them in this suite would only ever re-test the local
 one that needed a ``sys.path`` hack to answer.
 """
 
+import functools
 import os
+import shutil
+import subprocess
 from collections.abc import Iterator, MutableMapping
 from typing import Any
 
@@ -118,6 +121,51 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
         module = item.module.__name__.rsplit(".", 1)[-1] if item.module else ""
         if module in SERVE_MODULES or (SERVE_FIXTURES & set(item.fixturenames)):
             item.add_marker(pytest.mark.serve)
+
+
+# --- the docker sandbox (OMNI-247) ---------------------------------------------
+#
+# A test that needs docker and the sis-gauntlet image is marked `docker` and
+# calls skip_without_docker(). On a laptop without the image it skips. In CI's
+# sandbox-docker job, which builds the image and runs `-m docker
+# --require-docker`, the same missing image fails the run instead: a gate that
+# silently skips is the defect this job exists to catch.
+
+_REQUIRE_DOCKER = False
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--require-docker", action="store_true", default=False,
+        help="fail, rather than skip, a docker-marked test when docker or the "
+             "sis-gauntlet image is missing (CI's sandbox-docker job)")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    global _REQUIRE_DOCKER
+    _REQUIRE_DOCKER = bool(config.getoption("--require-docker"))
+
+
+@functools.cache
+def docker_ready() -> bool:
+    """Docker answers and the configured sandbox image is present."""
+    if shutil.which("docker") is None:
+        return False
+    from sis import config
+
+    image = str(config.get("sandbox.image"))
+    probe = subprocess.run(["docker", "image", "inspect", image], capture_output=True)
+    return probe.returncode == 0
+
+
+def skip_without_docker() -> None:
+    """Skip this test without the docker sandbox, or fail under --require-docker."""
+    if docker_ready():
+        return
+    reason = "docker or the sis-gauntlet image is not available"
+    if _REQUIRE_DOCKER:
+        pytest.fail(f"{reason}, and --require-docker is set", pytrace=False)
+    pytest.skip(reason)
 
 
 def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any) -> None:

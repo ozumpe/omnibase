@@ -42,6 +42,7 @@ from sis.fixture_builder import CALENDAR_FILE, FixtureRefused, Question, Release
 from sis.sensor_trace import Fetched, capture_lines
 
 STOCKS = "PET.WGTSTP51.W"
+UTILISATION = "PET.W_NA_YUP_R50_PER.W"   # PADD 5, the refinery-outage input (OMNI-227)
 CA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
 US = "PET.EMM_EPMRR_PTE_NUS_DPG.W"
 FETCHED = datetime.datetime(2026, 10, 15, 2, 0, tzinfo=datetime.UTC)
@@ -693,14 +694,16 @@ def test_the_drafted_calendar_covers_every_day_the_wholesale_fixture_can_show() 
     while day <= last:
         series = [SPOT] if day.weekday() < 5 else []
         series += [CA, LA, SF, US] if day.weekday() == 0 else []
-        series += [STOCKS] if day.weekday() == 4 else []
+        series += [STOCKS, UTILISATION] if day.weekday() == 4 else []
         for name in series:
             released = calendar.released(name, eia_period(day.strftime("%Y%m%d")))
             assert released is not None, (name, day)
             assert 0 <= (released.date() - day).days <= 40, (name, day, released)
         day += datetime.timedelta(days=1)
     # The irregular delays the 2021-2022 calendar's checker confirmed, again.
+    # PADD 5 utilisation is in the same report, so it has the same delay (OMNI-248).
     for series, period, on in ((STOCKS, "20220617", "2022-06-29"),
+                               (UTILISATION, "20220617", "2022-06-29"),
                                (SPOT, "20220617", "2022-06-29")):
         released = calendar.released(series, eia_period(period))
         assert released is not None and released.date().isoformat() == on

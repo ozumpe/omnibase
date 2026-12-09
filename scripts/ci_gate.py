@@ -1,9 +1,9 @@
 """CI fast path (OMNI-60): classify a PR's diff, and decide the required `test` check.
 
-`.github/workflows/ci.yml` runs lint, the fast suite and the Serve suite as
-parallel jobs, and skips all three for a docs-only PR. Two decisions make that
-safe, and both live here as pure functions so they are unit-tested rather than
-trusted to YAML expressions (``tests/test_ci_gate.py``):
+`.github/workflows/ci.yml` runs lint, the fast suite, the Serve suite and the
+docker sandbox suite as parallel jobs, and skips all four for a docs-only PR.
+Two decisions make that safe, and both live here as pure functions so they are
+unit-tested rather than trusted to YAML expressions (``tests/test_ci_gate.py``):
 
 - :func:`docs_only` — does this diff touch nothing but documentation? An
   *allowlist* of suffixes, so a file type nobody thought about runs everything.
@@ -41,7 +41,7 @@ from typing import Any
 # otherwise.
 DOCS_SUFFIXES = frozenset({".md", ".svg", ".png"})
 
-CODE_JOBS = ("lint", "fast", "serve")
+CODE_JOBS = ("lint", "fast", "serve", "sandbox-docker")
 DOCS_JOBS = ("docs",)
 
 

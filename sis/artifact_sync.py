@@ -19,6 +19,14 @@ part of each appended file starts, its first and last ``cycle_id``, its
 contracts and cost, and the carried spend at its start and now. A reader slices
 the cumulative files with it instead of reading a folder as one run.
 
+**A run starts before its loop does** (OMNI-251). The weekly run captures and
+scores EIA's week in other processes before ``main.py`` starts, so the loop's
+own start would count those appends as an earlier run's. The runner marks the
+run's start first (``python -m sis.artifact_sync mark``, and again for the
+scored series once it is fetched from the bucket), and the loop's sync starts
+from that mark, once: it consumes the file, and ignores one older than
+:data:`RUN_START_MAX_AGE`.
+
 **A sync never breaks the loop.** It returns its failure instead of raising,
 like a failed page: the dataset is what is at risk, and stopping the loop over
 a slow bucket would put the next cycle's record at risk too.
@@ -29,6 +37,7 @@ from __future__ import annotations
 import datetime
 import json
 import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
@@ -51,6 +60,11 @@ APPENDED_GLOBS = ("episodic*.jsonl", "operator_audit*.jsonl", "loop*.log")
 LOG_NAME = "episodic.jsonl"
 STATE_NAME = "episodic_state.json"
 MANIFEST_NAME = "run.json"
+# Where a run's start is marked before its loop starts (OMNI-251). Not synced.
+RUN_START_NAME = "run_start.json"
+# A mark older than this is not this run's: a loop started by hand on a box
+# whose last scheduled run never reached its loop.
+RUN_START_MAX_AGE = datetime.timedelta(hours=6)
 
 # A slow or unreachable bucket costs the loop a few seconds, not a stall.
 CONNECT_TIMEOUT_S = 5
@@ -168,12 +182,78 @@ def _read_state(runtime_dir: Path) -> dict[str, Any] | None:
 
 
 def mark_start(runtime_dir: Path, started_at: datetime.datetime) -> RunStart:
-    """What *runtime_dir* holds now, before this process's first cycle."""
+    """Where this run's records begin: the runner's mark if it left one, else now.
+
+    *started_at* is when this process started. A mark the runner recorded
+    earlier in the same run wins (OMNI-251), and is consumed.
+    """
+    marked = _take_run_start(runtime_dir, started_at)
+    if marked is not None:
+        return marked
     try:
         sizes = _appended(runtime_dir)
     except OSError:
         sizes = {}
     return RunStart(started_at, sizes, _spent(_read_state(runtime_dir)))
+
+
+def record_run_start(runtime_dir: Path, now: datetime.datetime,
+                     only: Sequence[str] = ()) -> dict[str, Any]:
+    """Mark the run's start in :data:`RUN_START_NAME`, before anything appends (OMNI-251).
+
+    With *only*, re-mark just those files in the existing mark: a file the
+    runner fetched from the bucket after marking (the scored series) holds
+    earlier runs' rows up to its size now. Without a mark to update, marks
+    every file now.
+    """
+    sizes = _appended(runtime_dir)
+    path = runtime_dir / RUN_START_NAME
+    existing = _read_json(path) if only else None
+    if isinstance(existing, dict) and isinstance(existing.get("sizes"), dict):
+        data = existing
+        data["sizes"].update({name: sizes.get(name, 0) for name in only})
+    else:
+        data = {"started_at": now.isoformat(), "sizes": sizes,
+                "spent_usd": _spent(_read_state(runtime_dir))}
+    runtime_dir.mkdir(parents=True, exist_ok=True)
+    write_text_atomic(path, json.dumps(data, indent=1, sort_keys=True) + "\n")
+    return data
+
+
+def run_start_from(data: object, now: datetime.datetime) -> RunStart | None:
+    """The run start a mark records, or None if it is malformed or not this run's. Pure."""
+    if not isinstance(data, Mapping):
+        return None
+    try:
+        started = datetime.datetime.fromisoformat(str(data.get("started_at")))
+    except ValueError:
+        return None
+    if started.tzinfo is None or not now - RUN_START_MAX_AGE <= started <= now:
+        return None
+    sizes = data.get("sizes")
+    if not isinstance(sizes, Mapping) or not all(
+            isinstance(k, str) and type(v) is int and v >= 0 for k, v in sizes.items()):
+        return None
+    return RunStart(started, dict(sizes), _number(data.get("spent_usd")))
+
+
+def _take_run_start(runtime_dir: Path, now: datetime.datetime) -> RunStart | None:
+    path = runtime_dir / RUN_START_NAME
+    data = _read_json(path)
+    if data is None:
+        return None
+    try:
+        path.unlink()   # once: a later loop on this box is another run
+    except OSError:
+        pass            # the age limit still keeps it from a later run
+    return run_start_from(data, now)
+
+
+def _read_json(path: Path) -> object:
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 
 class Uploader(Protocol):
@@ -296,3 +376,22 @@ def from_config(now: datetime.datetime | None = None) -> ArtifactSync | None:
         return None
     stamp = now or datetime.datetime.now(datetime.UTC)
     return ArtifactSync(uploader, bucket=bucket, prefix=run_prefix(stamp), started_at=stamp)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """``python -m sis.artifact_sync mark [FILE ...]``: the runner's run-start mark."""
+    import argparse
+
+    parser = argparse.ArgumentParser(prog="python -m sis.artifact_sync")
+    parser.add_argument("action", choices=("mark",))
+    parser.add_argument("only", nargs="*",
+                        help="re-mark just these files (a file fetched after the mark)")
+    args = parser.parse_args(argv)
+    data = record_run_start(RUNTIME_DIR, datetime.datetime.now(datetime.UTC), args.only)
+    marked = args.only or sorted(data["sizes"])
+    print(f"run start marked at {data['started_at']}: {', '.join(marked) or 'no files yet'}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

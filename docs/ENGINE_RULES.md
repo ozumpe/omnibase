@@ -627,7 +627,8 @@ touch the code a rule is about. History (what changed when) belongs in
   skipped CI entirely and could merge looking green with zero verification
   (what happened to #67/#68). The required status-check context is `test`.
   **Layout (OMNI-60):** `changes` classifies the diff; `lint` (ruff + mypy),
-  `fast` (default pytest) and `serve` (`-m serve -n 0`) then run as parallel
+  `fast` (default pytest), `serve` (`-m serve -n 0`) and `sandbox-docker`
+  (below) then run as parallel
   jobs, all skipped on a **docs-only PR** (only `.md`/`.svg`/`.png` —
   an allowlist, so anything else runs everything), which runs `docs`
   (`pytest -m docs`: the tests that read the repo's Markdown) instead. `test`
@@ -642,6 +643,12 @@ touch the code a rule is about. History (what changed when) belongs in
   that `importorskip`s duckdb or panel would otherwise pass as skipped.
   `tests/test_ci_groups.py` fails when a test skips without a package only an
   uninstalled group brings.
+  **Docker sandbox (OMNI-247):** `sandbox-docker` builds `Dockerfile.gauntlet`
+  and runs `pytest -m docker -n 0 --require-docker`. A test that needs the
+  image is marked `docker` and calls `tests.conftest.skip_without_docker()`: it
+  skips on a laptop without the image and fails in that job, so the sandbox a
+  real proposer requires is exercised on every code PR. The layout test flags
+  an unmarked docker test or a private docker probe.
 - Commit-lint (`.github/workflows/commit-lint.yml`): every non-merge commit newly
   introduced by a PR needs an `OMNI-N` key or a `No-Ticket:` trailer — the
   server-side backstop for the Jira-key convention above, for when
