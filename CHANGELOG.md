@@ -18,6 +18,12 @@ release renames that heading to the new tag.
   an `operator` field: `github:<login>` for a console save by a signed-in
   user, else `local:<account>` (`sis.admin`, `contract_author promote`, a
   console served without sign-in). Older entries read back with it empty.
+- OMNI-70 (L22): a cycle that ends `qa_rejected`, `canary_rejected` or
+  neutral after its PR opened closes that PR, never merging it, with a
+  comment giving the outcome (`VersionControl.close_pr`, refused for a PR
+  outside the loop's `feature/` branches). The next start no longer holds
+  the loop on its own rejected PR. A failed close is logged as a warning,
+  and the hold still catches the PR. The result carries `pr_closed`.
 - OMNI-251 (L82): the weekly run marks its start before the EIA capture
   (`python -m sis.artifact_sync mark`, and again for the scored series once
   it is fetched), and `run.json` counts from that mark. The capture's scored

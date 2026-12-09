@@ -821,6 +821,14 @@ in `CHANGELOG.md`):
   Deliberately not in `bootstrap()`, which tools that never start a cycle also
   call. The real GitHub adapter also keeps the pending PR in the episodic
   state, checked at boot (OMNI-126).
+- **It closes a PR it did not verify** (OMNI-70): a cycle that ends
+  `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
+  PR with a comment giving the outcome (`org.close_unverified_pr`,
+  `VersionControl.close_pr`), so the next start does not hold on it. Closing
+  never merges; a person can reopen the PR. The adapters refuse to close a PR
+  outside the loop's `feature/` branches. An `error` outcome leaves its PR
+  open for a person. A failed close is a warning, and the hold above still
+  catches the PR.
 - **A feature is planned once and survives a restart** (OMNI-135): its spec
   page, epic and story are reused until its PR opens (`CTO.open_plan`). Each
   step's commit carries trailers (`feature.step_message`), and a restarted

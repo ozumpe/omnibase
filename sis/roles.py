@@ -1701,8 +1701,9 @@ class DevOps(Role):
         The version-control system is the source of truth for what awaits a
         human. OMNI-126's record of the pending PR is a file on the box, and a
         rebuilt box started without it: ``testrun`` #14 opened next to #13,
-        from the same base, on 2026-09-29. A feature PR that QA did not approve
-        is open with no hold at all. Both end here, before the next cycle.
+        from the same base, on 2026-09-29. Such a PR ends here, before the next
+        cycle. A PR its own cycle did not verify is closed by that cycle
+        (``org.close_unverified_pr``); one whose close failed ends here too.
 
         None when something is already held, or nothing of the loop's is open.
         Otherwise :meth:`adopt_pending`'s outcome, plus ``open``: every such PR,
