@@ -43,7 +43,12 @@ from typing import IO, TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
 from sis import config, sensor_trace
-from sis.adapters import InMemoryTelemetry, SimSensor, require_loop_pr, require_writable_branch
+from sis.adapters import (
+    InMemoryTelemetry,
+    SimSensor,
+    require_loop_pr,
+    require_writable_branch,
+)
 from sis.clock import Clock, WallClock, parse_event_time
 from sis.paths import SENSOR_TRACES_DIR
 from sis.ports import (

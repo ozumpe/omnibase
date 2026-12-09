@@ -176,7 +176,7 @@ def require_loop_pr(pr: PullRequest) -> None:
 
 
 class InMemoryVersionControl:
-    """GitHub stand-in. Refuses to commit to protected base branches and to merge PRs (human gate)."""
+    """GitHub stand-in. Refuses commits to protected base branches and PR merges (human gate)."""
 
     def __init__(self, telemetry: InMemoryTelemetry, *, default_base: str = "develop") -> None:
         self._branches: dict[str, Branch] = {}
