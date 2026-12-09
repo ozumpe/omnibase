@@ -1154,6 +1154,52 @@ def ensure_sandbox_ready() -> None:
         )
     if sandbox_mode() == "docker":
         _container_user()  # refuses root here, before a cycle does any work
+        image = str(config.get("sandbox.image"))
+        fault = image_pin_fault(_image_label(image), _pinned_requirements(), image)
+        if fault is not None:
+            raise RuntimeError(fault)
+
+
+# The docker sandbox's gate tools, hash-locked from poetry.lock, and the label
+# Dockerfile.gauntlet gives the image naming that file's sha256 (OMNI-83, L38).
+GAUNTLET_REQUIREMENTS = PROJECT_ROOT / "gauntlet-requirements.txt"
+IMAGE_PIN_LABEL = "sis.gauntlet.requirements"
+
+
+def image_pin_fault(label: str | None, expected: str, image: str) -> str | None:
+    """Why the sandbox image's gate tools are not the pinned ones, or None. Pure.
+
+    *label* is the image's pin label: None when the image could not be
+    inspected (missing, or docker not answering), which is left to
+    :func:`probe_sandbox` to report; empty when the image has no label, as one
+    built before the pins does. Either way an image whose tools may differ from
+    ``poetry.lock`` is refused before it judges anything.
+    """
+    if label is None or label == expected:
+        return None
+    had = f"pins {label[:12]}" if label else "no pins"
+    return (f"the sandbox image {image} was built with {had}, not the gate tools "
+            f"gauntlet-requirements.txt pins ({expected[:12]}); rebuild it: "
+            "docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .")
+
+
+def _pinned_requirements() -> str:
+    return hashlib.sha256(GAUNTLET_REQUIREMENTS.read_bytes()).hexdigest()
+
+
+@functools.cache
+def _image_label(image: str) -> str | None:
+    """The image's pin label, asked once per process; None if not inspectable."""
+    fmt = f'{{{{ index .Config.Labels "{IMAGE_PIN_LABEL}" }}}}'
+    try:
+        done = subprocess.run(["docker", "image", "inspect", "--format", fmt, image],
+                              capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if done.returncode != 0:
+        return None
+    label = done.stdout.strip()
+    return "" if label == "<no value>" else label
 
 
 def _timed_out(result: subprocess.CompletedProcess[str], gate: str) -> Result | None:

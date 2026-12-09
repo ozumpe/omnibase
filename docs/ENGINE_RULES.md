@@ -532,7 +532,8 @@ touch the code a rule is about. History (what changed when) belongs in
     L43), settings/secrets, **the configuration
     (`sis/config.py` + `config.yml`, OMNI-27)**, the adapters,
     what a Serve replica runs and with which environment (`sis/serve_cloud.py`,
-    `sis/serving.py`, OMNI-243), `Dockerfile.gauntlet`, and the policy itself.
+    `sis/serving.py`, OMNI-243), `Dockerfile.gauntlet` and its
+    `gauntlet-requirements.txt` (OMNI-83), and the policy itself.
   - STRICT (off-limits unless `policy.allow_strict_changes` /
     `SIS_ALLOW_STRICT_CHANGES=1`, then needs human approval + justification +
     passing checks): all other engine code.
@@ -781,6 +782,13 @@ touch the code a rule is about. History (what changed when) belongs in
   --reason "..."` (OMNI-61) — acts on the live CEO, audited to
   `runtime/operator_audit.jsonl`. `pause` idles the loop without tripping anything.
 - Docker sandbox image: `docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .`
+  It installs the gate tools (mypy, pytest, hypothesis and what they need) from
+  `gauntlet-requirements.txt`, hash-locked from `poetry.lock` (OMNI-83). After
+  `poetry lock` moves one of them, run `poetry run python
+  scripts/gauntlet_requirements.py` (`tests/test_gauntlet_requirements.py` fails
+  until you do) and rebuild the image. The image carries the file's sha256 as
+  a label (`gauntlet.IMAGE_PIN_LABEL`), and `gauntlet.ensure_sandbox_ready`
+  refuses an image built from other pins, or from none.
 - Confluence specs/docs live in the **"Software Development" (SD)** space (Atlassian MCP,
   cloudId `760ca470-0091-4601-9704-a56633b5e9b6`): Architecture, Validation Gauntlet,
   Codebase Guide, Guardrails & Operations, Milestone Roadmap, Risks & Next Steps.

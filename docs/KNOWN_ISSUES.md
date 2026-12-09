@@ -41,11 +41,6 @@ None open.
   DevOps restart — leaving Serve's green attached, or "promoting" only in
   bookkeeping with nothing changing online. Fix: make the fallback loud.
 
-- [OMNI-83] **L38** — `Dockerfile.gauntlet` installs `mypy`/`pytest`/`hypothesis`
-  unpinned, so the docker sandbox's gate toolchain can drift from
-  `poetry.lock` (and thus from what CI and the subprocess sandbox actually
-  run) whenever the image is rebuilt. Fix: pin from an exported, hash-locked
-  requirements file; check the pin at `ensure_sandbox_ready()` time.
 - [OMNI-85] **L41** — `commit-lint` exempts any commit whose subject starts with
   `fixup!`/`squash!` from needing an OMNI key or `No-Ticket:` trailer, on the
   assumption they're rebased away before merge — nothing enforces that
@@ -159,6 +154,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `gauntlet-requirements.txt`, hash-locked from `poetry.lock`, and the gauntlet refuses an image built from other pins
 - [OMNI-141] **L58** — `test_fast_on_typical_inputs_but_slower_in_total_is_rejected` (and OMNI-274's full cycle) came out `inconclusive` under `-n auto`, which oversubscribes the benchmark's CPUs; such tests are now marked `timing` and run serially
 - [OMNI-81] **L36** — `scripts/aws_secret.py` uploaded a run's secrets whose Confluence spaces pointed at the real `SD` docs space
 - [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrote a same-title page without approval, even one a person had edited

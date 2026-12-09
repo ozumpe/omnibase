@@ -140,6 +140,7 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     "sis/config.py",
     "config.yml",
     "Dockerfile.gauntlet",    # the sandbox image
+    "gauntlet-requirements.txt",  # the image's pinned gate tools (OMNI-83)
 )
 
 # Whole *directories* the loop must never write, matched by path prefix.

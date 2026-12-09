@@ -60,7 +60,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pinned `gauntlet-requirements.txt`, and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.
@@ -84,7 +84,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
   - a docs-only PR (only `.md`/`.svg`/`.png`) runs just `docs`;
   - `test` aggregates them and is the required check.
 - **A test that reads repo Markdown must be marked `docs`.** A test that needs the sandbox image is marked `docker` and calls `skip_without_docker()`.
-- After any `pyproject.toml` change, run `poetry lock`.
+- After any `pyproject.toml` change, run `poetry lock`, then `scripts/gauntlet_requirements.py` (the docker sandbox's pins).
 - Cutting a release:
   - bump `pyproject.toml`'s version and the infra `repo_ref` defaults (`tests/test_release_ref.py` pins them);
   - add the CHANGELOG section;

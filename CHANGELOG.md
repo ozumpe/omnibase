@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-83 (L38): the docker sandbox image installs its gate tools (mypy,
+  pytest, hypothesis and their dependencies) from `gauntlet-requirements.txt`,
+  generated from `poetry.lock` by `scripts/gauntlet_requirements.py` and
+  installed with `pip --require-hashes --no-deps`, instead of `>=` ranges. The
+  image is labelled with the file's sha256 and `ensure_sandbox_ready` refuses
+  an image built from other pins: rebuild an older image before the next
+  docker run.
 - OMNI-269: `python -m sis.viewer` asks its predictor (merged, model-written
   code) in the docker sandbox whenever docker and the image are there, and
   warns when it runs in the subprocess sandbox instead. A docker-marked test
