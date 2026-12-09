@@ -147,6 +147,10 @@ class EpisodicEvent:
     # True or False on every cycle row since; None on older rows and on
     # records that are not cycles, where sis.holdout falls back to the reason.
     resubmitted: bool | None = None
+    # The model-error firings a retrain acted on, comma-separated
+    # ``trigger@counted-through date`` keys (OMNI-252): what lets a new box
+    # skip a firing an earlier box already acted on. None for every other record.
+    trigger_firings: str | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -419,7 +423,7 @@ _DUCK_TYPES: dict[str, str] = {
     "holdout_digest": "VARCHAR",
     "baseline_sha": "VARCHAR",
     "trigger": "VARCHAR", "trigger_mae": "DOUBLE", "trigger_basis": "VARCHAR",
-    "resubmitted": "BOOLEAN",
+    "resubmitted": "BOOLEAN", "trigger_firings": "VARCHAR",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 

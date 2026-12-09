@@ -57,7 +57,7 @@ class _Run:
         trigger = loop.model_error_trigger(
             lambda: list(shown), budget=budget, floor=floor, window_weeks=window,
             title="t", body="b", page=lambda title, _: self.error_pages.append(title),
-            may_start=brake.may_start)
+            may_start=brake.may_start, acted=brake.acted())
 
         def poll() -> loop.Tick:
             shown.append(pending.pop(0))
@@ -118,6 +118,46 @@ def test_a_reset_lets_retraining_start_again(tmp_path: pathlib.Path) -> None:
     futility.reset(run.store, C, "added the refinery-outage signal by hand")
     run.drive([0.30] * 4)
     assert len(run.cycles) == RULE.retrains + 1
+
+
+def test_a_new_box_does_not_act_again_on_a_firing_an_earlier_box_acted_on(
+        tmp_path: pathlib.Path) -> None:
+    # OMNI-252 (L79): each weekly AWS run is a new process on a new box, and the
+    # scored series survives between them. A firing that still stands, with no
+    # new evidence, started another paid cycle and another page every week.
+    run = _Run(tmp_path)
+    run.drive([0.30] * 4)                 # this week's box: the breach fires once
+    assert len(run.cycles) == 1 and len(run.error_pages) == 1
+    run.drive([0.30] * 4)                 # next week's box, no new scored week
+    assert len(run.cycles) == 1, "a new box re-acted on the same standing firing"
+    assert len(run.error_pages) == 1
+    run.drive([0.30] * 8)                 # four new weeks of breach: a new firing
+    assert len(run.cycles) == 2
+    assert [r.cycle_id for r in futility.retrains(run.store.events(), C, "b1")] == [
+        "spec-1", "spec-2"]
+
+
+def test_the_recorded_firing_is_the_one_the_trigger_keys_on(tmp_path: pathlib.Path) -> None:
+    run = _Run(tmp_path)
+    run.drive([0.30] * 4)
+    through = (START + datetime.timedelta(weeks=3)).date().isoformat()
+    assert loop.RetrainBrake(run.guard, C, "b1").acted() == frozenset(
+        {f"error_budget@{through}"})
+    # Another basis, or a reset, does not inherit it: a new input may fix it.
+    assert loop.RetrainBrake(run.guard, C, "b2").acted() == frozenset()
+    futility.reset(run.store, C, "added an input by hand")
+    assert loop.RetrainBrake(run.guard, C, "b1").acted() == frozenset()
+
+
+def test_firing_keys_from_evidence_match_the_decisions() -> None:
+    from sis import model_error
+
+    budget, floor, window = loop.model_error_rules(SETTINGS)
+    fired = model_error.standing(model_error.replay(_series([0.30] * 4), budget, floor,
+                                                    window_weeks=window))
+    work = loop.model_error_work(fired, title="t", body="b")
+    assert work is not None
+    assert loop.work_firings(work) == tuple(loop.firing_key(d) for d in fired)
 
 
 def test_evidence_mae_prefers_the_error_budget_window() -> None:

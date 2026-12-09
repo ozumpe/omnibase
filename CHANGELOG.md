@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-252 (L83): a model-error firing is acted on once across boxes. Each
+  `retrain_started` record names the firings it acted on (new episodic field
+  `trigger_firings`), and `main.py` seeds the trigger with those
+  (`RetrainBrake.acted`), on the same basis since the last futility reset. A
+  weekly box with no new breach no longer starts another paid cycle or pages
+  again on last week's evidence.
 - OMNI-80 (L35): on a duplicate title, `ConfluenceDocumentStore.create_page`
   only refreshes a page whose latest version the engine's own Atlassian account
   wrote. A page someone else edited last, or whose last editor can't be read,
