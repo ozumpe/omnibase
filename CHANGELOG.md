@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-86 (L42): the SLO gate no longer lets a memoising candidate answer its
+  timed calls from a cache. It made a warm-up call on the first input and
+  re-timed the same input up to `max_repeats` times, so a candidate 20 ms per
+  call passed a 5 ms budget. Each round is now a fresh sandbox process with a
+  fresh scratch that times each distinct input once, with no warm-up, starting
+  the workload at the next input each round; the best over rounds is judged,
+  and a round runs only while some input has no run under budget.
 - OMNI-273: no AWS account ID and no personal email in the repository. The
   scheduled runner's IAM policy is now
   `infra/aws/scheduled_runner_policy.template.json` with `${account_id}`;

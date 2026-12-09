@@ -45,7 +45,7 @@ gauntlet → canary → human merge → promote/rollback → log → circuit bre
 ## Hard rules
 Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **Generated code never runs in the main process.** Every gate is sandboxed (`SIS_SANDBOX=subprocess|docker`). A real proposer requires docker.
-- **No gate shares a process with the candidate it judges, except SLO** (L42, OMNI-86). Harnesses run on the host and call a `SandboxWorker` over JSON.
+- **No gate shares a process with the candidate it judges, except SLO** (which times no input twice in one process, OMNI-86). Harnesses run on the host and call a `SandboxWorker` over JSON.
 - **A Serve replica never runs its candidate.** It forwards to a sandbox worker. `--canary serve` stays refused with any non-stub proposer until a human lifts it (OMNI-49).
 - **The contract picks the gates** (`Contract.gate_profile()`):
   - Class 1 (make it faster): syntax → no-op → mypy → interface → acceptance → invariants → backtest → differential + paired benchmark.

@@ -47,11 +47,6 @@ None open.
   assumption, so a `--no-verify` commit titled `fixup! ...` can reach
   `develop` with neither. Fix: fail on a `fixup!`/`squash!` subject reaching
   CI instead of exempting it.
-- [OMNI-86] **L42** — The SLO gate (`sis/slo.py`) replays a fixed workload the same way
-  the pre-OMNI-41 benchmark did, and has the same memoisation hole (noted in
-  the OMNI-41 Resolved entry below, previously without an ID). No shipped
-  contract declares an SLO yet, so this is latent. Fix: apply the OMNI-41
-  fresh-input design here too before any contract ships an SLO.
 - [OMNI-87] **L43** — CLAUDE.md's Hard Rules describe "cost/brakes" as one FORBIDDEN
   unit, but only `sis/cost.py` (spend accounting) actually is; the
   breaker/threshold decision logic (`evaluate_brakes`, `failure_weight`,
@@ -154,6 +149,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-86] **L42** — The SLO gate's warm-up call and repeated runs of the same input let a memoising candidate answer its timed calls from a cache; each round is now a fresh process and scratch that times each distinct input once
 - [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `gauntlet-requirements.txt`, hash-locked from `poetry.lock`, and the gauntlet refuses an image built from other pins
 - [OMNI-141] **L58** — `test_fast_on_typical_inputs_but_slower_in_total_is_rejected` (and OMNI-274's full cycle) came out `inconclusive` under `-n auto`, which oversubscribes the benchmark's CPUs; such tests are now marked `timing` and run serially
 - [OMNI-81] **L36** — `scripts/aws_secret.py` uploaded a run's secrets whose Confluence spaces pointed at the real `SD` docs space
