@@ -194,3 +194,86 @@ def test_a_tool_turn_is_sent_back_as_the_sdk_returned_it(monkeypatch) -> None:  
     assert sent["tool_choice"] == {"type": "none"}
     first = sent["messages"][0]  # type: ignore[index]
     assert first["content"][-1]["cache_control"] == {"type": "ephemeral"}
+
+
+class _Lost(Exception):
+    """Like the SDK's APIConnectionError: no HTTP status, the answer never arrived."""
+
+
+class _Status(Exception):
+    """Like the SDK's APIStatusError: the request was answered with *status_code*."""
+
+    def __init__(self, status_code: int) -> None:
+        super().__init__(f"HTTP {status_code}")
+        self.status_code = status_code
+
+
+def _sdk(monkeypatch, *, create=None, final=None):  # type: ignore[no-untyped-def]
+    """A fake ``anthropic`` module whose create() or stream's final message raise."""
+    import sys
+    from types import SimpleNamespace
+
+    class _Stream:
+        def __enter__(self) -> _Stream:
+            return self
+
+        def __exit__(self, *exc: object) -> None:
+            return None
+
+        def get_final_message(self) -> None:
+            assert final is not None
+            raise final
+
+    def _create(**kw):  # type: ignore[no-untyped-def]
+        assert create is not None
+        raise create
+
+    fake = SimpleNamespace(Anthropic=lambda: SimpleNamespace(
+        messages=SimpleNamespace(create=_create, stream=lambda **kw: _Stream())))
+    monkeypatch.setitem(sys.modules, "anthropic", fake)
+
+
+@pytest.mark.parametrize("error", [_Lost("connection reset mid-stream"),
+                                   _Status(200)])  # an error event inside a 200 stream
+def test_a_stream_lost_midway_is_charged_its_worst_case(monkeypatch, error) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-267: the call raised, so nothing was charged and the spend brakes
+    # undercounted a call that had already generated tokens.
+    _sdk(monkeypatch, final=error)
+    client = llm.AnthropicClient("claude-opus-4-8")
+    with pytest.raises(llm.LLMCallFailed) as raised:
+        client.complete(system="s" * 4000, user="u" * 2000, max_tokens=32000)
+    failed = raised.value
+    assert failed.__cause__ is error, "the SDK's error stays readable"
+    assert failed.model == "claude-opus-4-8"
+    _, out_price = cost.price("claude-opus-4-8")
+    assert failed.cost_usd >= 32000 * out_price / 1_000_000, "the whole output limit"
+    assert failed.cost_usd < 1.0
+    assert "charged" in str(failed)
+
+
+def test_a_lost_one_shot_call_and_a_lost_tool_turn_are_charged(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    _sdk(monkeypatch, create=_Lost("read timed out"))
+    client = llm.AnthropicClient("claude-opus-4-8")
+    with pytest.raises(llm.LLMCallFailed) as one_shot:
+        client.complete(system="s", user="u", max_tokens=8000)
+    with pytest.raises(llm.LLMCallFailed) as turn:
+        client.converse(system="s", messages=[{"role": "user", "content": "go"}],
+                        tools=[{"name": "run_python"}], max_tokens=8000, allow_tools=True)
+    assert one_shot.value.cost_usd > 0 and turn.value.cost_usd > 0
+
+
+@pytest.mark.parametrize("status", [400, 401, 429, 529])
+def test_a_request_refused_with_an_error_status_is_not_charged(monkeypatch, status) -> None:  # type: ignore[no-untyped-def]
+    # Refused before any token was generated: the SDK's own error, uncharged.
+    refused = _Status(status)
+    _sdk(monkeypatch, create=refused)
+    with pytest.raises(_Status) as raised:
+        llm.AnthropicClient("claude-opus-4-8").complete(system="s", user="u", max_tokens=8000)
+    assert raised.value is refused
+
+
+def test_the_worst_case_covers_every_request_byte_and_the_output_limit() -> None:
+    request = {"max_tokens": 1000, "system": "x" * 3000}
+    in_price, out_price = cost.price("claude-opus-4-8")
+    bound = llm.worst_case_usd(request, "claude-opus-4-8")
+    assert bound >= (3000 * 1.25 * in_price + 1000 * out_price) / 1_000_000

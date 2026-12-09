@@ -269,7 +269,8 @@ def main(argv: list[str] | None = None) -> int:
     print(f"staged {staged.name}: {len(built)} episodes in {staged.directory}")
     if skipped:
         print(f"skipped {len(skipped)} week(s), each already known when the question about "
-              f"it would be asked (listed in the README): {', '.join(skipped)}")
+              f"it would be asked, or withdrawn by the publisher since (listed in the "
+              f"README): {', '.join(skipped)}")
     if fixture.private:
         print(f"private: after promotion, upload specs/{staged.name}/private/ to the "
               f"artifacts bucket (docs/SENSOR_RUNBOOK.md); git keeps only "

@@ -27,8 +27,12 @@ never start a second streak. Firing resets the streak, so a long breach
 starts one cycle per ``windows`` fresh windows. **Too few samples is never a breach**:
 a window with fewer scored weeks than the rule's minimum is healthy, the safe
 direction, as an empty ``live_metrics`` window is for the SLO trigger. Skipped
-weeks (nothing to compare with, a next week already known, a failed answer)
-never count: they carry no error.
+weeks (nothing to compare with, a next week already known) never count: they
+carry no error. **A failed week is not a skipped one** (OMNI-265): a window in
+which the predictor failed (raised, timed out, answered no number) on at least
+half the weeks it was asked, and at least the minimum in all, is over the
+error budget, so a twin that starts crashing cannot hide behind its last
+healthy weeks.
 
 Thresholds are per actor (D9), so every one is an argument; nothing here has a
 default threshold. Pure: no Ray, no clock, no I/O. Reading the series and
@@ -42,7 +46,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
-from sis.prediction_error import Step, skill
+from sis.prediction_error import Step, failed, skill
 
 
 class Trigger(StrEnum):
@@ -59,6 +63,7 @@ class WindowStats:
     mae: float | None              # the model's MAE over the scored weeks
     paired: int                    # weeks with both a model and a climatology error
     skill: float | None            # skill against climatology over the paired weeks
+    failed: int = 0                # weeks the predictor failed to answer
 
 
 def window_stats(steps: Sequence[Step]) -> WindowStats:
@@ -70,7 +75,8 @@ def window_stats(steps: Sequence[Step]) -> WindowStats:
     climatology_paired = sum(c for _, c in pairs) / len(pairs) if pairs else None
     return WindowStats(weeks=len(steps), scored=len(errors),
                        mae=sum(errors) / len(errors) if errors else None,
-                       paired=len(pairs), skill=skill(model_paired, climatology_paired))
+                       paired=len(pairs), skill=skill(model_paired, climatology_paired),
+                       failed=sum(1 for step in steps if failed(step)))
 
 
 def latest_window(steps: Sequence[Step], weeks: int) -> tuple[Step, ...]:
@@ -141,7 +147,15 @@ class Decision:
 
 
 def budget_in_breach(stats: WindowStats, rule: BudgetRule) -> tuple[bool, str]:
-    """Is this one window over the actor's error budget, and why. Pure."""
+    """Is this one window over the actor's error budget, and why. Pure.
+
+    A predictor that failed at least half the weeks it was asked, over at
+    least the minimum, is over budget whatever its other weeks' errors.
+    """
+    asked = stats.scored + stats.failed
+    if stats.failed and asked >= rule.min_scored and 2 * stats.failed >= asked:
+        return True, (f"the predictor failed {stats.failed} of {asked} week(s) it was "
+                      "asked, so it is not fit for purpose")
     if stats.scored < rule.min_scored or stats.mae is None:
         return False, (f"{stats.scored} scored week(s), fewer than the "
                        f"{rule.min_scored} the error budget needs")

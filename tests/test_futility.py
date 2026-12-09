@@ -130,6 +130,28 @@ def test_worst_weeks_take_each_weeks_latest_revision() -> None:
     assert [(w.week, w.error) for w in worst] == [("2026-01-12", -0.5), ("2026-01-26", 0.2)]
 
 
+
+def test_worst_weeks_are_one_predictors_for_one_contract() -> None:
+    # OMNI-270: rows of every predictor were ranked together, so a retired
+    # predictor's large errors (or another contract's) were paged as the
+    # weeks the current model gets wrong.
+    def row(week: str, error: float, predictor: str, ts: str,
+            contract: str = "c") -> ScoredWeek:
+        return ScoredWeek(target="T", predictor=predictor, capture="x", week=week, at=week,
+                          next_week=week, predicted=1.0, actual=1.0, actual_known_at=None,
+                          error=error, climatology=None, climatology_error=None, skill=None,
+                          ts=ts, contract=contract)
+    rows = [row("2026-01-05", 3.0, "old", "2026-01-06"),
+            row("2026-01-12", 2.0, "old", "2026-01-13"),
+            row("2026-01-05", 0.3, "new", "2026-02-01"),
+            row("2026-01-12", -0.4, "new", "2026-02-01"),
+            row("2026-01-19", 9.0, "else", "2026-03-01", contract="other")]
+    worst = futility.worst_weeks(rows, "T", k=2, contract="c")
+    assert [(w.predictor, w.week) for w in worst] == [("new", "2026-01-12"),
+                                                      ("new", "2026-01-05")]
+    assert "predictor new" in futility.page_body(
+        futility.Verdict(stop=True, newly=True, streak=0, reason="stopped"), worst)
+
 # --- the trigger, driven by a canned series --------------------------------------
 
 
@@ -159,7 +181,7 @@ def test_the_trigger_starts_n_retrains_then_pages_once_and_stops(tmp_path: pathl
     store.append_scored([ScoredWeek(
         target="T", predictor="p", capture="x", week="2026-10-05T00:00:00-04:00", at="",
         next_week="", predicted=5.0, actual=4.2, actual_known_at=None, error=0.8,
-        climatology=None, climatology_error=None, skill=None)])
+        climatology=None, climatology_error=None, skill=None, contract=C)])
     did = _drive(guard, [0.30, 0.30, 0.31, 0.30, 0.29, 0.30])
     assert did == ["started"] * 3 + ["stopped"] * 3
     pages = notifier.sent()

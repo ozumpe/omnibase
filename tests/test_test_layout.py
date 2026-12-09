@@ -274,3 +274,57 @@ def test_commit_lint_lets_only_this_repos_release_pr_through() -> None:
     condition = " ".join(lines[at:at + 2])  # the if spans two lines
     assert '"$BASE_REF" = "main"' in condition
     assert '"$HEAD_REPO" = "$THIS_REPO"' in condition
+
+
+# --- OMNI-141 (L58) and OMNI-274: benchmark timing runs serially ---------------
+#
+# A verdict that rests on a real benchmark is only as good as the CPUs it was
+# timed on. Under `-n auto` every xdist worker starts two benchmark workers, so
+# the default run oversubscribes the box about 3x by construction: a rejection
+# came out `inconclusive` instead of `no improvement` (L58), and a full cycle
+# that should reach the merge gate came out `inconclusive` (OMNI-274). Those
+# tests are marked `timing`, left out of the parallel run, and run serially.
+
+# Tests a parallel run has made flaky, by the ticket that saw it.
+TIMING_FLAKES = {
+    "OMNI-141": ("test_adversarial", "test_fast_on_typical_inputs_but_slower_in_total_is_rejected"),
+    "OMNI-274": ("test_org", "test_full_cycle_reaches_human_merge_gate"),
+    "OMNI-141 (comment of 2026-12-04)": (
+        "test_gauntlet", "test_improvement_over_provided_baseline_passes"),
+}
+
+
+def _marks_of(module: str, test: str) -> set[str]:
+    import importlib
+
+    mod = importlib.import_module(f"tests.{module}")
+    marks = list(getattr(mod, "pytestmark", []))
+    marks += getattr(getattr(mod, test), "pytestmark", [])
+    return {mark.name for mark in marks}
+
+
+def test_the_timing_marker_is_registered() -> None:
+    markers = _pytest_config()["markers"]
+    assert isinstance(markers, list)
+    assert any(str(m).startswith("timing:") for m in markers)
+
+
+def test_the_default_run_excludes_the_timing_marker() -> None:
+    addopts = str(_pytest_config()["addopts"])
+    assert "not timing" in addopts
+
+
+def test_ci_runs_the_timing_tests_serially_in_the_fast_job() -> None:
+    """Excluded by default, so without this step they would run nowhere."""
+    fast = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "fast")
+    line = next((ln for ln in fast.splitlines() if "-m \"timing" in ln), None)
+    assert line is not None, "the fast job must run the timing-marked tests"
+    assert "-n 0" in line and "no:xdist" not in line
+
+
+@pytest.mark.parametrize("ticket", sorted(TIMING_FLAKES))
+def test_the_tests_a_parallel_run_made_flaky_are_marked_timing(ticket: str) -> None:
+    module, test = TIMING_FLAKES[ticket]
+    assert "timing" in _marks_of(module, test), (
+        f"{module}::{test} ({ticket}) judges a real benchmark; mark it "
+        "@pytest.mark.timing so it runs serially")

@@ -283,3 +283,24 @@ def test_the_last_call_reports_its_tokens_and_limit(monkeypatch) -> None:  # typ
     monkeypatch.setenv("SIS_PROPOSER", "stub")
     proposer.propose("def sum_of_divisors(n: int) -> int: ...", 0.001)
     assert proposer.last_usage() is None, "the stub calls no model"
+
+
+def test_a_call_lost_midway_is_charged_to_the_proposal(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-267: the cycle's error path charges last_cost_usd(), which stayed
+    # $0.00 when the call raised.
+    from sis import llm
+
+    lost = llm.LLMCallFailed("lost", cost_usd=0.42, model="m")
+
+    class _Lost:
+        model = "m"
+
+        def complete(self, *, system: str, user: str, max_tokens: int) -> llm.LLMResponse:
+            raise lost
+
+    monkeypatch.setenv("SIS_PROPOSER", "claude")
+    monkeypatch.setattr(llm, "get_llm_client", lambda *a, **k: _Lost())
+    with pytest.raises(llm.LLMCallFailed):
+        proposer.propose("def sum_of_divisors(n: int) -> int: ...", 0.001)
+    assert proposer.last_cost_usd() == 0.42
+    assert proposer.last_model() == "m"

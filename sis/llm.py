@@ -15,7 +15,8 @@ work identically regardless of vendor.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import json
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
@@ -28,6 +29,65 @@ DEFAULT_ANTHROPIC_MODEL = "claude-opus-4-8"
 # call (it expects one that long to run past ten minutes). The proposer's
 # first call stays below this and is sent as before; a longer one streams.
 STREAMING_ABOVE = 20000
+
+
+class LLMCallFailed(RuntimeError):
+    """A call that failed once it may have been billed (OMNI-267).
+
+    The connection was lost, timed out, or the stream broke after the request
+    was sent, so the provider may have generated, and billed, tokens nobody
+    saw. ``cost_usd`` is the most the call can have cost; the caller charges
+    it, so the spend brakes never count such a call as free. The provider's
+    own error is the ``__cause__``.
+    """
+
+    def __init__(self, message: str, *, cost_usd: float, model: str) -> None:
+        super().__init__(message)
+        self.cost_usd = cost_usd
+        self.model = model
+
+
+def refused_before_billing(exc: BaseException) -> bool:
+    """Whether *exc* is the provider refusing the request with an error status. Pure.
+
+    A request answered with an HTTP status of 400 or more generated nothing.
+    Anything else may have been billed: a lost connection or a timeout carries
+    no status, and an error event inside a stream arrives with the stream's 200.
+    """
+    status = getattr(exc, "status_code", None)
+    return isinstance(status, int) and status >= 400
+
+
+def worst_case_usd(request: Mapping[str, Any], model: str) -> float:
+    """The most a call sending *request* can cost on *model*. Pure.
+
+    Each input token is at least one byte of the request as JSON, billed at the
+    cache-write rate (the dearest), and the output runs to ``max_tokens``.
+    """
+    from sis.cost import price
+
+    in_price, out_price = price(model)
+    size = len(json.dumps(request, default=str).encode())
+    return (size * 1.25 * in_price + int(request["max_tokens"]) * out_price) / 1_000_000
+
+
+def _send(client: Any, request: dict[str, Any], model: str) -> Any:
+    """Send *request*, streamed if it must be; a call lost after sending raises
+    :class:`LLMCallFailed` with its worst-case cost (OMNI-267)."""
+    try:
+        if needs_streaming(int(request["max_tokens"])):
+            # The SDK refuses a non-streaming call this long (OMNI-219): the
+            # retry of a cut-off proposal. The final message is the same object.
+            with client.messages.stream(**request) as stream:
+                return stream.get_final_message()
+        return client.messages.create(**request)
+    except Exception as exc:
+        if refused_before_billing(exc):
+            raise
+        worst = worst_case_usd(request, model)
+        raise LLMCallFailed(
+            f"the {model} call failed after it was sent ({type(exc).__name__}: {exc}); "
+            f"charged its worst case, ${worst:.4f}", cost_usd=worst, model=model) from exc
 
 
 def needs_streaming(max_tokens: int) -> bool:
@@ -157,13 +217,7 @@ class AnthropicClient:
                      "cache_control": {"type": "ephemeral"}}],
             messages=[{"role": "user", "content": user}],
         )
-        if needs_streaming(max_tokens):
-            # The SDK refuses a non-streaming call this long (OMNI-219): the
-            # retry of a cut-off proposal. The final message is the same object.
-            with client.messages.stream(**request) as stream:
-                message = stream.get_final_message()
-        else:
-            message = client.messages.create(**request)
+        message = _send(client, request, self.model)
         text = "".join(block.text for block in message.content if block.type == "text")
         return LLMResponse(
             text=text, cost_usd=cost_from_usage(message.usage, self.model), model=self.model,
@@ -191,11 +245,7 @@ class AnthropicClient:
             tools=tools,
             tool_choice={"type": "auto" if allow_tools else "none"},
         )
-        if needs_streaming(max_tokens):
-            with client.messages.stream(**request) as stream:
-                message = stream.get_final_message()
-        else:
-            message = client.messages.create(**request)
+        message = _send(client, request, self.model)
         text = "".join(block.text for block in message.content if block.type == "text")
         calls = tuple(ToolCall(id=str(block.id), name=str(block.name),
                                input=dict(block.input) if isinstance(block.input, dict) else {})

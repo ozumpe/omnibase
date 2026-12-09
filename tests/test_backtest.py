@@ -546,6 +546,7 @@ def test_validate_rejects_a_candidate_that_contradicts_history(
     assert gate_from_reason(result.reason) == "backtest"
 
 
+@pytest.mark.timing
 def test_validate_passes_a_candidate_that_reproduces_history(
     tmp_path: pathlib.Path,
 ) -> None:

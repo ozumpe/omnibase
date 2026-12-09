@@ -169,7 +169,7 @@ def skip_without_docker() -> None:
 
 
 def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any) -> None:
-    """Say out loud when the default run has skipped the Ray Serve tests.
+    """Say out loud when the default run has skipped the Serve or timing tests.
 
     The default ``-m 'not serve'`` makes the inner loop fast, and it also makes a
     bare ``pytest`` mean something narrower than "the suite passes". Printing
@@ -184,11 +184,24 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any)
     # "not serve", so a naive `"serve" in markexpr` check silences the very
     # notice it was written to print. (It did.)
     markexpr = str(config.getoption("markexpr", "") or "")
-    if "not serve" not in markexpr:
-        return
-    terminalreporter.write_sep(
-        "-",
-        "Ray Serve integration tests were NOT run (-m 'not serve'). "
-        "Run `poetry run pytest -m serve -n 0` before pushing, or let CI do it.",
-        yellow=True,
-    )
+    for marker, what in EXCLUDED_HALVES:
+        if f"not {marker}" not in markexpr:
+            continue
+        terminalreporter.write_sep(
+            "-",
+            f"{what} were NOT run (-m 'not {marker}'). Run "
+            f"`poetry run pytest -m {marker} -n 0` before pushing, or let CI do it.",
+            yellow=True,
+        )
+
+
+# The halves the default run leaves out, each run serially in CI. `timing`
+# (OMNI-141): a verdict that rests on a real benchmark is only as good as the
+# CPUs it was timed on, and `-n auto` gives every xdist worker two benchmark
+# workers, oversubscribing the box about 3x by construction. That made a
+# rejection come out `inconclusive` (L58) and a full cycle that should reach
+# the merge gate come out `inconclusive` (OMNI-274).
+EXCLUDED_HALVES = (
+    ("serve", "Ray Serve integration tests"),
+    ("timing", "Benchmark timing tests"),
+)

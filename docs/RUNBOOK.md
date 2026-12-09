@@ -39,6 +39,7 @@ the provenance graph, and the actor registry.
 ```bash
 poetry run pytest                                   # fast suite; excludes Serve
 poetry run pytest -m serve -n 0                      # Serve integration; serial
+poetry run pytest -m timing -n 0                     # benchmark timing tests; serial
 poetry run pytest -m docs -n 0                       # docs-only verification
 poetry run mypy --strict sis/ main.py scripts/      # type gate
 poetry run ruff check .                             # lint gate
@@ -150,12 +151,12 @@ Each response carries its own `version` and `slot`, so a canary attributes a
 sample to a version from the response rather than inferring it from routing —
 under a weighted split the caller doesn't choose.
 
-> **Sandbox note.** A replica *executes the source it is handed*. Serving the
-> merged target is ordinary trusted code; serving a **candidate** means running
-> LLM-generated code in a Ray worker, and a Serve replica is **not** the
-> gauntlet sandbox (no scrubbed env, no egress block, no per-call timeout).
-> That is the intended shape of a canary, but the guarantee there is procedural
-> rather than kernel-enforced — see `sis/serving.py`'s module docstring.
+> **Sandbox note.** A replica never runs a candidate itself: it forwards each
+> request to the candidate in a sandbox worker (OMNI-48), in the sandbox the
+> driver was configured with. Only docker keeps the candidate off the cluster's
+> host; in the subprocess sandbox the isolation is the soft one. `--canary
+> serve` stays refused for non-stub proposers until a human lifts that (M19).
+> See `sis/serving.py`'s module docstring.
 
 ---
 

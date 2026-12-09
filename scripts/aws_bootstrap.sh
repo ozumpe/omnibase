@@ -23,28 +23,57 @@ APT_WAIT="-o DPkg::Lock::Timeout=600"
 apt-get $APT_WAIT update
 # tmux: the loop runs in a session that outlives the SSM session it was started
 # from (docs/AWS_RUN.md step 5, OMNI-139). It is not part of the AMI.
-DEBIAN_FRONTEND=noninteractive apt-get $APT_WAIT install -y docker.io git curl jq unzip tmux
+# gnupg: the AWS CLI's signature check; python3-venv: uv's pinned install (OMNI-266).
+DEBIAN_FRONTEND=noninteractive apt-get $APT_WAIT install -y docker.io git curl jq unzip tmux \
+    gnupg python3-venv
 systemctl enable --now docker
 usermod -aG docker ubuntu
 
 # AWS CLI v2: not preinstalled on Ubuntu AMIs, needed for the secret fetch and
-# the artifacts sync (docs/AWS_RUN.md "The run itself").
+# the artifacts sync (docs/AWS_RUN.md "The run itself"). Installed only with a
+# good signature from AWS's CLI key (OMNI-266): the key is committed
+# (scripts/aws_cli_key.asc, from the AWS CLI install guide) and its fingerprint
+# pinned here. The key expires 2027-07-01; refresh both from the guide before.
+AWS_CLI_KEY_FPR=FB5DB77FD5C118B80511ADA8A6310ACC4672475C
 if ! command -v aws >/dev/null; then
+    GNUPGHOME=$(mktemp -d)
+    export GNUPGHOME
+    key="$REPO_DIR/scripts/aws_cli_key.asc"
+    fpr=$(gpg --batch --show-keys --with-colons "$key" | awk -F: '/^fpr/ {print $10; exit}')
+    if [ "$fpr" != "$AWS_CLI_KEY_FPR" ]; then
+        echo "the committed AWS CLI key is $fpr, not $AWS_CLI_KEY_FPR: refusing" >&2
+        exit 1
+    fi
+    gpg --batch --dearmor < "$key" > "$GNUPGHOME/awscli.gpg"
     # `uname -m` is x86_64 or aarch64 — exactly AWS's two filenames, so this
     # also works on Graviton (and in an arm64 rehearsal of this script).
-    curl -sSL "https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip" -o /tmp/awscliv2.zip
+    url="https://awscli.amazonaws.com/awscli-exe-linux-$(uname -m).zip"
+    curl -sSfL "$url" -o /tmp/awscliv2.zip
+    curl -sSfL "$url.sig" -o /tmp/awscliv2.zip.sig
+    gpgv --keyring "$GNUPGHOME/awscli.gpg" /tmp/awscliv2.zip.sig /tmp/awscliv2.zip
     unzip -q /tmp/awscliv2.zip -d /tmp
     /tmp/aws/install
-    rm -rf /tmp/aws /tmp/awscliv2.zip
+    rm -rf /tmp/aws /tmp/awscliv2.zip /tmp/awscliv2.zip.sig "$GNUPGHOME"
+    unset GNUPGHOME
 fi
+
+# uv, pinned and hash-checked (OMNI-266): pip refuses any wheel whose sha256 is
+# not in scripts/uv-requirements.txt. Its own venv, so the system Python is
+# left alone; only the uv binaries are put on the PATH.
+if [ ! -x /opt/uv/bin/uv ]; then
+    python3 -m venv /opt/uv
+    /opt/uv/bin/pip install --quiet --require-hashes --only-binary :all: --no-deps \
+        -r "$REPO_DIR/scripts/uv-requirements.txt"
+fi
+ln -sf /opt/uv/bin/uv /usr/local/bin/uv
+ln -sf /opt/uv/bin/uvx /usr/local/bin/uvx
 
 # --- user layer (ubuntu) --------------------------------------------------
 # Python 3.14 via uv: 24.04's apt does not carry 3.14, and the standard CPython
 # build is required — NOT free-threaded; Ray ships no cp314t wheels (CLAUDE.md).
 sudo -u ubuntu -H bash -s <<'AS_UBUNTU'
 set -euo pipefail
-curl -LsSf https://astral.sh/uv/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
+export PATH="$HOME/.local/bin:$PATH"   # where `uv tool install` puts poetry
 uv python install 3.14
 uv tool install poetry
 cd "$HOME/omnibase"

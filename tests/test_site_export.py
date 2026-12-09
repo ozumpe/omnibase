@@ -28,11 +28,13 @@ SITE_DATA = PROJECT_ROOT / "site" / "data" / "site.json"
 
 def _row(week: str, next_week: str, predicted: float, actual: float | None, *,
          target: str = CALIFORNIA, predictor: str = "abc", revision: int = 0,
-         ts: str = "2026-11-27T00:00:00+00:00") -> ScoredWeek:
+         ts: str = "2026-11-27T00:00:00+00:00",
+         contract: str = "ca_price_wholesale") -> ScoredWeek:
     return ScoredWeek(target=target, predictor=predictor, capture="c", week=week, at=week,
                       next_week=next_week, predicted=predicted, actual=actual,
                       actual_known_at=None, error=None, climatology=None,
-                      climatology_error=None, skill=None, revision=revision, ts=ts)
+                      climatology_error=None, skill=None, revision=revision, ts=ts,
+                      contract=contract)
 
 
 def _page(records: list[dict[str, Any]], series: list[ScoredWeek] | None = None) -> dict[str, Any]:
@@ -74,6 +76,16 @@ def test_only_the_latest_predictor_is_shown_by_default() -> None:
     series = [_row("2026-11-02", "2026-11-09", 1.0, 4.70, predictor="old", ts="2026-11-01"),
               _row("2026-11-02", "2026-11-09", 4.69, 4.70, predictor="new", ts="2026-11-27")]
     assert [w.predicted for w in weeks(series, target=CALIFORNIA)] == [4.69]
+
+
+def test_a_week_the_predictor_failed_is_not_shown() -> None:
+    # OMNI-265: the series keeps failed weeks; the page has no forecast to show.
+    from dataclasses import replace
+
+    failed = replace(_row("2026-11-09", "2026-11-16", 0.0, 4.6), predicted=None,
+                     note="the predictor failed: boom")
+    shown = weeks([_row("2026-11-02", "2026-11-09", 4.5, 4.55), failed], target=CALIFORNIA)
+    assert [w.week for w in shown] == ["2026-11-02"]
 
 
 def test_streak_counts_the_latest_judged_weeks() -> None:
@@ -150,3 +162,40 @@ def test_the_export_script_writes_what_page_data_builds(tmp_path: pathlib.Path) 
     assert export.main(["--episodic", str(log), "--out", str(out)]) == 0
     data = json.loads(out.read_text(encoding="utf-8"))
     assert data["tried"][0]["pr"] == "24" and data["cost"]["accepted"] == 1
+
+
+def _rejected_gates() -> set[str]:
+    """Every gate name the gauntlet records on a rejection, read from its source."""
+    import re
+
+    source = (PROJECT_ROOT / "sis" / "gauntlet.py").read_text(encoding="utf-8")
+    return set(re.findall(r'_reject\(\s*"([a-z_]+)"', source)) - {"harness"}
+
+
+def test_every_gate_the_gauntlet_records_has_its_own_sentence() -> None:
+    # OMNI-270: the sentences were keyed "syntax", "invariants" and
+    # "differential", names no record carries (the log writes "ast",
+    # "invariant" and "correctness"), so those rejections read "A gate stopped it."
+    from sis.site_export import _GATE_SENTENCES
+
+    gates = _rejected_gates()
+    assert {"ast", "invariant", "correctness", "backtest"} <= gates
+    assert sorted(gates - set(_GATE_SENTENCES)) == []
+    assert not {"syntax", "invariants", "differential"} & set(_GATE_SENTENCES)
+    shown = tried([{"outcome": "rolled_back", "reject_gate": gate, "ts": "t"}
+                   for gate in ("ast", "invariant", "correctness")])
+    assert [row["why"] for row in shown] == ["The code did not parse.",
+                                             "It broke a rule every answer must keep.",
+                                             "Its answers differed from the reference."]
+
+
+def test_the_scoreboard_shows_only_the_pages_own_contract() -> None:
+    # OMNI-270: rows scored for another contract's predictor were mixed into
+    # this page's scoreboard; the latest one scored even chose the predictor.
+    ours = [_row("2026-11-02", "2026-11-09", 4.69, 4.70, contract="ca_price_wholesale")]
+    theirs = [_row("2026-11-02", "2026-11-09", 9.99, 4.70, predictor="other",
+                   ts="2026-11-28", contract="ca_price_persistence")]
+    data = _page([], ours + theirs)
+    assert [w["predicted"] for w in data["scoreboard"]["weeks"]] == [4.69]
+    assert [w.predicted for w in weeks(ours + theirs, target=CALIFORNIA,
+                                       contract="ca_price_persistence")] == [9.99]

@@ -137,7 +137,9 @@ def test_scoring_twice_after_one_capture_adds_nothing(tmp_path: pathlib.Path) ->
     assert "0 new week(s), 0 revision(s)" in again.report()
 
 
-def test_a_week_that_could_not_be_scored_is_asked_again(tmp_path: pathlib.Path) -> None:
+def test_a_failed_week_is_kept_and_asked_again(tmp_path: pathlib.Path) -> None:
+    # OMNI-265: a failed answer is kept in the series, so the triggers see it,
+    # and asked again after the next capture, so a passing failure heals.
     store = JsonlEpisodicStore(tmp_path / "episodic.jsonl")
     lines = _capture([], PRICES, 0)
     readings, absent = read_back(lines, EIA_RULES)
@@ -147,12 +149,52 @@ def test_a_week_that_could_not_be_scored_is_asked_again(tmp_path: pathlib.Path) 
         return [RuntimeError("boom") if q.week.date() == fails else _persistence(q.state)
                 for q in asked]
 
+    first = error_series.score_new(
+        readings, absent, source=SOURCE, ask=flaky, store=store, capture="c0",
+        since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
+    [failed] = [row for row in store.scored() if row.week[:10] == fails.isoformat()]
+    assert failed.predicted is None and failed.error is None
+    assert failed.note.startswith("the predictor failed") and "boom" in failed.note
+    assert first.failed == 1 and "1 failed" in first.report()
+    # Failing again adds nothing; answering at last supersedes the failed row.
+    held = len(store.scored())
     error_series.score_new(readings, absent, source=SOURCE, ask=flaky, store=store,
-                           capture="c0", since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
-    assert fails.isoformat() not in {row.week[:10] for row in store.scored()}
+                           capture="c1", since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
+    assert len(store.scored()) == held
     asker = _Asker()
     again = _score(lines, store, asker)
-    assert [w.date() for w in asker.weeks] == [fails] and again.new == 1
+    assert [w.date() for w in asker.weeks] == [fails] and (again.new, again.failed) == (1, 0)
+    steps = error_series.as_steps(store.scored(), target=CA,
+                                  predictor=error_series.version(SOURCE))
+    [healed] = [step for step in steps if step.week.date() == fails]
+    assert healed.error is not None
+
+
+def test_a_predictor_that_starts_crashing_breaches_the_error_budget(
+        tmp_path: pathlib.Path) -> None:
+    # OMNI-265: failed weeks were never written, so the windows kept showing
+    # the last healthy weeks and the trigger never fired.
+    store = JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    lines = _capture([], {day: PRICES[day] for day in DAYS[:6]}, 0)
+    _score(lines, store, _Asker())
+
+    def crash(asked: Sequence[Question]) -> list[Any]:
+        return [RuntimeError("ZeroDivisionError") for _ in asked]
+
+    for n in range(1, 9):
+        lines = lines + _capture(lines, {day: PRICES[day] for day in DAYS[:6 + n]}, n)
+        readings, absent = read_back(lines, EIA_RULES)
+        error_series.score_new(readings, absent, source=SOURCE, ask=crash, store=store,
+                               capture=f"c{n}",
+                               since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
+    steps = error_series.as_steps(store.scored(), target=CA,
+                                  predictor=error_series.version(SOURCE))
+    budget = model_error.BudgetRule(mae_budget=1.0, min_scored=4, windows=1)
+    floor = model_error.SkillRule(skill_floor=-10.0, min_paired=4, windows=1)
+    decisions = model_error.replay(steps, budget, floor, window_weeks=4)
+    standing = model_error.standing(decisions)
+    assert [d.trigger for d in standing] == [model_error.Trigger.ERROR_BUDGET]
+    assert "the predictor failed" in standing[0].reason
 
 
 def test_the_first_scoring_starts_a_quarter_back(tmp_path: pathlib.Path) -> None:

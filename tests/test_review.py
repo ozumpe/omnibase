@@ -112,6 +112,45 @@ def test_the_rules_close_the_reviewed_bypasses(lines: str, finding: str) -> None
     assert f"no new I/O or egress: {finding}" in found, found
 
 
+@pytest.mark.parametrize(("lines", "finding"), [
+    # OMNI-258: the bypasses the 2026-12-09 mid-point review still found.
+    ("from enum import bltns\nx = bltns.open('f')", "imports enum.bltns"),
+    ("import enum\nx = enum.bltns", "reaches enum.bltns"),
+    ("import random\nx = getattr(random, '_os')", "getattr() reaches random._os"),
+    ("import dataclasses\nx = getattr(dataclasses, 'sys')",
+     "getattr() reaches dataclasses.sys"),
+    ("x = getattr(int, '_private')", "getattr() with a private name"),
+    ("g = getattr\nx = g(1, '__' + 'class' + '__')", "names getattr without calling it"),
+    ("args = (1, 'real')\nx = getattr(*args)", "getattr() with splatted arguments"),
+    ("import dataclasses\nd = dataclasses\nx = d.sys", "uses module dataclasses as a value"),
+    ("from operator import attrgetter as ag\nx = ag('__class__')(0)",
+     "attrgetter() with a private name"),
+    ("import operator\nag = operator.attrgetter\nx = ag('__class__')(0)",
+     "names operator.attrgetter without calling it"),
+    ("import zoneinfo\nx = zoneinfo.ZoneInfo('/etc/passwd')",
+     "ZoneInfo() with a key that is not a plain zone name"),
+    ("from zoneinfo import ZoneInfo\nx = ZoneInfo('../../etc/passwd')",
+     "ZoneInfo() with a key that is not a plain zone name"),
+    ("from zoneinfo import ZoneInfo\nk = 'UTC'\nx = ZoneInfo(k)",
+     "ZoneInfo() with a key that is not a plain zone name"),
+    ("from zoneinfo import ZoneInfo\nx = ZoneInfo.from_file(None)", "reaches ZoneInfo.from_file"),
+])
+def test_the_rules_close_the_midpoint_bypasses(lines: str, finding: str) -> None:
+    found = review.rule_findings(_subject(f"{lines}\n{HEAD}", base=""))
+    assert f"no new I/O or egress: {finding}" in found, found
+
+
+@pytest.mark.parametrize("lines", [
+    "from zoneinfo import ZoneInfo\nx = ZoneInfo('America/Los_Angeles')",
+    "import zoneinfo\nx = zoneinfo.ZoneInfo('UTC')",
+    "from enum import Enum",
+    "import random\nx = getattr(random, 'random')",
+    "from operator import itemgetter\nx = itemgetter(0)",
+])
+def test_the_midpoint_rules_leave_plain_code_alone(lines: str) -> None:
+    assert review.rule_findings(_subject(f"{lines}\n{HEAD}", base="")) == []
+
+
 @pytest.mark.parametrize("lines", [
     "import operator\nx = operator.attrgetter('real')(0)",
     "import random\nx = random.random()",
@@ -504,6 +543,20 @@ def test_a_failure_after_the_review_still_reports_its_cost(world: _World) -> Non
     result = world.step()
     assert not result["passed"] and "PermissionError" in result["reason"]
     assert result["cost_usd"] == pytest.approx(0.15)
+
+
+def test_a_review_call_lost_midway_is_charged(
+        world: _World, monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-267: the review's call raised, so only the proposal was charged.
+    world.proposals = [HEAD]
+
+    def lost(subject: review.Subject) -> review.Review:
+        raise llm.LLMCallFailed("lost", cost_usd=0.20, model="m")
+
+    monkeypatch.setattr(roles.review_mod, "review", lost)
+    result = world.step()
+    assert not result["passed"] and "LLMCallFailed" in result["reason"]
+    assert result["cost_usd"] == pytest.approx(0.30)
 
 
 def test_a_given_up_branch_is_not_resumed_by_the_next_plan(

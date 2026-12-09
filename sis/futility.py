@@ -185,21 +185,28 @@ def judge(events: Iterable[EpisodicEvent], contract: str, *, basis: str,
                    "improvement", started)
 
 
-def worst_weeks(rows: Iterable[ScoredWeek], target: str, k: int = WORST_WEEKS
-                ) -> list[ScoredWeek]:
-    """The *k* weeks of *target* with the largest absolute error. Pure.
+def worst_weeks(rows: Iterable[ScoredWeek], target: str, k: int = WORST_WEEKS, *,
+                contract: str | None = None) -> list[ScoredWeek]:
+    """The *k* weeks of *target* with the largest absolute error, one predictor's. Pure.
 
-    Each (predictor, week) counts at its latest revision; a week with no
-    error (skipped, or the actual withdrawn) is left out.
+    With *contract*, only rows scored for that contract count. Of those, the
+    predictor scored most recently is the one judged: an earlier version's
+    errors are not the current model's. Each week counts at its latest
+    revision; a week with no error (skipped, or the actual withdrawn) is left
+    out.
     """
-    latest: dict[tuple[str, str], ScoredWeek] = {}
-    for row in rows:
-        if row.target != target:
+    mine = [row for row in rows if row.target == target
+            and (contract is None or row.contract == contract)]
+    if not mine:
+        return []
+    predictor = max(mine, key=lambda row: (row.ts, row.week)).predictor
+    latest: dict[str, ScoredWeek] = {}
+    for row in mine:
+        if row.predictor != predictor:
             continue
-        key = (row.predictor, row.week)
-        held = latest.get(key)
+        held = latest.get(row.week)
         if held is None or row.revision > held.revision:
-            latest[key] = row
+            latest[row.week] = row
     scored = [row for row in latest.values() if row.error is not None]
     return sorted(scored, key=lambda row: (-abs(row.error or 0.0), row.week))[:k]
 
@@ -212,7 +219,7 @@ def page_body(verdict: Verdict, worst: Sequence[ScoredWeek]) -> str:
               f"{'unknown' if r.mae is None else format(r.mae, '.4g')}"
               for r in verdict.retrains[-(verdict.streak + 1):]]
     if worst:
-        lines.append("The weeks with the largest errors:")
+        lines.append(f"The weeks with the largest errors (predictor {worst[0].predictor}):")
         lines += [f"  {row.week[:10]}  error {row.error:+.4g}" for row in worst]
     lines += ["No recorded input explains these weeks: the error looks to need a new input "
               "(an event signal, another series), not another retrain.",
@@ -249,7 +256,8 @@ class Guard:
                 cycle_id=EpisodicEvent.new_cycle_id(), ts=now_iso(self.clock),
                 outcome=FUTILE_STOPPED, contract=contract, reject_reason=verdict.reason,
                 trigger_mae=current_mae, trigger_basis=basis))
-            worst = worst_weeks(self.store.scored(), target) if target else []
+            worst = worst_weeks(self.store.scored(), target, contract=contract) \
+                if target else []
             self.notifier.notify(Severity.WARNING,
                                  f"likely missing input: {contract}",
                                  page_body(verdict, worst))

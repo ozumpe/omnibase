@@ -69,9 +69,14 @@ def _names(module: str) -> frozenset[str] | None:
     return frozenset(names)
 
 
+def _unfenced(text: str) -> str:
+    """*text* without its fenced code blocks, each kept as its blank lines so line numbers hold."""
+    return re.sub(r"```.*?```", lambda m: "\n" * m.group(0).count("\n"), text, flags=re.S)
+
+
 def stale_references(rel: str, text: str) -> list[str]:
     """What the doc at *rel* names in backticks that does not exist."""
-    text = re.sub(r"```.*?```", "", text, flags=re.S)
+    text = _unfenced(text)
     sections = {a for a, _ in _config_keys()}
     found = []
     for number, line in enumerate(text.splitlines(), 1):
@@ -116,3 +121,65 @@ def test_the_check_sees_a_stale_name() -> None:
     assert found == ["docs/x.md:1: no file sis/no_such_module.py",
                      "docs/x.md:1: sis/gauntlet.py has no no_such_fn",
                      "docs/x.md:1: no config key brakes.no_such_key"], found
+
+
+# --- OMNI-272: files named without backticks, and fixed defects still called open ---
+
+# Repository files the docs name as plain words, which the backtick check misses.
+_REPO_FILE = re.compile(r"\b(CODEOWNERS|Caddyfile|Dockerfile(?:\.[\w-]+)?)\b")
+_ABSENT_ON_PURPOSE = {
+    ("docs/OPERATOR_FRONTEND.md", "Caddyfile"),
+    ("docs/OPERATOR_FRONTEND.md", "Dockerfile.frontend"),
+}
+# A sentence that calls a defect open.
+_CALLED_OPEN = re.compile(r"known [\w-]+ defect|defect is still open|not (?:yet )?fixed|is unfixed",
+                          re.I)
+
+
+@functools.cache
+def _resolved_keys() -> frozenset[str]:
+    """The Jira keys under KNOWN_ISSUES' Resolved sections."""
+    text = (PROJECT_ROOT / "docs" / "KNOWN_ISSUES.md").read_text(encoding="utf-8")
+    keys: set[str] = set()
+    resolved = False
+    for line in text.splitlines():
+        if line.startswith("## "):
+            resolved = line.startswith("## Resolved")
+        elif resolved:
+            keys.update(re.findall(r"\[(OMNI-\d+)\]", line))
+    return frozenset(keys)
+
+
+def contradictions(rel: str, text: str, resolved: frozenset[str]) -> list[str]:
+    """Plain-word repository files that do not exist, and fixed defects called open."""
+    text = _unfenced(text)
+    found = []
+    for number, line in enumerate(text.splitlines(), 1):
+        for name in _REPO_FILE.findall(line):
+            if name == "Dockerfile" or (rel, name) in _ABSENT_ON_PURPOSE:
+                continue
+            if not any((PROJECT_ROOT / where / name).exists() for where in ("", ".github")):
+                found.append(f"{rel}:{number}: no file {name}")
+        if _CALLED_OPEN.search(line):
+            for key in sorted(set(re.findall(r"OMNI-\d+", line)) & resolved):
+                found.append(f"{rel}:{number}: calls {key} open, but it is resolved")
+    return found
+
+
+def test_the_docs_contradict_neither_the_tree_nor_the_known_issues() -> None:
+    found = [line for doc in _docs()
+             for line in contradictions(doc.relative_to(PROJECT_ROOT).as_posix(),
+                                        doc.read_text(encoding="utf-8"), _resolved_keys())]
+    assert not found, "docs contradict the repository:\n" + "\n".join(found)
+
+
+def test_the_contradiction_check_fires() -> None:
+    # Negative control, in the shapes the mid-point review found (OMNI-272).
+    found = contradictions(
+        "DESIGN.md",
+        "Branch protection + CODEOWNERS.\n"
+        "The console has a known authentication defect (OMNI-53).\n"
+        "Built from Dockerfile.gauntlet; OMNI-53 is fixed.\n",
+        frozenset({"OMNI-53"}))
+    assert found == ["DESIGN.md:1: no file CODEOWNERS",
+                     "DESIGN.md:2: calls OMNI-53 open, but it is resolved"], found

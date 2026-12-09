@@ -350,3 +350,13 @@ def test_a_built_features_step_reads_back() -> None:
     assert message.startswith("Step 1: build roman (STORY-9)")
     step = feature.parse_step(message)
     assert step is not None and step["contract"] == "roman" and step["candidate_s"] is None
+
+
+def test_a_rejection_read_from_several_logs_is_kept_once() -> None:
+    # OMNI-270: the same record read from more than one history log (each
+    # run's upload carries the box's whole log) filled the per-contract cap
+    # with copies, pushing older distinct rejections out of the window.
+    events = [_event(f"rejected {i}", candidate=f"c{i}") for i in range(feature.MAX_REJECTED)]
+    copies = [_event("rejected again", candidate="c0")] * (feature.MAX_REJECTED + 2)
+    earlier = feature.earlier_rejections([*events, *copies])
+    assert [e["candidate"] for e in earlier] == [f"c{i}" for i in range(feature.MAX_REJECTED)]

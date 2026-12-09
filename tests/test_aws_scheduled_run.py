@@ -795,6 +795,71 @@ def test_a_loop_that_never_stops_is_abandoned_and_the_box_still_stops() -> None:
     assert out.interrupted and out.abandoned and out.instance_stopped
 
 
+class _FlakySSM(_FakeSSM):
+    """Its log polls fail *failures* times in a row (OMNI-266), then answer."""
+
+    def __init__(self, logs: list[str], failures: int) -> None:
+        super().__init__(logs)
+        self.failures = failures
+
+    def get_command_invocation(self, **kw: Any) -> dict[str, Any]:
+        polling = "awk" in "\n".join(self.sent[-1])
+        if polling and self.failures:
+            self.failures -= 1
+            raise ConnectionError("Could not connect to the endpoint URL")
+        return super().get_command_invocation(**kw)
+
+
+def test_a_transient_poll_error_does_not_end_the_watch() -> None:
+    # OMNI-266: one failed SSM poll ended the watch and stopped the box mid-run.
+    ec2 = _FakeEC2("stopped")
+    ssm = _FlakySSM([_log("[cycle] 1"), _log("[cycle] 1", "[sis] artifacts synced to s3://b/r",
+                                            f"[scheduled] {RUN} exit 0")], failures=2)
+    out = _run(ec2, ssm)
+    assert out.error is None and out.state.phase is sr.Phase.EXITED and out.state.synced
+    assert out.instance_stopped
+
+
+def test_a_poll_that_keeps_failing_ends_the_run_and_still_stops_the_box() -> None:
+    ec2 = _FakeEC2("stopped")
+    out = _run(ec2, _FlakySSM([_log("[cycle] 1")], failures=10**6))
+    assert out.error and "ConnectionError" in out.error and "poll" in out.error
+    assert out.instance_stopped and ec2.calls == ["start", "stop"]
+
+
+def test_sigterm_stops_the_loop_waits_for_its_sync_and_stops_the_box() -> None:
+    # OMNI-266: a task killed mid-run left the box up and its logs unsynced.
+    ec2 = _FakeEC2("stopped")
+    ssm = _FakeSSM([_log("[cycle] 1"), _log("[cycle] 1", "[sis] artifacts synced to s3://b/r",
+                                           f"[scheduled] {RUN} exit 130")])
+    naps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 2:
+            raise sr.Terminated("SIGTERM")
+
+    box = sr.Box(ec2, ssm, sleep=sleep)
+    ticks = iter(range(0, 10**6, 60))
+    out = sr.run_once(box, _cfg(), clock=lambda: float(next(ticks)), say=lambda m: None)
+    assert out.error and "SIGTERM" in out.error
+    assert out.interrupted and any("C-c" in " ".join(c) for c in ssm.sent)
+    assert out.state.synced and out.instance_stopped and ec2.calls == ["start", "stop"]
+
+
+def test_the_sigterm_handler_raises_once_then_ignores_the_rest() -> None:
+    import signal
+
+    before = signal.getsignal(signal.SIGTERM)
+    try:
+        sr.trap_sigterm()
+        with pytest.raises(sr.Terminated):
+            os.kill(os.getpid(), signal.SIGTERM)
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_IGN, "a second one is ignored"
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
 def test_the_report_says_when_the_box_was_not_stopped() -> None:
     out = sr.Outcome(started=True, instance_stopped=False)
     assert "instance stopped: NO, take it down by hand" in sr.report(_cfg(), out)
@@ -852,6 +917,59 @@ def test_tofu_is_installed_only_with_the_pinned_checksum(tmp_path: pathlib.Path,
     assert urls == [f"https://github.com/opentofu/opentofu/releases/download/"
                     f"v{sr.TOFU_VERSION}/tofu_{sr.TOFU_VERSION}_linux_{arch}.zip"]
     assert sr.install_tofu(tmp_path / "cache", fetch=lambda url: b"never") == path  # cached
+
+
+_BOOTSTRAP = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "aws_bootstrap.sh"
+_AWS_CLI_KEY = _BOOTSTRAP.parent / "aws_cli_key.asc"
+_UV_PINS = _BOOTSTRAP.parent / "uv-requirements.txt"
+
+
+def _fingerprint(armored: str) -> str:
+    """The v4 fingerprint of an armored key's primary key (RFC 4880 12.2)."""
+    import base64
+
+    body = armored.split("\n\n", 1)[1].split("\n=", 1)[0]
+    data = base64.b64decode("".join(body.split()))
+    tag = data[0]
+    if tag & 0x40:   # new format
+        length, start = (data[1], 2) if data[1] < 192 else (
+            ((data[1] - 192) << 8) + data[2] + 192, 3)
+    else:            # old format
+        size = {0: 1, 1: 2, 2: 4}[tag & 0x03]
+        length, start = int.from_bytes(data[1:1 + size], "big"), 1 + size
+    packet = data[start:start + length]
+    return hashlib.sha1(b"\x99" + len(packet).to_bytes(2, "big") + packet).hexdigest().upper()
+
+
+def test_the_bootstrap_pipes_nothing_from_the_network_into_a_shell() -> None:
+    # OMNI-266: uv came from `curl | sh` and the AWS CLI zip was installed unchecked.
+    script = _BOOTSTRAP.read_text(encoding="utf-8")
+    assert not re.search(r"curl[^\n]*\|\s*(ba)?sh", script)
+    assert "astral.sh/uv/install.sh" not in script
+
+
+def test_the_aws_cli_is_installed_only_with_a_good_signature_from_its_pinned_key() -> None:
+    script = _BOOTSTRAP.read_text(encoding="utf-8")
+    fingerprint = re.search(r'AWS_CLI_KEY_FPR=([0-9A-F]{40})', script)
+    assert fingerprint, "the key's fingerprint is pinned in the script"
+    assert _fingerprint(_AWS_CLI_KEY.read_text(encoding="utf-8")) == fingerprint.group(1)
+    verify, install = script.index("gpgv"), script.index("/tmp/aws/install")
+    assert verify < install and ".zip.sig" in script and "aws_cli_key.asc" in script
+
+
+def test_uv_is_installed_from_pinned_hashes() -> None:
+    script = _BOOTSTRAP.read_text(encoding="utf-8")
+    assert "--require-hashes" in script and "uv-requirements.txt" in script
+    pins = [ln for ln in _UV_PINS.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.startswith("#")]
+    joined = " ".join(pins)
+    assert re.match(r"uv==\d+\.\d+\.\d+ ", joined.replace("\\", " "))
+    assert len(re.findall(r"--hash=sha256:[0-9a-f]{64}", joined)) >= 2   # x86_64 and arm64
+
+
+def test_the_bootstrap_is_valid_shell() -> None:
+    result = subprocess.run(["bash", "-n", str(_BOOTSTRAP)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_the_bootstrap_check_is_valid_shell_and_reads_three_states(tmp_path: pathlib.Path) -> None:
