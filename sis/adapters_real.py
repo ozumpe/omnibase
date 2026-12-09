@@ -43,7 +43,7 @@ from typing import IO, TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
 from sis import config, sensor_trace
-from sis.adapters import InMemoryTelemetry, SimSensor, require_loop_pr
+from sis.adapters import InMemoryTelemetry, SimSensor, require_loop_pr, require_writable_branch
 from sis.clock import Clock, WallClock, parse_event_time
 from sis.paths import SENSOR_TRACES_DIR
 from sis.ports import (
@@ -404,8 +404,7 @@ class GitHubVersionControl:
         return f"https://api.github.com/repos/{self._s.owner}/{self._s.repo}{path}"
 
     def create_branch(self, name: str, *, base: str = "main") -> Branch:
-        if name == "main":
-            raise RequiresHumanApproval("the agent must not work directly on main")
+        require_writable_branch(name, base=self._s.default_base)
         ref = _json(self._http.get(self._api(f"/git/ref/heads/{base}")))
         sha = ref["object"]["sha"]
         resp = self._http.post(self._api("/git/refs"),
@@ -421,9 +420,8 @@ class GitHubVersionControl:
 
     def commit(self, branch: str, message: str) -> str:
         # For GitHub the file write happens in open_pr (it carries the artifact).
-        # commit() is a logging marker here; never operate on main.
-        if branch == "main":
-            raise RequiresHumanApproval("the agent must never commit to main")
+        # commit() is a logging marker here; never operate on protected base branches.
+        require_writable_branch(branch, base=self._s.default_base)
         self._tel.emit("commit.deferred", branch=branch, message=message)
         return ""
 
@@ -465,6 +463,7 @@ class GitHubVersionControl:
                            path=path)
 
     def _put_file(self, branch: str, path: str, content: str, message: str) -> None:
+        require_writable_branch(branch, base=self._s.default_base)
         # Hard stop at the write boundary: the loop's GitHub writes are limited to
         # SOFT optimisation target(s). This refuses FORBIDDEN guardrail code *and*
         # STRICT engine code — defence in depth beyond the SWE's authorize_change,
@@ -588,9 +587,8 @@ class GitHubVersionControl:
         return states
 
     def write_file(self, branch: str, path: str, content: str, message: str) -> None:
-        # _put_file refuses anything that is not a SOFT target, and main.
-        if branch == "main":
-            raise RequiresHumanApproval("the agent must never commit to main")
+        # _put_file refuses anything that is not a SOFT target, and protected base branches.
+        require_writable_branch(branch, base=self._s.default_base)
         self._put_file(branch, path, content, message)
 
     def read_file(self, ref: str, path: str) -> str:

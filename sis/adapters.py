@@ -152,6 +152,17 @@ class InMemoryWorkTracker:
         raise RequiresHumanApproval(f"deleting issue {issue_id} requires human approval")
 
 
+PROTECTED_BRANCHES: frozenset[str] = frozenset({"main", "develop"})
+
+
+def require_writable_branch(branch: str, *, base: str = "") -> None:
+    """Refuse direct agent work on main, develop, or the configured default base (OMNI-263)."""
+    protected = PROTECTED_BRANCHES | ({base} if base else set())
+    if branch in protected:
+        raise RequiresHumanApproval(
+            f"the agent must not work directly on {branch!r} (protected base branch)")
+
+
 def require_loop_pr(pr: PullRequest) -> None:
     """Raise unless *pr* comes from the loop's own branch namespace (OMNI-70).
 
@@ -165,27 +176,26 @@ def require_loop_pr(pr: PullRequest) -> None:
 
 
 class InMemoryVersionControl:
-    """GitHub stand-in. Refuses to commit to main and to merge PRs (human gate)."""
+    """GitHub stand-in. Refuses to commit to protected base branches and to merge PRs (human gate)."""
 
-    def __init__(self, telemetry: InMemoryTelemetry) -> None:
+    def __init__(self, telemetry: InMemoryTelemetry, *, default_base: str = "develop") -> None:
         self._branches: dict[str, Branch] = {}
         self._prs: dict[str, PullRequest] = {}
         self._files: dict[tuple[str, str], str] = {}  # (branch, path) -> content
         self._messages: dict[str, list[str]] = {}  # branch -> its commit messages
         self._ids = itertools.count(1)
         self._tel = telemetry
+        self._default_base = default_base
 
     def create_branch(self, name: str, *, base: str = "main") -> Branch:
-        if name == "main":
-            raise RequiresHumanApproval("the agent must not work directly on main")
+        require_writable_branch(name, base=self._default_base)
         branch = Branch(name=name, base=base)
         self._branches[name] = branch
         self._tel.emit("branch.created", name=name, base=base)
         return branch
 
     def commit(self, branch: str, message: str) -> str:
-        if branch == "main":
-            raise RequiresHumanApproval("the agent must never commit to main")
+        require_writable_branch(branch, base=self._default_base)
         sha = f"sha-{next(self._ids):06d}"
         self._tel.emit("commit", branch=branch, sha=sha, message=message)
         return sha
@@ -200,8 +210,7 @@ class InMemoryVersionControl:
         return pr
 
     def write_file(self, branch: str, path: str, content: str, message: str) -> None:
-        if branch == "main":
-            raise RequiresHumanApproval("the agent must never commit to main")
+        require_writable_branch(branch, base=self._default_base)
         self._files[(branch, path)] = content
         self._messages.setdefault(branch, []).append(message)
         self._tel.emit("commit", branch=branch, path=path, message=message)

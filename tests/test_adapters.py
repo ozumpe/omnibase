@@ -59,6 +59,22 @@ def test_never_commit_to_main() -> None:
         vcs.commit("main", "nope")
 
 
+@pytest.mark.parametrize("branch", ["main", "develop", "release"])
+def test_never_write_to_protected_base_branches(branch: str) -> None:
+    vcs = InMemoryVersionControl(_tel(), default_base="release")
+    with pytest.raises(RequiresHumanApproval):
+        vcs.create_branch(branch)
+    with pytest.raises(RequiresHumanApproval):
+        vcs.commit(branch, "nope")
+    with pytest.raises(RequiresHumanApproval):
+        vcs.write_file(branch, "runtime/target.py", "x = 1\n", "nope")
+
+    # Feature branches created from a protected base remain writable.
+    b = vcs.create_branch("feature/x", base="develop")
+    assert b.name == "feature/x" and b.base == "develop"
+    vcs.write_file("feature/x", "runtime/target.py", "x = 1\n", "ok")
+
+
 def test_live_target_source_empty_in_memory() -> None:
     # The in-memory path keeps no merged base, so the SWE falls back to the
     # local target file (a non-empty return would shadow it).
