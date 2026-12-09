@@ -41,12 +41,6 @@ None open.
   DevOps restart — leaving Serve's green attached, or "promoting" only in
   bookkeeping with nothing changing online. Fix: make the fallback loud.
 
-- [OMNI-85] **L41** — `commit-lint` exempts any commit whose subject starts with
-  `fixup!`/`squash!` from needing an OMNI key or `No-Ticket:` trailer, on the
-  assumption they're rebased away before merge — nothing enforces that
-  assumption, so a `--no-verify` commit titled `fixup! ...` can reach
-  `develop` with neither. Fix: fail on a `fixup!`/`squash!` subject reaching
-  CI instead of exempting it.
 - [OMNI-86] **L42** — The SLO gate (`sis/slo.py`) replays a fixed workload the same way
   the pre-OMNI-41 benchmark did, and has the same memoisation hole (noted in
   the OMNI-41 Resolved entry below, previously without an ID). No shipped
@@ -154,6 +148,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-85] **L41** — `commit-lint` exempted `fixup!`/`squash!` commits from the key rule on the assumption they are squashed before merge; it now fails any `fixup!`/`squash!`/`amend!` commit that reaches CI
 - [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `gauntlet-requirements.txt`, hash-locked from `poetry.lock`, and the gauntlet refuses an image built from other pins
 - [OMNI-141] **L58** — `test_fast_on_typical_inputs_but_slower_in_total_is_rejected` (and OMNI-274's full cycle) came out `inconclusive` under `-n auto`, which oversubscribes the benchmark's CPUs; such tests are now marked `timing` and run serially
 - [OMNI-81] **L36** — `scripts/aws_secret.py` uploaded a run's secrets whose Confluence spaces pointed at the real `SD` docs space

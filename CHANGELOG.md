@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-85 (L41): the `commit-lint` CI job no longer exempts `fixup!` and
+  `squash!` commits from the key rule. A `fixup!`, `squash!` or `amend!`
+  commit that reaches CI was never squashed, so it fails whatever its message
+  holds; the local hook still lets one be made, for `git rebase --autosquash`.
 - OMNI-273: no AWS account ID and no personal email in the repository. The
   scheduled runner's IAM policy is now
   `infra/aws/scheduled_runner_policy.template.json` with `${account_id}`;
