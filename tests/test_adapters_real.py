@@ -345,6 +345,21 @@ def test_live_target_source_empty_when_base_has_no_target() -> None:
     assert gh.live_target_source("runtime/target.py") == ""
 
 
+@pytest.mark.parametrize("branch", ["main", "develop", "staging"])
+def test_github_refuses_direct_writes_to_protected_base_branches(branch: str) -> None:
+    gh, http = _github()
+    gh._s = GitHubSettings(token="tok", owner="o", repo="r", default_base="staging")
+    with pytest.raises(RequiresHumanApproval, match="protected base branch"):
+        gh.create_branch(branch)
+    with pytest.raises(RequiresHumanApproval, match="protected base branch"):
+        gh.commit(branch, "nope")
+    with pytest.raises(RequiresHumanApproval, match="protected base branch"):
+        gh.write_file(branch, "runtime/target.py", "x = 1\n", "nope")
+    with pytest.raises(RequiresHumanApproval, match="protected base branch"):
+        gh.open_pr(branch, "title", artifact="x = 1\n", path="runtime/target.py")
+    assert http.calls == []
+
+
 _ENGINE_ACCOUNT = "engine-account"
 
 

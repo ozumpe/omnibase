@@ -181,3 +181,47 @@ def test_a_target_in_another_case_is_not_soft() -> None:
     # Guardrails are matched loosely, which fails closed; a target is matched
     # exactly, which fails closed too: a different spelling is STRICT.
     assert classify("Runtime/Target.py") is ChangeTier.STRICT
+
+
+@pytest.mark.parametrize(
+    "outside",
+    ["/etc/passwd", "../outside.py", "runtime/../../outside.py"],
+)
+def test_paths_outside_the_repo_are_forbidden(outside: str) -> None:
+    assert classify(outside) is ChangeTier.FORBIDDEN
+
+
+def test_absolute_outside_path_and_symlink_escape_are_forbidden(
+    tmp_path: object, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import pathlib
+
+    from sis import policy
+
+    assert isinstance(tmp_path, pathlib.Path)
+    outside = tmp_path / "outside.py"
+    outside.write_text("x = 1\n", encoding="utf-8")
+    assert classify(outside) is ChangeTier.FORBIDDEN
+
+    repo = tmp_path / "repo"
+    (repo / "runtime").mkdir(parents=True)
+    escape = repo / "runtime" / "link.py"
+    escape.symlink_to(outside)
+    monkeypatch.setattr(policy, "PROJECT_ROOT", repo)
+    assert classify("runtime/link.py") is ChangeTier.FORBIDDEN
+
+
+def test_outside_path_cannot_be_enabled_by_strict_or_target_paths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIS_ALLOW_STRICT_CHANGES", "1")
+    monkeypatch.setenv("SIS_TARGET_PATHS", "../outside.py")
+    assert classify("../outside.py") is ChangeTier.FORBIDDEN
+    decision = authorize_change(
+        "../outside.py",
+        checks_passed=True,
+        approved=True,
+        justification=Justification.HUMAN_REQUEST,
+    )
+    assert not decision.allowed
+    assert decision.tier is ChangeTier.FORBIDDEN
