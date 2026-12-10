@@ -26,10 +26,6 @@ None open.
   severity than H3/M19 because it needs a return type whose deserialisation
   itself runs code. Fix: deserialise live-canary responses into a
   restricted, data-only representation.
-- [OMNI-75] **L29** — A live canary has no per-call timeout, and SHADOW mode awaits
-  green fully before answering the caller, so a slow or hung candidate stalls
-  every live client and can wedge DevOps. Fix: bound the green call with its
-  own timeout, independent of the client's.
 - [OMNI-76] **L31** — Promotion serves the source snapshotted at canary time, not
   necessarily what a human actually merged if the PR was amended after the
   canary started. Fix: re-fetch the merged source at `observe_merge` time and
@@ -123,6 +119,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-75] **L29** — a live canary awaited green in full before answering the caller, so a slow or hung candidate stalled every live client; the router now bounds each green call with its own timeout and counts a late answer as a green error
 - [OMNI-72] **L26** — a live-canary rejection filed two bugs for one event, one from DevOps and one from the cycle; the cycle now reuses the bug DevOps filed
 - [OMNI-86] **L42** — The SLO gate's warm-up call and repeated runs of the same input let a memoising candidate answer its timed calls from a cache; each round is now a fresh process and scratch that times each distinct input once
 - [OMNI-183] **L68** — three small cleanups from OMNI-163: one sha256 helper (`backtest.sha256_hex`) for the private index and its check, `build_fixture.py` states a fixture's last week once, and `private_backtests` lost its unused `root=`

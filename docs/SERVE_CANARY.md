@@ -116,6 +116,11 @@ blue's answer: a paired comparison on the same request at the same moment, plus
 the agreement check, at double compute. `SPLIT` routes each request to one
 version; the agreement gate is skipped and `LiveSample.baseline_response` is
 `None`.
+Every call to green is bounded by the router's own `green_timeout_s`
+(`DEFAULT_GREEN_TIMEOUT_S` in `sis/serving.py`): a green call that outlives it
+counts as a green error, so a slow or hung candidate never holds a client
+longer than that. Blue's calls have no router bound; the client's own timeout
+applies.
 
 ## The loop around it (`sis/loop.py`)
 

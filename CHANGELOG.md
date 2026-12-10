@@ -30,6 +30,10 @@ release renames that heading to the new tag.
 - OMNI-85/86: KNOWN_ISSUES listed L41 and L42 as open again after a develop
   merge, though both were fixed; the open copies are gone, and
   `tests/test_known_issues.py` fails on an ID that is both open and resolved.
+- OMNI-75 (L29): the live canary's router bounds every call to green with
+  its own timeout (`DEFAULT_GREEN_TIMEOUT_S`, 2 s). A slower answer is a green
+  error, and in `SHADOW` the caller gets blue's answer without waiting for a
+  slow or hung candidate.
 
 ## v0.10.2 — 2026-12-10
 

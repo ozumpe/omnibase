@@ -1,6 +1,8 @@
 """Tests for the online canary verdict — pure, no Ray/Serve/network/clock."""
 
+import asyncio
 import math
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -519,23 +521,27 @@ def test_negative_error_counts_are_refused() -> None:
 class _Handle:
     """A stand-in for a Serve handle: ``handle.invoke.remote(*args)`` is awaitable."""
 
-    def __init__(self, answer: Any, fail: bool = False) -> None:
+    def __init__(self, answer: Any, fail: bool = False, hang: bool = False) -> None:
         self.invoke = self
-        self._answer, self._fail = answer, fail
+        self._answer, self._fail, self._hang = answer, fail, hang
 
     def remote(self, *args: Any) -> Any:
         async def call() -> Any:
+            if self._hang:
+                await asyncio.sleep(3600)
             if self._fail:
                 raise ValueError("green broke")
             return self._answer
         return call()
 
 
-def _router(green_fails: bool = False, blue_fails: bool = False) -> Any:
+def _router(green_fails: bool = False, blue_fails: bool = False,
+            green_hangs: bool = False, **options: Any) -> Any:
     from sis.serving import CanaryRouter
 
-    router = CanaryRouter.func_or_class(_Handle(1, fail=blue_fails), blue_version="v1")
-    router._green = _Handle(1, fail=green_fails)
+    router = CanaryRouter.func_or_class(_Handle(1, fail=blue_fails), blue_version="v1",
+                                        **options)
+    router._green = _Handle(1, fail=green_fails, hang=green_hangs)
     router._green_version = "v2"
     router._weight = 0.05
     return router
@@ -570,6 +576,36 @@ def test_the_router_records_no_sample_when_blue_failed() -> None:
     asyncio.run(router.route(3))
     assert router.samples() == []
     assert router.window("v1", 60.0)[1] == 1
+
+
+def test_a_hung_green_does_not_hold_the_caller_past_its_own_timeout() -> None:
+    # L29 (OMNI-75): SHADOW awaited green in full before answering, so a slow
+    # or hung candidate stalled every live client. Green now has its own bound.
+    router = _router(green_hangs=True, green_timeout_s=0.05)
+    started = time.perf_counter()
+    answer = asyncio.run(asyncio.wait_for(router.route(3), timeout=5))
+    assert time.perf_counter() - started < 2
+    assert answer["result"] == 1 and answer["version"] == "v1"
+    (sample,) = router.samples()
+    assert sample.candidate_error is not None and "TimeoutError" in sample.candidate_error
+    assert router.window("v2", 60.0)[1] == 1
+
+
+def test_a_hung_green_in_split_mode_answers_with_an_error() -> None:
+    from sis.canary import CanaryMode
+
+    router = _router(green_hangs=True, green_timeout_s=0.05, mode=CanaryMode.SPLIT)
+    router._weight = 1.0
+    answer = asyncio.run(asyncio.wait_for(router.route(3), timeout=5))
+    assert answer["slot"] == "green" and "TimeoutError" in answer["error"]
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0])
+def test_the_green_timeout_must_be_positive(bad: float) -> None:
+    from sis.serving import CanaryRouter
+
+    with pytest.raises(ValueError, match="green_timeout_s"):
+        CanaryRouter.func_or_class(_Handle(1), green_timeout_s=bad)
 
 
 def test_an_inconclusive_live_canary_is_a_neutral_cycle() -> None:
