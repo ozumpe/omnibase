@@ -125,6 +125,10 @@ adapters:
   # synced and nothing fails; the box's user_data sets it.
   # env: SIS_ARTIFACTS_BUCKET   flag: --adapters-artifacts-bucket
   forbidden_artifacts_bucket: null
+  # Base URL of the 'gemini' LLM provider (the Gemini API). Its models still need a
+  # price row in sis/cost.py.
+  # env: SIS_GEMINI_BASE_URL   flag: --adapters-gemini-base-url
+  forbidden_gemini_base_url: "https://generativelanguage.googleapis.com/v1beta"
   # Base URL of the 'openai' LLM provider's Chat Completions API. Any server that speaks
   # it may be named here (a local one too); its models still need a price row in
   # sis/cost.py.

@@ -311,8 +311,12 @@ SCHEMA: tuple[Key, ...] = (
         "console log under runs/<start time>/, while the loop runs and when it "
         "stops. Unset: nothing is synced and nothing fails; the box's user_data "
         "sets it."),
-    # Where an OpenAI-compatible provider is reached (OMNI-275). Forbidden: it
-    # decides where the prompts, and the key, are sent.
+    # Where the Gemini and OpenAI-compatible providers are reached (OMNI-275).
+    # Forbidden: they decide where the prompts, and the key, are sent.
+    Key("adapters", "gemini_base_url", ConfigTier.FORBIDDEN, Kind.STR,
+        "https://generativelanguage.googleapis.com/v1beta", "SIS_GEMINI_BASE_URL",
+        "Base URL of the 'gemini' LLM provider (the Gemini API). Its models "
+        "still need a price row in sis/cost.py."),
     Key("adapters", "openai_base_url", ConfigTier.FORBIDDEN, Kind.STR,
         "https://api.openai.com/v1", "SIS_OPENAI_BASE_URL",
         "Base URL of the 'openai' LLM provider's Chat Completions API. Any server "
@@ -960,6 +964,7 @@ class AdaptersConfig:
     http_timeout_seconds: float
     notify_sns_topic_arn: str | None
     artifacts_bucket: str | None
+    gemini_base_url: str
     openai_base_url: str
 
 

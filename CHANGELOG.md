@@ -14,8 +14,10 @@ release renames that heading to the new tag.
 ## Unreleased
 
 - OMNI-275: any AI model from any provider that has an adapter. `sis/llm.py`
-  gains an OpenAI-compatible Chat Completions adapter (`openai`, server at
-  `adapters.openai_base_url`), and every adapter passes one contract test
+  gains a Gemini adapter (`gemini`, the Gemini API at
+  `adapters.gemini_base_url`) and an OpenAI-compatible Chat Completions
+  adapter (`openai`, at `adapters.openai_base_url`), and every adapter passes
+  one contract test
   (`tests/test_llm_contract.py`). The agent's review can use its own
   provider and model (`reviewer.llm_provider` / `reviewer.llm_model`,
   defaulting to the proposer's); the cycle reserves for the dearer model and

@@ -177,12 +177,15 @@ touch the code a rule is about. History (what changed when) belongs in
     unchanged; a refused request (HTTP status ≥ 400) re-raised uncharged; a
     call lost after sending raised as `LLMCallFailed` with its worst case; a
     free `check()`; and an unpriced model refused before any call.
-  - Shipped: `anthropic` (the SDK) and `openai`, any server that speaks
-    OpenAI's Chat Completions API (`adapters.openai_base_url`, a forbidden
-    key: it decides where prompts and the key go). It has no default model,
-    counts every prompt token at the full input rate (cached ones too), and
-    bounds `count_input` by the request's size in bytes, since that API has no
-    free counter.
+  - Shipped: `anthropic` (the SDK); `gemini`, Google's Gemini API
+    (`generateContent`, `adapters.gemini_base_url`): thinking tokens count as
+    output, function calls go back with their thought signature, and
+    `count_input` is the free `countTokens`; and `openai`, any server that
+    speaks OpenAI's Chat Completions API (`adapters.openai_base_url`), whose
+    `count_input` is bounded by the request's size in bytes, since that API
+    has no free counter. The base URLs are forbidden keys: they decide where
+    prompts and the key go. Neither has a default model, and both count every
+    prompt token at the full input rate (cached ones too).
   - **Per role:** the proposer uses `proposer.llm_provider` / `llm_model`;
     the agent's review uses `reviewer.llm_provider` / `llm_model`, which fall
     back to the proposer's (the model only while the provider is the same).
@@ -193,7 +196,7 @@ touch the code a rule is about. History (what changed when) belongs in
     never a free one; a local server's models are free only if a human writes
     a zero row.
   - **Keys:** each provider's variable (`ANTHROPIC_API_KEY`,
-    `OPENAI_API_KEY`), else `<provider>: {api_key: ...}` in
+    `GEMINI_API_KEY`, `OPENAI_API_KEY`), else `<provider>: {api_key: ...}` in
     `secrets.local.yml` or the Secrets Manager document (`Settings.llm_keys`).
 
 ## Hard rules

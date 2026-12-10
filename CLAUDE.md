@@ -32,7 +32,7 @@ gauntlet → canary → human merge → promote/rollback → log → circuit bre
 - CEO/CTO/PM + SWE/QA/DevOps/Designer are Ray actors; `Workspace` and `SelfModel` hold shared state.
 - Actors coordinate through artifacts (Confluence, Jira, Git), not in-memory chat.
 - External systems sit behind ports in `sis/ports.py`, in-memory by default, real ones in `sis/adapters_real.py` (`SIS_ADAPTERS=real`): Document Store, Work Tracker, Version Control, Cloud, Telemetry, Notifier (SNS), Sensor.
-- **LLMs** go through the `sis/llm.py` port: any provider with an adapter (`anthropic`, `openai`-compatible), chosen per role (`proposer.*`, `reviewer.*`); a model without a price row in `sis/cost.py` is refused (OMNI-275).
+- **LLMs** go through the `sis/llm.py` port: any provider with an adapter (`anthropic`, `gemini`, `openai`-compatible), chosen per role (`proposer.*`, `reviewer.*`); a model without a price row in `sis/cost.py` is refused (OMNI-275).
 - **Sensor:** a `Reading` has a unit, `event_time` and `known_at`; every read names its `TimeAxis`. A replay never shows a value before its `known_at`.
 - **Sensor input is untrusted.** It enters only through `sensor_input.sanitise`; a real adapter builds no `Reading` itself.
 - `EIASensor` captures EIA's bulk file into an append-only trace (`scripts/capture_sensor.py`, `runtime/sensor_traces/eia.jsonl`).

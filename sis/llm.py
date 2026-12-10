@@ -320,7 +320,7 @@ class ProviderHTTPError(RuntimeError):
         self.status_code = status_code
 
 
-# How long one Chat Completions request may take; a long answer with
+# How long one completion request may take (Chat Completions, Gemini); a long answer with
 # reasoning can run for minutes.
 OPENAI_TIMEOUT_S = 600.0
 
@@ -500,6 +500,180 @@ class OpenAICompatibleClient:
         return str(info.get("id") or self.model)
 
 
+# finishReason -> the stop_reason vocabulary the callers read (Anthropic's).
+_GEMINI_STOP = {"STOP": "end_turn", "MAX_TOKENS": "max_tokens", "SAFETY": "refusal",
+                "RECITATION": "refusal", "PROHIBITED_CONTENT": "refusal",
+                "BLOCKLIST": "refusal", "SPII": "refusal"}
+
+
+def to_gemini_contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Anthropic Messages turns as Gemini ``contents``. Pure.
+
+    The assistant is the ``model`` role. A ``tool_use`` becomes a
+    ``functionCall`` part, sent back with the ``thought_signature`` Gemini
+    gave it; a ``tool_result`` becomes a ``functionResponse`` part, which
+    names the function, so the name is looked up by the call's id. Thinking
+    blocks and cache marks are dropped.
+    """
+    names: dict[str, str] = {}
+    out: list[dict[str, Any]] = []
+    for message in messages:
+        role = "model" if message.get("role") == "assistant" else "user"
+        content = message.get("content")
+        if isinstance(content, str):
+            out.append({"role": role, "parts": [{"text": content}]})
+            continue
+        parts: list[dict[str, Any]] = []
+        for block in content or []:
+            if not isinstance(block, dict):
+                continue
+            kind = block.get("type")
+            if kind == "text" and block.get("text"):
+                parts.append({"text": str(block["text"])})
+            elif kind == "tool_use":
+                names[str(block["id"])] = str(block["name"])
+                part: dict[str, Any] = {"functionCall": {
+                    "id": str(block["id"]), "name": str(block["name"]),
+                    "args": block.get("input") or {}}}
+                if block.get("thought_signature"):
+                    part["thoughtSignature"] = block["thought_signature"]
+                parts.append(part)
+            elif kind == "tool_result":
+                call_id = str(block["tool_use_id"])
+                parts.append({"functionResponse": {
+                    "id": call_id, "name": names.get(call_id, "tool"),
+                    "response": {"output": _result_text(block.get("content"))}}})
+        if parts:
+            out.append({"role": role, "parts": parts})
+    return out
+
+
+def to_gemini_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Anthropic tool definitions as one Gemini ``functionDeclarations`` tool. Pure."""
+    if not tools:
+        return []
+    return [{"functionDeclarations": [
+        {"name": str(tool["name"]), "description": str(tool.get("description", "")),
+         "parametersJsonSchema": tool.get("input_schema") or {"type": "object"}}
+        for tool in tools]}]
+
+
+class GeminiClient:
+    """Google's Gemini models through the Gemini API's ``generateContent`` (OMNI-275).
+
+    ``adapters.gemini_base_url`` names the API; the key is ``$GEMINI_API_KEY``
+    or ``gemini.api_key`` in the secrets source, sent as ``x-goog-api-key``.
+    Thinking tokens are billed as output, so they count as output here; every
+    prompt token counts at the full input rate (cached ones too), so the
+    spend cap never under-counts. ``count_input`` uses ``countTokens``, which
+    is free.
+    """
+
+    def __init__(self, model: str, base_url: str | None = None) -> None:
+        from sis.cost import price
+
+        price(model)   # an unpriced model is refused before any call (L25)
+        self.model = model
+        self.base_url = (base_url or str(config.get("adapters.gemini_base_url"))).rstrip("/")
+
+    def _headers(self) -> dict[str, str]:
+        key = api_key("gemini")
+        return {"x-goog-api-key": key} if key else {}
+
+    def _url(self, method: str = "") -> str:
+        return f"{self.base_url}/models/{self.model}{method}"
+
+    def _turn(self, request: dict[str, Any], max_tokens: int) -> tuple[LLMResponse, list[Any]]:
+        """Send *request*; the completion and the reply's parts. A call lost
+        after sending raises :class:`LLMCallFailed` with its worst case."""
+        from sis.cost import cost_usd
+
+        try:
+            data = _http_transport("POST", self._url(":generateContent"), request,
+                                   self._headers(), OPENAI_TIMEOUT_S)
+            candidates = data.get("candidates") or [{}]
+            candidate = candidates[0]
+            parts = list((candidate.get("content") or {}).get("parts") or [])
+            usage = data.get("usageMetadata") or {}
+            output = int(usage.get("candidatesTokenCount") or 0) + int(
+                usage.get("thoughtsTokenCount") or 0)
+            tokens = TokenUsage(input_tokens=int(usage.get("promptTokenCount") or 0),
+                                output_tokens=output)
+        except Exception as exc:
+            if refused_before_billing(exc):
+                raise
+            worst = worst_case_usd({**request, "max_tokens": max_tokens}, self.model)
+            raise LLMCallFailed(
+                f"the {self.model} call failed after it was sent ({type(exc).__name__}: "
+                f"{exc}); charged its worst case, ${worst:.4f}",
+                cost_usd=worst, model=self.model) from exc
+        finish = candidate.get("finishReason")
+        calls = any(isinstance(p, dict) and "functionCall" in p for p in parts)
+        stop = ("tool_use" if calls and finish in (None, "STOP")
+                else None if finish is None else _GEMINI_STOP.get(str(finish), str(finish)))
+        text = "".join(str(p.get("text", "")) for p in parts
+                       if isinstance(p, dict) and "text" in p and not p.get("thought"))
+        response = LLMResponse(
+            text=text,
+            cost_usd=cost_usd(tokens.input_tokens, tokens.output_tokens, model=self.model),
+            model=self.model, truncated=finish == "MAX_TOKENS", usage=tokens, stop_reason=stop)
+        return response, parts
+
+    def _request(self, system: str, contents: list[dict[str, Any]],
+                 max_tokens: int) -> dict[str, Any]:
+        return {"systemInstruction": {"parts": [{"text": system}]}, "contents": contents,
+                "generationConfig": {"maxOutputTokens": max_tokens}}
+
+    def complete(self, *, system: str, user: str, max_tokens: int) -> LLMResponse:
+        request = self._request(system, [{"role": "user", "parts": [{"text": user}]}],
+                                max_tokens)
+        return self._turn(request, max_tokens)[0]
+
+    def converse(self, *, system: str, messages: list[dict[str, Any]],
+                 tools: list[dict[str, Any]], max_tokens: int,
+                 allow_tools: bool) -> ToolTurn:
+        """One turn of a tool conversation; *messages* and the returned content
+        are in the Anthropic format the workbench keeps."""
+        request = self._request(system, to_gemini_contents(messages), max_tokens)
+        request["tools"] = to_gemini_tools(tools)
+        request["toolConfig"] = {"functionCallingConfig": {
+            "mode": "AUTO" if allow_tools else "NONE"}}
+        response, parts = self._turn(request, max_tokens)
+        calls: list[ToolCall] = []
+        content: list[dict[str, Any]] = []
+        if response.text:
+            content.append({"type": "text", "text": response.text})
+        for n, part in enumerate(p for p in parts if isinstance(p, dict) and "functionCall" in p):
+            call = part["functionCall"] or {}
+            args = call.get("args")
+            tool_call = ToolCall(id=str(call.get("id") or f"call_{n}"),
+                                 name=str(call.get("name")),
+                                 input=dict(args) if isinstance(args, dict) else {})
+            calls.append(tool_call)
+            block: dict[str, Any] = {"type": "tool_use", "id": tool_call.id,
+                                     "name": tool_call.name, "input": tool_call.input}
+            if part.get("thoughtSignature"):
+                block["thought_signature"] = part["thoughtSignature"]
+            content.append(block)
+        return ToolTurn(response=response, calls=tuple(calls), content=tuple(content))
+
+    def count_input(self, *, system: str, messages: list[dict[str, Any]],
+                    tools: list[dict[str, Any]]) -> int:
+        """``models/{model}:countTokens``: free, and no completion is made."""
+        request = {"generateContentRequest": {
+            "model": f"models/{self.model}",
+            "systemInstruction": {"parts": [{"text": system}]},
+            "contents": to_gemini_contents(messages), "tools": to_gemini_tools(tools)}}
+        counted = _http_transport("POST", self._url(":countTokens"), request,
+                                  self._headers(), 30.0)
+        return int(counted.get("totalTokens") or 0)
+
+    def check(self) -> str:
+        """``GET models/{model}``: a bad key or an unknown model is an error status."""
+        info = _http_transport("GET", self._url(), None, self._headers(), 30.0)
+        return str(info.get("displayName") or self.model)
+
+
 def _make_anthropic(model: str | None) -> LLMClient:
     return AnthropicClient(model or DEFAULT_ANTHROPIC_MODEL)
 
@@ -511,12 +685,20 @@ def _make_openai(model: str | None) -> LLMClient:
     return OpenAICompatibleClient(model)
 
 
+def _make_gemini(model: str | None) -> LLMClient:
+    if not model:
+        raise ValueError("the 'gemini' provider has no default model: name one in "
+                         "proposer.llm_model or reviewer.llm_model")
+    return GeminiClient(model)
+
+
 # provider name -> factory(model_override) -> client. Register a new vendor here,
 # with the environment variable of its key in KEY_ENV; add its models' prices to
 # sis/cost.py so the spend brakes stay accurate.
 _PROVIDERS: dict[str, Callable[[str | None], LLMClient]] = {
     "anthropic": _make_anthropic,
     "openai": _make_openai,
+    "gemini": _make_gemini,
 }
 
 # provider name -> the environment variable that holds its API key. The
@@ -524,6 +706,7 @@ _PROVIDERS: dict[str, Callable[[str | None], LLMClient]] = {
 KEY_ENV: dict[str, str] = {
     "anthropic": "ANTHROPIC_API_KEY",
     "openai": "OPENAI_API_KEY",
+    "gemini": "GEMINI_API_KEY",
 }
 
 # The roles that call a model, each with its own provider and model (OMNI-275).

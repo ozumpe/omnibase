@@ -1,6 +1,7 @@
 """OMNI-275: the contract every LLM provider adapter passes. No network, no keys.
 
-Each provider registered in ``sis.llm._PROVIDERS`` has a fake transport here
+Each provider registered in ``sis.llm._PROVIDERS`` (Anthropic, OpenAI-compatible,
+Gemini) has a fake transport here
 and goes through the same checks: a text answer with its usage, cost and stop
 reason; an answer cut off at its limit; a tool call that can be sent back; a
 refused request re-raised as it is; a call lost after sending charged at its
@@ -115,10 +116,52 @@ def _install_openai(monkeypatch: pytest.MonkeyPatch, scenario: str) -> _Recorded
     return recorded
 
 
+# --- Gemini: a fake HTTP transport ------------------------------------------
+
+
+def _gemini_reply(scenario: str) -> dict[str, Any]:
+    # Gemini bills thinking as output: 15 visible + 5 thought tokens = OUT_TOKENS.
+    usage = {"promptTokenCount": IN_TOKENS, "candidatesTokenCount": OUT_TOKENS - 5,
+             "thoughtsTokenCount": 5}
+    if scenario == "tool":
+        parts: list[dict[str, Any]] = [{"functionCall": {
+            "id": "call_1", "name": "run_python", "args": TOOL_INPUT},
+            "thoughtSignature": "sig-1"}]
+        finish = "STOP"
+    else:
+        parts = [{"text": "thinking...", "thought": True}, {"text": ANSWER}]
+        finish = "MAX_TOKENS" if scenario == "cutoff" else "STOP"
+    return {"candidates": [{"content": {"role": "model", "parts": parts},
+                            "finishReason": finish}], "usageMetadata": usage}
+
+
+def _install_gemini(monkeypatch: pytest.MonkeyPatch, scenario: str) -> _Recorded:
+    recorded = _Recorded()
+
+    def transport(method: str, url: str, body: dict[str, Any] | None,
+                  headers: dict[str, str], timeout: float) -> dict[str, Any]:
+        recorded.requests.append({"method": method, "url": url, "body": body,
+                                  "headers": headers})
+        if scenario == "refused":
+            raise llm.ProviderHTTPError(400, "API key not valid")
+        if scenario == "lost":
+            raise ConnectionError("connection reset")
+        if method == "GET":
+            return {"displayName": "Gemini contract test"}
+        if url.endswith(":countTokens"):
+            return {"totalTokens": 42}
+        return _gemini_reply(scenario)
+
+    monkeypatch.setattr(llm, "_http_transport", transport)
+    monkeypatch.setitem(cost.PRICING, "gemini-contract-test", (1.0, 4.0))
+    return recorded
+
+
 # provider -> (installer, a priced model). Every registered provider needs one.
 FAKES: dict[str, tuple[Callable[[pytest.MonkeyPatch, str], _Recorded], str]] = {
     "anthropic": (_install_anthropic, "claude-opus-4-8"),
     "openai": (_install_openai, "gpt-contract-test"),
+    "gemini": (_install_gemini, "gemini-contract-test"),
 }
 
 
@@ -265,6 +308,64 @@ def test_openai_sends_tools_and_results_in_chat_completions_form(
     ]
 
 
+def test_gemini_sends_calls_results_and_signatures_in_its_own_form(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded = _install_gemini(monkeypatch, "tool")
+    client = llm.get_llm_client("gemini", "gemini-contract-test")
+    assert isinstance(client, llm.ToolLLMClient)
+    first = client.converse(system="sys", messages=[{"role": "user", "content": "go"}],
+                            tools=[TOOL], max_tokens=64, allow_tools=True)
+    messages: list[dict[str, Any]] = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": list(first.content)},
+        {"role": "user", "content": [
+            {"type": "tool_result", "tool_use_id": "call_1",
+             "content": [{"type": "text", "text": "1"}]},
+            {"type": "text", "text": "now answer"}]},
+    ]
+    client.converse(system="sys", messages=messages, tools=[TOOL], max_tokens=64,
+                    allow_tools=False)
+    request = recorded.requests[-1]
+    assert request["url"] == ("https://generativelanguage.googleapis.com/v1beta/models/"
+                              "gemini-contract-test:generateContent")
+    body = request["body"]
+    assert body["systemInstruction"] == {"parts": [{"text": "sys"}]}
+    assert body["generationConfig"] == {"maxOutputTokens": 64}
+    assert body["toolConfig"] == {"functionCallingConfig": {"mode": "NONE"}}
+    assert body["tools"] == [{"functionDeclarations": [{
+        "name": "run_python", "description": "run code",
+        "parametersJsonSchema": TOOL["input_schema"]}]}]
+    assert body["contents"] == [
+        {"role": "user", "parts": [{"text": "go"}]},
+        {"role": "model", "parts": [{"functionCall": {
+            "id": "call_1", "name": "run_python", "args": TOOL_INPUT},
+            "thoughtSignature": "sig-1"}]},
+        {"role": "user", "parts": [
+            {"functionResponse": {"id": "call_1", "name": "run_python",
+                                  "response": {"output": "1"}}},
+            {"text": "now answer"}]},
+    ]
+
+
+def test_gemini_counts_thinking_as_output_and_hides_it_from_the_answer(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    recorded = _install_gemini(monkeypatch, "text")
+    monkeypatch.setenv("GEMINI_API_KEY", "g-key")
+    client = llm.get_llm_client("gemini", "gemini-contract-test")
+    response = client.complete(system="s", user="u", max_tokens=8)
+    assert response.text == ANSWER
+    assert response.usage == llm.TokenUsage(input_tokens=IN_TOKENS, output_tokens=OUT_TOKENS)
+    assert recorded.requests[-1]["headers"] == {"x-goog-api-key": "g-key"}
+    assert client.count_input(system="s", messages=[], tools=[]) == 42
+
+
+def test_gemini_has_no_default_model(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIS_LLM_PROVIDER", "gemini")
+    monkeypatch.delenv("SIS_LLM_MODEL", raising=False)
+    with pytest.raises(ValueError, match="no default model"):
+        llm.get_llm_client()
+
+
 def test_openai_key_comes_from_the_env_then_the_secrets_source(
         monkeypatch: pytest.MonkeyPatch) -> None:
     recorded = _install_openai(monkeypatch, "text")
@@ -297,10 +398,12 @@ def test_openai_has_no_default_model(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_secrets_source_blocks_give_each_provider_its_key() -> None:
     built = settings._build_settings("local", "memory", {
         "anthropic": {"api_key": "sk-ant-x"}, "openai": {"api_key": " sk-o "},
+        "gemini": {"api_key": "g-1"},
         "atlassian": {"api_token": "not-an-llm-key"}, "mistral": {"api_key": ""}})
-    assert dict(built.llm_keys) == {"anthropic": "sk-ant-x", "openai": "sk-o"}
+    assert dict(built.llm_keys) == {"anthropic": "sk-ant-x", "openai": "sk-o", "gemini": "g-1"}
     assert "sk-" not in repr(built)
-    assert settings.settings_summary(built)["llm_keys_configured"] == ["anthropic", "openai"]
+    assert settings.settings_summary(built)["llm_keys_configured"] == ["anthropic", "gemini",
+                                                                     "openai"]
 
 
 # --- choosing a provider and model per role ---------------------------------
