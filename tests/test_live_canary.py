@@ -289,21 +289,28 @@ def test_promotion_serves_what_was_merged_when_the_pr_changed_after_its_canary(h
     # L31 (OMNI-76): promotion served the source the canary was deployed with,
     # even when the PR was amended afterwards and merged as amended. The
     # amended code here sorts the other way round, so the answer shows which
-    # source blue serves.
-    result = org.run_cycle(
-        handles, "Speed up the sort (amended)", "same results, faster please.",
-        contract_name="sort", canary_backend="serve")
-    assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
-    pr_id = result["pr_id"]
+    # source blue serves. The canary is staged without a live verdict, which
+    # can come out inconclusive on a loaded box: this test is about promotion.
+    from sis.roles import _version_for
+
+    canaried = "def sort_numbers(values):\n    return sorted(values)\n"
     amended = "def sort_numbers(values):\n    return sorted(values, reverse=True)\n"
+    pr = _open_pr(handles, "feature/amended-after-canary", canaried)
+    version = _version_for(pr)
+
+    def stage(devops, pr_id, version, source):  # type: ignore[no-untyped-def]
+        devops._cloud_for(devops._contract_for_live_pr(pr_id)).deploy_canary(
+            version, source=source)
+        devops._pr_backend[pr_id] = "serve"
 
     def merge_amended(ws, pid, source):  # type: ignore[no-untyped-def]
         ws.vcs.live_target_source = lambda path: source
         ws.vcs.simulate_human_merge(pid)
 
-    ray.get(handles["Workspace"].__ray_call__.remote(merge_amended, pr_id, amended))
+    ray.get(handles["DevOps"].__ray_call__.remote(stage, pr.id, version, canaried))
+    ray.get(handles["Workspace"].__ray_call__.remote(merge_amended, pr.id, amended))
     try:
-        outcome = ray.get(handles["DevOps"].observe_merge.remote(pr_id))
+        outcome = ray.get(handles["DevOps"].observe_merge.remote(pr.id))
     finally:
         ray.get(handles["Workspace"].__ray_call__.remote(
             lambda ws: ws.vcs.__dict__.pop("live_target_source", None)))
@@ -312,5 +319,5 @@ def test_promotion_serves_what_was_merged_when_the_pr_changed_after_its_canary(h
     assert "never judged" in outcome["not_canaried"]
     assert _post([[3, 1, 2]])["result"] == [3, 2, 1]
     provenance = ray.get(handles["SelfModel"].provenance.remote())
-    assert any(e["kind"] == "promoted_not_canaried" and e["detail"]["pr"] == pr_id
+    assert any(e["kind"] == "promoted_not_canaried" and e["detail"]["pr"] == pr.id
                for e in provenance)
