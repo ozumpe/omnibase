@@ -102,8 +102,16 @@ from sis.invariant import EXIT_NO_ENTRY as EXIT_NO_ENTRY_INV
 from sis.invariant import build_script as invariant_script
 from sis.invariant import plan_entry as invariant_plan_entry
 from sis.paths import COMPARATORS_PATH, INVARIANTS_PATH, PROJECT_ROOT, SCENARIOS_PATH
-from sis.slo import EXIT_BAD_WORKLOAD, EXIT_NO_WORKLOAD, EXIT_RAISED, evaluate_slo
+from sis.slo import (
+    EXIT_BAD_WORKLOAD,
+    EXIT_NO_WORKLOAD,
+    EXIT_RAISED,
+    DomainSLO,
+    best_of_rounds,
+    evaluate_slo,
+)
 from sis.slo import EXIT_NO_ENTRY as EXIT_NO_ENTRY_SLO
+from sis.slo import another_round as another_slo_round
 from sis.slo import build_script as slo_script
 from sis.verdict import Verdict
 
@@ -2353,13 +2361,44 @@ def _gate_slo(ctx: _GateContext) -> Result | None:
                    "oracle module is missing — the slo gate cannot run",
         )
 
+    rounds: list[list[float]] = []
+    while not rounds or another_slo_round(slo, rounds):
+        timed = _slo_round(ctx, slo, start=len(rounds))
+        if isinstance(timed, Result):
+            return timed
+        if rounds and len(timed) != len(rounds[0]):
+            return _harness("harness: the SLO workload changed size between rounds — "
+                            "the slo gate cannot run")
+        rounds.append(timed)
+    bests = best_of_rounds(rounds)
+    verdict = evaluate_slo(slo, bests)
+    if not verdict.passed:
+        return _reject("slo", verdict.reason, latency_seconds=verdict.observed_seconds)
+    # A Class-2 profile has no benchmark, so this is the only latency the
+    # cycle has to report; never overwrite a benchmark's measurement.
+    if ctx.candidate_latency is None:
+        ctx.candidate_latency = verdict.observed_seconds
+    return None
+
+
+def _slo_round(ctx: _GateContext, slo: DomainSLO, *, start: int) -> Result | list[float]:
+    """One round of the SLO gate: per-input times, or the gate's verdict.
+
+    Each round is a fresh sandbox process with a fresh scratch, so nothing the
+    candidate cached in one round answers a timed call in the next (OMNI-86).
+    """
+    spec = ctx.contract
     script = slo_script(
         candidate_path=str(ctx.candidate),
         oracle_path=str(ctx.oracle) if ctx.oracle is not None else None,
         entry=spec.entry,
         slo=slo,
+        start=start,
     )
-    result = _run([_PY, "-c", script], ctx.tmpdir, ctx.env)
+    with tempfile.TemporaryDirectory(prefix="sis-slo-") as scratch:
+        env = {**ctx.env, "HOME": scratch, "TMPDIR": scratch,
+               "HYPOTHESIS_STORAGE_DIRECTORY": os.path.join(scratch, ".hypothesis")}
+        result = _run([_PY, "-c", script], ctx.tmpdir, env)
     if timed_out := _timed_out(result, "slo"):
         return timed_out
     if result.returncode == EXIT_NO_ENTRY_SLO:
@@ -2393,19 +2432,11 @@ def _gate_slo(ctx: _GateContext) -> Result | None:
             errors=result.stderr.splitlines(),
         )
     try:
-        bests = [float(t) for t in json.loads(out.removeprefix("TIMINGS"))]
+        return [float(t) for t in json.loads(out.removeprefix("TIMINGS"))]
     except (ValueError, TypeError):
         return _harness("harness: the slo timing script returned unreadable timings",
             errors=result.stdout.splitlines(),
         )
-    verdict = evaluate_slo(slo, bests)
-    if not verdict.passed:
-        return _reject("slo", verdict.reason, latency_seconds=verdict.observed_seconds)
-    # A Class-2 profile has no benchmark, so this is the only latency the
-    # cycle has to report; never overwrite a benchmark's measurement.
-    if ctx.candidate_latency is None:
-        ctx.candidate_latency = verdict.observed_seconds
-    return None
 
 
 _GATES: dict[GateName, Callable[[_GateContext], Result | None]] = {

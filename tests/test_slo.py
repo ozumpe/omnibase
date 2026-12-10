@@ -26,7 +26,14 @@ from sis.roles import (
     evaluate_brakes,
     failure_weight,
 )
-from sis.slo import DomainSLO, build_script, evaluate_slo, percentile_value
+from sis.slo import (
+    DomainSLO,
+    another_round,
+    best_of_rounds,
+    build_script,
+    evaluate_slo,
+    percentile_value,
+)
 from tests.test_invariant import ROMAN_OK
 
 INPUTS = ((1,), (4,), (1987,))
@@ -134,13 +141,54 @@ def test_the_script_never_evals_the_inputs() -> None:
     assert "eval(" not in script.replace("literal_eval(", "")
 
 
-def test_the_script_stops_retrying_an_input_once_a_run_is_under_budget() -> None:
+def test_a_fast_candidate_costs_one_round_and_a_slow_one_at_most_max_repeats() -> None:
     # What keeps a fast candidate at one timed call per input.
-    script = build_script(
-        candidate_path="c.py", oracle_path=None, entry="f",
-        slo=DomainSLO(budget_ms=1, inputs=INPUTS),
-    )
-    assert "if best <= budget:" in script and "break" in script
+    slo = DomainSLO(budget_ms=10, inputs=INPUTS, max_repeats=3)
+    assert not another_round(slo, [[0.001, 0.002, 0.003]])
+    assert another_round(slo, [[0.001, 0.050, 0.003]])
+    assert another_round(slo, [[0.001, 0.050, 0.003], [0.001, 0.040, 0.003]])
+    assert not another_round(slo, [[0.001, 0.050, 0.003]] * 3)
+    assert best_of_rounds([[0.001, 0.050], [0.002, 0.008]]) == [0.001, 0.008]
+
+
+def test_the_script_never_times_an_input_twice() -> None:
+    # OMNI-86: no warm-up call, one timed call per distinct input per process,
+    # and each round starts the workload at a different input.
+    script = build_script(candidate_path="c.py", oracle_path=None, entry="f",
+                          slo=DomainSLO(budget_ms=1, inputs=INPUTS), start=2)
+    assert "max_repeats" not in script and "warm" not in script.lower()
+    assert "(2 + step) % len(inputs)" in script
+
+
+# A correct candidate that is slow on every first call and instant on a repeat.
+ROMAN_CACHED = ROMAN_OK.replace(
+    "def to_roman(",
+    "import functools\n\n\n@functools.cache\ndef to_roman(",
+    1,
+).replace(
+    "    out: list[str] = []",
+    "    import time\n    time.sleep(0.02)\n    out: list[str] = []",
+)
+
+
+def test_a_memoising_candidate_is_timed_on_first_calls_only() -> None:
+    # OMNI-86 (L42): the warm-up call and the repeats of the same input made a
+    # cache answer the timed calls, so a candidate 20ms per input passed a 5ms
+    # budget.
+    assert "@functools.cache" in ROMAN_CACHED
+    result = gauntlet.validate(ROMAN_CACHED,
+                               contract=_with(DomainSLO(budget_ms=5, inputs=INPUTS)))
+    assert not result.passed
+    assert result.verdict is not None and result.verdict.gate == "slo", result.reason
+
+
+def test_equal_inputs_in_one_workload_are_timed_once() -> None:
+    # The second (4,) would be a cache hit; it takes the first one's time.
+    contract = _with(DomainSLO(budget_ms=5, inputs=((4,), (1,), (4,))))
+    result = gauntlet.validate(ROMAN_CACHED, contract=contract)
+    assert not result.passed and result.verdict is not None
+    assert result.verdict.gate == "slo"
+    assert "3/3 workload inputs over budget" in result.reason, result.reason
 
 
 # --- the gate, end to end -------------------------------------------------

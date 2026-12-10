@@ -41,6 +41,12 @@ None open.
   DevOps restart — leaving Serve's green attached, or "promoting" only in
   bookkeeping with nothing changing online. Fix: make the fallback loud.
 
+- [OMNI-85] **L41** — `commit-lint` exempts any commit whose subject starts with
+  `fixup!`/`squash!` from needing an OMNI key or `No-Ticket:` trailer, on the
+  assumption they're rebased away before merge — nothing enforces that
+  assumption, so a `--no-verify` commit titled `fixup! ...` can reach
+  `develop` with neither. Fix: fail on a `fixup!`/`squash!` subject reaching
+  CI instead of exempting it.
 - [OMNI-86] **L42** — The SLO gate (`sis/slo.py`) replays a fixed workload the same way
   the pre-OMNI-41 benchmark did, and has the same memoisation hole (noted in
   the OMNI-41 Resolved entry below, previously without an ID). No shipped
@@ -131,6 +137,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-86] **L42** — The SLO gate's warm-up call and repeated runs of the same input let a memoising candidate answer its timed calls from a cache; each round is now a fresh process and scratch that times each distinct input once
 - [OMNI-183] **L68** — three small cleanups from OMNI-163: one sha256 helper (`backtest.sha256_hex`) for the private index and its check, `build_fixture.py` states a fixture's last week once, and `private_backtests` lost its unused `root=`
 - [OMNI-143] **L48** — the runbook's hand sync after a `--loop` copied the run again under a folder named for the time of the copy; the loop now names its folder before its first cycle, and the runbook aims at it
 - [OMNI-85] **L41** — `commit-lint` exempted `fixup!`/`squash!` commits from the key rule on the assumption they are squashed before merge; it now fails any `fixup!`/`squash!`/`amend!` commit that reaches CI

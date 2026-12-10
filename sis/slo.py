@@ -20,11 +20,16 @@ Three choices keep it cheap and stable:
   contract (``inputs``) or produced by a named, deterministic function in the
   contract's oracle module (``workload``), resolved inside the sandbox exactly
   like a backtest comparator. Random inputs would make a percentile noisy.
-- **Best of up to ``max_repeats`` per input, stopping at the first run under
-  budget.** An input is within budget iff its best run is, and any single run
-  under budget proves that — so a fast candidate costs one timed call per input,
-  and only a slow one pays for the retries that stop a single noisy run failing
-  it.
+- **Best of up to ``max_repeats`` rounds, stopping once every input has a run
+  under budget.** An input is within budget iff its best run is, and any single
+  run under budget proves that — so a fast candidate costs one round, and only
+  a slow one pays for the retries that stop a single noisy run failing it.
+- **No input is timed twice in one process** (OMNI-86, the benchmark's rule
+  from OMNI-41). Each round is a fresh sandbox process with a fresh scratch, it
+  times each distinct input once with no warm-up call, and the next round
+  starts the workload at the next input, so first-call costs do not land on
+  the same input every time. A cache the candidate keeps never answers a
+  timed call.
 - **Last in the profile.** It runs only after every correctness gate has
   passed, so a wrong candidate never pays for timing at all.
 
@@ -164,18 +169,38 @@ def evaluate_slo(slo: DomainSLO, best_seconds: Sequence[float]) -> SloVerdict:
     )
 
 
+def best_of_rounds(rounds: Sequence[Sequence[float]]) -> list[float]:
+    """Each input's best time over the rounds so far. Pure; *rounds* is non-empty."""
+    return [min(times) for times in zip(*rounds, strict=True)]
+
+
+def another_round(slo: DomainSLO, rounds: Sequence[Sequence[float]]) -> bool:
+    """Whether to time one more round: some input has no run under budget yet. Pure."""
+    if len(rounds) >= slo.max_repeats:
+        return False
+    return any(t > slo.budget_seconds for t in best_of_rounds(rounds))
+
+
 def build_script(
     *,
     candidate_path: str,
     oracle_path: str | None,
     entry: str,
     slo: DomainSLO,
+    start: int = 0,
 ) -> str:
-    """Build the in-sandbox timing script. Pure string building.
+    """Build one round's in-sandbox timing script. Pure string building.
 
-    Prints ``TIMINGS <json list of per-input best seconds>`` on success. The
-    verdict is computed back in the main process by :func:`evaluate_slo`, so
-    the thresholds live in one tested place rather than inside a string.
+    Times each distinct workload input once, in workload order from index
+    *start* round to the end and on from the beginning, with no warm-up call:
+    a warm-up on a timed input would make its timed call a cache hit (OMNI-86).
+    An input equal to one timed earlier in the round is not called again; it
+    gets that input's time.
+
+    Prints ``TIMINGS <json list of per-input seconds, in workload order>`` on
+    success. The verdict is computed back in the main process by
+    :func:`evaluate_slo`, so the thresholds live in one tested place rather
+    than inside a string.
     """
     return textwrap.dedent(
         f"""\
@@ -213,32 +238,27 @@ def build_script(
                 print("BADWORKLOAD", workload_name, "returned no inputs")
                 sys.exit({EXIT_BAD_WORKLOAD})
 
-        budget = {slo.budget_seconds!r}
-        max_repeats = {slo.max_repeats!r}
+        # Equal inputs, decided before the candidate runs (it may change an
+        # input in place): an equal one is a cache hit, so only the first of
+        # them in this round's order is timed.
+        order = [({start!r} + step) % len(inputs) for step in range(len(inputs))]
+        first = {{}}
+        for index in order:
+            first[index] = next(j for j in order if inputs[j] == inputs[index])
+        times = [None] * len(inputs)
+        for index in order:
+            if first[index] != index:
+                continue
+            args = inputs[index]
+            begin = time.perf_counter()
+            try:
+                entry_fn(*args)
+            except Exception as exc:
+                print("RAISED", index, repr(exc))
+                sys.exit({EXIT_RAISED})
+            times[index] = time.perf_counter() - begin
+        times = [times[first[index]] for index in range(len(inputs))]
 
-        # One warm-up call, so first-call costs (lazy imports, caches) are not
-        # charged to whichever input happens to come first.
-        try:
-            entry_fn(*inputs[0])
-        except Exception as exc:
-            print("RAISED", 0, repr(exc))
-            sys.exit({EXIT_RAISED})
-
-        bests = []
-        for index, args in enumerate(inputs):
-            best = float("inf")
-            for _ in range(max_repeats):
-                start = time.perf_counter()
-                try:
-                    entry_fn(*args)
-                except Exception as exc:
-                    print("RAISED", index, repr(exc))
-                    sys.exit({EXIT_RAISED})
-                best = min(best, time.perf_counter() - start)
-                if best <= budget:
-                    break  # one run under budget proves this input is within it
-            bests.append(best)
-
-        print("TIMINGS", json.dumps(bests))
+        print("TIMINGS", json.dumps(times))
         """
     )

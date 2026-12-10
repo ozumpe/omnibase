@@ -330,8 +330,12 @@ touch the code a rule is about. History (what changed when) belongs in
     correctness gate — it runs last, only on an already-correct candidate, and
     rejects under its own reject gate `slo` ("correct but over budget"). Fixed
     workload (literal `inputs` or a named `workload` function in the
-    contract's oracle), best of up to `max_repeats` per input stopping at the
-    first run under budget, nearest-rank percentile vs the budget. The CEO
+    contract's oracle), best of up to `max_repeats` rounds, stopping once every
+    input has a run under budget, nearest-rank percentile vs the budget. **No
+    input is timed twice in one process** (OMNI-86): each round is a fresh
+    sandbox process with a fresh scratch, times each distinct input once with
+    no warm-up call, and starts the workload at the next input, so a cache the
+    candidate keeps never answers a timed call. The CEO
     counts an `slo` rejection at `brakes.slo_failure_weight` (default 0.5)
     toward the consecutive-failure breaker; a candidate that *raises* on the
     workload is `slo_error` and counts in full. Class 1 has no SLO — its
@@ -495,8 +499,9 @@ touch the code a rule is about. History (what changed when) belongs in
     JSON crosses (a returned tuple becomes a list; an argument JSON cannot carry
     is `NotWireable`, the exam's fault). The acceptance tests' own
     `target.<name>` references are served too (`_names_the_tests_use`). **The
-    SLO gate** still runs its candidate in-process; no shipped contract declares
-    an SLO yet (L42, OMNI-86).
+    SLO gate** still runs its candidate in the timing process, by design: it
+    times one call at a time, and no input is timed twice there (OMNI-86). No
+    shipped contract declares an SLO yet.
   - **No feature PR opens without the agent's own approving review**
     (OMNI-131, `sis/review.py`). Deterministic rules always run (a SOFT
     target; against the base, no new import off an allowlist, I/O call or
@@ -824,7 +829,8 @@ touch the code a rule is about. History (what changed when) belongs in
 
 **Before trusting a gauntlet verdict:** every gate but SLO judges its candidate
 from outside the candidate's process (H2, M8), and the exam files are protected
-(M9). **The SLO gate still runs its candidate in-process** (L42,
+(M9). **The SLO gate runs its candidate in the timing process** (one fresh
+process per round, no input timed twice there,
 [OMNI-86](https://olafzumpe.atlassian.net/browse/OMNI-86)); no shipped contract
 declares an SLO yet. The Serve canary serves its candidate from a sandbox
 worker (OMNI-48), but `--canary serve` is still refused with any non-stub
