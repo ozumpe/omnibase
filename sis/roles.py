@@ -1392,6 +1392,28 @@ class ContractAuthor(Role):
         }
 
 
+def canary_route(
+    pr_id: str | None, known: Mapping[str, str], *, configured: str | None, serve_up: bool,
+) -> tuple[str, str | None]:
+    """Which backend a call on a canary goes to, and why it fell back, if it did. Pure.
+
+    A PR this process canaried goes back to its own backend. Anything else goes
+    to the legacy path, which is the only one that needs nothing remembered.
+    That is quiet when nothing points at Serve. When something does (a Serve
+    canary is up in this process, or ``canary.backend`` is ``serve``), the
+    legacy path may leave Serve's green attached or promote only on paper, so
+    the second value says why it was taken anyway.
+    """
+    if pr_id is not None and pr_id in known:
+        return known[pr_id], None
+    if not serve_up and configured != "serve":
+        return "legacy", None
+    who = ("no PR was named" if pr_id is None
+           else f"PR {pr_id} was not canaried by this DevOps process (restarted?)")
+    return "legacy", (f"{who}, so its backend is unknown and the legacy path was taken, "
+                      "but a Serve canary may still be attached: check Serve by hand")
+
+
 @dataclass(frozen=True)
 class _RemoteTelemetry:
     """Forwards ``emit`` through ``Workspace.emit.remote(...)``.
@@ -1645,7 +1667,8 @@ class DevOps(Role):
         if resolution == "release":
             return self._release(pr_id, version, "closed without merging")
 
-        if self._pr_backend.get(pr_id) == "serve":
+        backend, fallback = self._route(pr_id, version)
+        if backend == "serve":
             spec = self._contract_for_live_pr(pr_id)
             cloud = self._cloud_for(spec)
             if cloud.live_version() == version:
@@ -1655,7 +1678,8 @@ class DevOps(Role):
         else:
             if ray.get(self._ws.live_version.remote()) == version:
                 return {"pr": pr_id, "version": version, "merged": True,
-                        "promoted": False, "reason": "already live"}
+                        "promoted": False, "reason": "already live",
+                        **({"fallback": fallback} if fallback else {})}
             record = ray.get(self._ws.promote.remote(version))
 
         ray.get(self._sm.set_live_version.remote(version))
@@ -1672,7 +1696,8 @@ class DevOps(Role):
             self._sm.contract_for_pr.remote(pr_id))
         return {"pr": pr_id, "version": version, "merged": True, "promoted": True,
                 "slot": record.slot, "live": record.live,
-                "contract": merged.name if merged else None}
+                "contract": merged.name if merged else None,
+                **({"fallback": fallback} if fallback else {})}
 
     def _release(self, pr_id: str, version: str | None, why: str) -> dict[str, Any]:
         """A human declined *pr_id* (or it is gone): retire its canary, free green.
@@ -1764,17 +1789,33 @@ class DevOps(Role):
 
         ``pr_id`` is optional: given, it routes the rollback to the same
         backend the canary was deployed through. Omitted — the manual
-        "an operator releases the gate by hand" path — it always goes through
-        the legacy adapter, the historical behaviour.
+        "an operator releases the gate by hand" path — it goes through the
+        legacy adapter, and says so (:func:`canary_route`) when a Serve canary
+        may be the one attached.
         """
-        if pr_id is not None and self._pr_backend.get(pr_id) == "serve":
+        backend, fallback = self._route(pr_id, version)
+        if backend == "serve" and pr_id is not None:
             self._cloud_for(self._contract_for_live_pr(pr_id)).rollback(version)
         else:
             ray.get(self._ws.rollback.remote(version))
         ray.get(self._sm.set_slot.remote("green", None))
         ray.get(self._sm.set_pending_pr.remote(None))
         ray.get(self._sm.record.remote("canary_retired", version))
-        return {"version": version, "slot": "green", "released": True}
+        return {"version": version, "slot": "green", "released": True,
+                **({"fallback": fallback} if fallback else {})}
+
+    def _route(self, pr_id: str | None, version: str) -> tuple[str, str | None]:
+        """:func:`canary_route` for this process; a fallback is recorded and emitted."""
+        backend, fallback = canary_route(
+            pr_id, self._pr_backend, configured=config.get("canary.backend"),
+            serve_up=bool(self._serve_clouds))
+        if fallback:
+            ray.get(self._sm.record.remote("canary_route_fallback", version,
+                                           pr=pr_id, reason=fallback))
+            ray.get(self._ws.emit.remote("canary_route_fallback", pr_id=pr_id,
+                                         version=version, reason=fallback))
+            print(f"[sis] WARNING: canary {version}: {fallback}", file=sys.stderr, flush=True)
+        return backend, fallback
 
     def _pr_target_path(self, pr_id: str) -> str:
         """The file a PR's candidate lives in: its recorded contract's target.

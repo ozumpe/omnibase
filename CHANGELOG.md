@@ -40,6 +40,11 @@ release renames that heading to the new tag.
   its own timeout (`DEFAULT_GREEN_TIMEOUT_S`, 2 s). A slower answer is a green
   error, and in `SHADOW` the caller gets blue's answer without waiting for a
   slow or hung candidate.
+- OMNI-77 (L32): when DevOps cannot tell which backend holds a canary (a
+  release without a PR, or a PR a restarted DevOps never canaried) and Serve
+  may hold it, the legacy fallback is reported: a `fallback` reason in the
+  result, a `canary_route_fallback` self-model record and
+  event, and a warning line (`roles.canary_route`).
 
 ## v0.10.2 — 2026-12-10
 

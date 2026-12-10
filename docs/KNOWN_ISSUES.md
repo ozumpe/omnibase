@@ -30,10 +30,6 @@ None open.
   necessarily what a human actually merged if the PR was amended after the
   canary started. Fix: re-fetch the merged source at `observe_merge` time and
   compare shas before promoting.
-- [OMNI-77] **L32** — Canary backend routing silently falls back to the legacy
-  in-memory path when `retire_canary` is called without a `pr_id`, or after a
-  DevOps restart — leaving Serve's green attached, or "promoting" only in
-  bookkeeping with nothing changing online. Fix: make the fallback loud.
 - [OMNI-87] **L43** — CLAUDE.md's Hard Rules describe "cost/brakes" as one FORBIDDEN
   unit, but only `sis/cost.py` (spend accounting) actually is; the
   breaker/threshold decision logic (`evaluate_brakes`, `failure_weight`,
@@ -119,6 +115,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-77] **L32** — canary routing fell back to the legacy path in silence on a release without a `pr_id` or after a DevOps restart; when a Serve canary may hold it, the fallback is now reported in the result, the self-model, telemetry and a warning line
 - [OMNI-75] **L29** — a live canary awaited green in full before answering the caller, so a slow or hung candidate stalled every live client; the router now bounds each green call with its own timeout and counts a late answer as a green error
 - [OMNI-72] **L26** — a live-canary rejection filed two bugs for one event, one from DevOps and one from the cycle; the cycle now reuses the bug DevOps filed
 - [OMNI-86] **L42** — The SLO gate's warm-up call and repeated runs of the same input let a memoising candidate answer its timed calls from a cache; each round is now a fresh process and scratch that times each distinct input once

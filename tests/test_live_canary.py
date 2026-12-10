@@ -266,3 +266,20 @@ def test_the_servecloud_is_reused_across_cycles_for_one_contract(handles) -> Non
     ray.get(handles["DevOps"].canary.remote(pr.id, 0.001, "serve"))
 
     assert blue_deploys() == before, "canary() rebuilt an already-cached ServeCloud"
+
+
+def test_a_release_without_a_pr_says_it_took_the_legacy_path(handles) -> None:  # type: ignore[no-untyped-def]
+    # L32 (OMNI-77): with a Serve canary up in this DevOps, a release that
+    # names no PR cannot know which backend holds it. It still takes the
+    # legacy path, but now says so: in its result, the self-model and telemetry.
+    assert ray.get(handles["DevOps"].__ray_call__.remote(lambda d: bool(d._serve_clouds)))
+
+    result = ray.get(handles["DevOps"].retire_canary.remote("feature/manual@1"))
+
+    assert "no PR was named" in result["fallback"]
+    provenance = ray.get(handles["SelfModel"].provenance.remote())
+    assert any(e["kind"] == "canary_route_fallback" and e["ref"] == "feature/manual@1"
+               for e in provenance)
+    events = ray.get(handles["Workspace"].events.remote())
+    assert any(e["event"] == "canary_route_fallback" and e.get("version") == "feature/manual@1"
+               for e in events)

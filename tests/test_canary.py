@@ -636,3 +636,24 @@ def test_a_live_canary_rejection_files_one_bug() -> None:
     assert org.canary_bug_summary(errored, "STORY-1", "PR-3") == (
         "Live canary rejected STORY-1 (PR PR-3): "
         "error: ConnectionError: lost (during the live canary)")
+
+
+def test_a_canary_route_names_its_fallback_when_serve_may_hold_the_canary() -> None:
+    # L32 (OMNI-77): retire_canary without a pr_id, or any call on a PR a
+    # restarted DevOps never canaried, went to the legacy path in silence,
+    # leaving Serve's green attached or "promoting" only in bookkeeping.
+    from sis.roles import canary_route
+
+    known = {"PR-1": "serve", "PR-2": "legacy"}
+    # Known PRs go where they were canaried, without comment.
+    assert canary_route("PR-1", known, configured="legacy", serve_up=True) == ("serve", None)
+    assert canary_route("PR-2", known, configured="serve", serve_up=True) == ("legacy", None)
+    # Nothing points at Serve: the legacy path is the right one, and quiet.
+    assert canary_route(None, known, configured="legacy", serve_up=False) == ("legacy", None)
+    assert canary_route("PR-9", known, configured="legacy", serve_up=False) == ("legacy", None)
+    # Serve may hold it: still legacy (nothing else is known), but said out loud.
+    for pr_id, configured, serve_up in ((None, "legacy", True), (None, "serve", False),
+                                        ("PR-9", "serve", False), ("PR-9", "legacy", True)):
+        backend, fallback = canary_route(pr_id, known, configured=configured, serve_up=serve_up)
+        assert backend == "legacy"
+        assert fallback is not None and "Serve" in fallback, (pr_id, configured, serve_up)

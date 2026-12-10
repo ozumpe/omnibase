@@ -137,6 +137,13 @@ applies.
   merge: `merge_pr()` raises in every adapter and `Workspace` has no
   merge-shaped method (`test_no_role_can_reach_a_merge_at_all`). Polling, not a
   webhook: the loop already ticks, and a webhook needs an inbound endpoint.
+- **A PR goes back to the backend it was canaried on.** DevOps remembers that
+  per PR in memory only, so a release that names no PR, or a call on a PR a
+  restarted DevOps never canaried, takes the legacy path. When a Serve canary
+  may hold it (one is up in this DevOps, or `canary.backend` is `serve`), that
+  is reported, not silent: a `fallback` reason in the result, a
+  `canary_route_fallback` self-model record and event, and
+  a `[sis] WARNING` line (`roles.canary_route`). Check Serve by hand then.
 
 ## Not covered here
 
