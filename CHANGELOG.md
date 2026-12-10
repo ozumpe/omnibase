@@ -22,6 +22,12 @@ release renames that heading to the new tag.
   the preflight checks each. A provider's key comes from its variable or its
   block in the secrets source. An unpriced model is still refused before
   spend. Unset, nothing changes.
+- OMNI-72 (L26): a live-canary rejection files one bug, not two. The cycle
+  reuses the bug DevOps filed for the verdict, and files its own only when
+  the canary ended in an error.
+- OMNI-85/86: KNOWN_ISSUES listed L41 and L42 as open again after a develop
+  merge, though both were fixed; the open copies are gone, and
+  `tests/test_known_issues.py` fails on an ID that is both open and resolved.
 
 ## v0.10.2 — 2026-12-10
 

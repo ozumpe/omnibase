@@ -897,6 +897,20 @@ def cycle_outcome(approved: bool, canary: dict[str, Any] | None) -> tuple[str, b
     return status, success, canary_reason
 
 
+def canary_bug_summary(canary: Mapping[str, Any] | None, story_id: str,
+                       pr_id: str) -> str | None:
+    """The bug a live-canary rejection still needs filed, or None.
+
+    ``DevOps.deploy_canary`` files its own bug for a rejected verdict and
+    returns its id as ``bug_id``; that rejection gets no second bug (OMNI-72).
+    An error during the canary returns no ``bug_id``, so the cycle files one.
+    """
+    if canary and canary.get("bug_id"):
+        return None
+    reason = canary.get("reason") if canary else None
+    return f"Live canary rejected {story_id} (PR {pr_id}): {reason}"
+
+
 def canary_neutral_status(canary: Mapping[str, Any] | None) -> str | None:
     """The neutral status a canary result maps to, or ``None``. Pure.
 
@@ -1405,8 +1419,8 @@ def run_cycle(
         ray.get(pm.accept.remote(spec_id, satisfied=success))
         trip = _outcome(success=success, gate=judged.gate if judged else None)
         if status == "canary_rejected":
-            bug_id = _file_bug(
-                f"Live canary rejected {story_id} (PR {impl['pr_id']}): {canary_reason}")
+            unfiled = canary_bug_summary(canary, story_id, impl["pr_id"])
+            bug_id = _file_bug(unfiled) if unfiled else str((canary or {})["bug_id"])
         elif status == "qa_rejected":
             qa_gate, summary = rejection_bug(story_id, qa_verdict, pr_id=impl["pr_id"])
             bug_id = _file_bug(summary)

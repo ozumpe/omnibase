@@ -584,3 +584,19 @@ def test_an_inconclusive_live_canary_is_a_neutral_cycle() -> None:
         assert org.canary_neutral_status({"canary_passed": False, "reason": counted}) is None
     assert org.canary_neutral_status({"canary_passed": True, "reason": "canary passed"}) is None
     assert org.canary_neutral_status(None) is None
+
+
+def test_a_live_canary_rejection_files_one_bug() -> None:
+    # L26 (OMNI-72): DevOps filed a bug for a rejected verdict and run_cycle
+    # filed a second one for the same event. The cycle now reuses DevOps's.
+    from sis import org
+
+    filed_by_devops = {"canary_passed": False, "bug_id": "BUG-7",
+                       "reason": "response disagreement: 1 of 150"}
+    assert org.canary_bug_summary(filed_by_devops, "STORY-1", "PR-3") is None
+    # An error during the canary returns no bug id, so the cycle still files one.
+    errored = {"canary_passed": False,
+               "reason": "error: ConnectionError: lost (during the live canary)"}
+    assert org.canary_bug_summary(errored, "STORY-1", "PR-3") == (
+        "Live canary rejected STORY-1 (PR PR-3): "
+        "error: ConnectionError: lost (during the live canary)")
