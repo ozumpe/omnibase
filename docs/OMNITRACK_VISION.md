@@ -1,6 +1,6 @@
 # From Class 2 to omnitrack — building a digital twin with omnibase
 
-**Status (v0.10.1).** Phases A and B (§4) are done; the hardening cycle
+**Status (v0.10.2).** Phases A and B (§4) are done; the hardening cycle
 (OMNI-233) runs before Phase C starts.
 
 - **E1 is built:** the `Clock` port, `Sensor`/`SimSensor`, the sanitising door,
