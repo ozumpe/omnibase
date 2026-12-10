@@ -286,3 +286,101 @@ def test_a_listing_that_fails_holds(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     hold, line = org.hold_for_open_prs({"DevOps": devops}, _store(tmp_path))
     assert hold is True
     assert line is not None and "could not list open PRs" in line and "unreachable" in line
+
+
+# --- holds per contract (OMNI-142) ----------------------------------------------
+
+_KNOWN = ["sort", "sum_of_divisors"]
+
+
+def _pr(pr_id: str, title: str) -> PullRequest:
+    return PullRequest(id=pr_id, branch=f"feature/story-{pr_id}", title=title)
+
+
+@pytest.mark.parametrize(("pr_contract", "running", "per_contract", "held"), [
+    ("sort", "sum_of_divisors", False, True),    # off: every PR holds every contract
+    ("sort", "sort", False, True),
+    (None, "sort", False, True),
+    ("sort", "sum_of_divisors", True, False),    # on: another contract's PR does not
+    ("sort", "sort", True, True),                # its own does
+    (None, "sort", True, True),                  # an unreadable title holds them all
+])
+def test_which_open_pr_holds_which_run(
+    pr_contract: str | None, running: str, per_contract: bool, held: bool
+) -> None:
+    assert feature.holds(pr_contract, running, per_contract=per_contract) is held
+
+
+def test_on_a_pr_for_a_holds_a_but_not_b_and_an_unreadable_one_holds_both() -> None:
+    a = _pr("13", "Optimise sort: 3 steps (TES-1)")
+    unreadable = _pr("14", "edited by a human")
+    for running, expected in (("sort", ["13", "14"]), ("sum_of_divisors", ["14"])):
+        assert [p.id for p in feature.holding(
+            [a, unreadable], running, _KNOWN, per_contract=True)] == expected
+    assert [p.id for p in feature.holding([a], "sum_of_divisors", _KNOWN,
+                                          per_contract=True)] == []
+    # Off: unchanged, everything holds.
+    assert [p.id for p in feature.holding([a, unreadable], "sum_of_divisors", _KNOWN,
+                                          per_contract=False)] == ["13", "14"]
+
+
+def test_off_the_vcs_is_asked_exactly_as_before(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("SIS_HOLD_PER_CONTRACT", raising=False)
+    asked: list[tuple[Any, ...]] = []
+
+    def remote(*args: Any) -> None:
+        asked.append(args)
+
+    devops = types.SimpleNamespace(adopt_open_pr=types.SimpleNamespace(remote=remote))
+    monkeypatch.setattr(org.ray, "get", lambda ref: ref)
+    assert org.hold_for_open_prs({"DevOps": devops}, _store(tmp_path)) == (False, None)
+    assert asked == [()]
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
+    monkeypatch.setenv("SIS_CONTRACT", "sort")
+    org.hold_for_open_prs({"DevOps": devops}, _store(tmp_path))
+    assert asked[-1] == (org.running_contract(), True)
+
+
+def test_on_a_remembered_pr_for_another_contract_is_kept_not_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    store = _store(tmp_path)
+    org.remember_pending_pr(store, _VERIFIED, repo=_REPO)      # PR 11, for sort
+    monkeypatch.setattr(org, "running_contract", lambda: "sum_of_divisors")
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
+    line = org.restore_pending_pr({}, store, repo=_REPO)       # no actor is asked
+    assert line is not None and "not held" in line and "sum_of_divisors" in line
+    assert store.load_state(org.PENDING_PR_KEY)["pr_id"] == "11", "kept for a run of sort"
+
+
+@pytest.mark.parametrize(("per_contract", "running", "remembered"), [
+    ("false", "sum_of_divisors", "sort"),     # off: held as before
+    ("true", "sort", "sort"),                 # on: its own contract
+    ("true", "sum_of_divisors", None),        # on: no contract recorded holds them all
+])
+def test_a_remembered_pr_that_holds_is_restored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, per_contract: str, running: str,
+    remembered: str | None,
+) -> None:
+    store = _store(tmp_path)
+    org.remember_pending_pr(store, {**_VERIFIED, "contract": remembered}, repo=_REPO)
+    monkeypatch.setattr(org, "running_contract", lambda: running)
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", per_contract)
+    adopted: list[str] = []
+
+    def adopt_pending(pr_id: str, version: str, contract: str | None) -> dict[str, Any]:
+        adopted.append(pr_id)
+        return {"adopted": True, "pr": pr_id}
+
+    devops = types.SimpleNamespace(adopt_pending=types.SimpleNamespace(remote=adopt_pending))
+    monkeypatch.setattr(org.ray, "get", lambda ref: ref)
+    line = org.restore_pending_pr({"DevOps": devops}, store, repo=_REPO)
+    assert adopted == ["11"] and line is not None and "HOLDING" in line
+
+
+def test_holding_per_contract_is_off_by_default() -> None:
+    from sis import config
+
+    assert config.key_for("loop.hold_per_contract").default is False

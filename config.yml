@@ -222,6 +222,11 @@ loop:
   # this fraction of its baseline ends the feature.
   # env: SIS_FEATURE_MIN_STEP_GAIN   flag: --loop-feature-min-step-gain
   soft_feature_min_step_gain: 0.05
+  # A feature PR awaiting a human holds only its own contract's cycles, not every
+  # contract's. A PR whose contract its title does not name still holds them all. Off:
+  # any open PR of the loop's holds every cycle.
+  # env: SIS_HOLD_PER_CONTRACT   flag: --loop-hold-per-contract
+  strict_hold_per_contract: false
   # Reviews a finished feature may have before it is given up (OMNI-131). Its PR opens
   # only after a review approves it; each review that asks for changes sends it back for
   # one revision. A feature still not approved after this many is a counted failure,

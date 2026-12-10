@@ -28,7 +28,7 @@ import ray
 
 from sis import config, cost, episodic, gauntlet, holdout, llm, review, verdict, workbench
 from sis import feature as feature_mod
-from sis.contract import REGISTERED_CONTRACTS, FeatureContract
+from sis.contract import REGISTERED_CONTRACTS, FeatureContract, default_contract
 from sis.ports import Severity
 from sis.roles import (
     CEO,
@@ -563,6 +563,11 @@ def _open_revert_pr(ws: Any, platform: Any, judgment: Any, pr_id: str
     return str(pr.id), None
 
 
+def running_contract() -> str:
+    """The contract this process runs: ``contracts.default``, or the registry's default."""
+    return str(config.get("contracts.default") or default_contract().name)
+
+
 def restore_pending_pr(
     handles: Mapping[str, Any], store: episodic.EpisodicStore, *, repo: str | None
 ) -> str | None:
@@ -586,6 +591,12 @@ def restore_pending_pr(
         forget_pending_pr(store, pr_id)
         return (f"[sis] forgot pending {label}: it is in {record.get('repo')}, "
                 f"this run uses {repo}")
+    running = running_contract()
+    if not feature_mod.holds(None if contract is None else str(contract), running,
+                         per_contract=bool(config.get("loop.hold_per_contract"))):
+        # Kept, not forgotten: a later run of its own contract restores it.
+        return (f"[sis] {label} from the last run is not held: this run is for "
+                f"{running} (loop.hold_per_contract, OMNI-142)")
     try:
         outcome = ray.get(handles["DevOps"].adopt_pending.remote(
             pr_id, str(record["version"]), contract))
@@ -620,10 +631,15 @@ def hold_for_open_prs(
     "nothing open" (as OMNI-61's unreadable brake state is not "no spend"). A
     PR decided between the listing and the check releases as usual, but the
     hold stands while any other of the loop's PRs is still open; the next
-    check adopts it.
+    check adopts it. With ``loop.hold_per_contract`` on (OMNI-142), a PR for
+    another contract does not hold this run's.
     """
+    per_contract = bool(config.get("loop.hold_per_contract"))
     try:
-        outcome = ray.get(handles["DevOps"].adopt_open_pr.remote())
+        # Off, asked exactly as before OMNI-142; on, for this run's contract only.
+        asking = handles["DevOps"].adopt_open_pr
+        outcome = ray.get(asking.remote(running_contract(), True) if per_contract
+                          else asking.remote())
     except Exception as exc:  # noqa: BLE001 - an outage holds; it never lets a cycle through
         detail = " ".join(str(exc).split())[:200]
         return True, (f"[sis] HOLDING: could not list open PRs ({detail}). "

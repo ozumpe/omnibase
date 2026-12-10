@@ -930,6 +930,14 @@ in `CHANGELOG.md`):
   Deliberately not in `bootstrap()`, which tools that never start a cycle also
   call. The real GitHub adapter also keeps the pending PR in the episodic
   state, checked at boot (OMNI-126).
+- **Holds per contract, off by default** (OMNI-142, `loop.hold_per_contract`,
+  strict). On, a PR holds only runs of its own contract (`feature.holds`),
+  read from its title; one whose title names no registered contract still
+  holds every run. A process runs one contract (`contracts.default`) and one
+  loop runs per box, so the green slot and the pending PR stay single: a run
+  of B neither adopts nor restores A's PR, and a remembered PR for A is kept
+  for A's next run (the VCS listing adopts it then if a later record replaced
+  it). Off, every open `feature/` PR holds every run, as above.
 - **It closes a PR it did not verify** (OMNI-70): a cycle that ends
   `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
   PR with a comment giving the outcome (`org.close_unverified_pr`,

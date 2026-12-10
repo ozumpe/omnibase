@@ -79,6 +79,7 @@ features' step counts are not used yet.
 | OMNI-131: agent review | Built 2026-11-03: no feature PR without an approving review (below) |
 | OMNI-132: optional AI approval | Planned; no implemented configuration switch |
 | OMNI-134: dynamic feature size | Built 2026-12-10, off by default (`loop.feature_dynamic_size`) |
+| OMNI-142: holds per contract | Built 2026-12-10, off by default (`loop.hold_per_contract`) |
 
 Each optimization iteration uses the feature's accepted head and earlier attempt
 feedback. Rejected attempts are also retained before a branch exists for Class 2.

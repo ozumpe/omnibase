@@ -85,6 +85,28 @@ def contract_from_title(title: str, known: Iterable[str]) -> str | None:
     return name if name in set(known) else None
 
 
+def holds(pr_contract: str | None, running: str, *, per_contract: bool) -> bool:
+    """Whether a PR open for *pr_contract* holds a run of *running* (OMNI-142). Pure.
+
+    Off (``loop.hold_per_contract``, the default) every open PR of the loop's
+    holds every contract. On, only its own; a PR whose contract cannot be
+    read from its title (:func:`contract_from_title`) still holds them all,
+    since erring towards holding is the safe side.
+    """
+    return not per_contract or pr_contract is None or pr_contract == running
+
+
+def holding(prs: Iterable[PullRequest], running: str, known: Iterable[str], *,
+            per_contract: bool) -> list[PullRequest]:
+    """The open PRs, in the order given, that hold a run of *running*. Pure.
+
+    Each PR's contract is read from its title; see :func:`holds`.
+    """
+    names = list(known)
+    return [pr for pr in prs
+            if holds(contract_from_title(pr.title, names), running, per_contract=per_contract)]
+
+
 def new_feature(branch: str, story_id: str) -> dict[str, Any]:
     return {"branch": branch, "story": story_id, "steps": [], "attempts": [], "rejected": []}
 

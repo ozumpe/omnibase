@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-142: holds per contract, off by default. With `loop.hold_per_contract`
+  on, a feature PR awaiting a human holds only runs of its own contract; a PR
+  whose title names no registered contract still holds every run
+  (`feature.holds`, `feature.holding`). Off, any open PR of the loop's holds
+  every run, as before.
+
 - OMNI-134: dynamic feature size, off by default. With
   `loop.feature_dynamic_size` on, a feature ends when a step gains less than
   `loop.feature_min_step_gain` or three gains in a row shrink, never past

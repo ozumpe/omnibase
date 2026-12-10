@@ -1765,7 +1765,8 @@ class DevOps(Role):
         ray.get(self._sm.record.remote("canary_restored", version, pr=pr_id))
         return {"adopted": True, **self.observe_merge(pr_id)}
 
-    def adopt_open_pr(self) -> dict[str, Any] | None:
+    def adopt_open_pr(self, running: str | None = None,
+                      per_contract: bool = False) -> dict[str, Any] | None:
         """Hold for the oldest of the loop's PRs still open on the VCS (OMNI-136).
 
         The version-control system is the source of truth for what awaits a
@@ -1779,15 +1780,19 @@ class DevOps(Role):
         Otherwise :meth:`adopt_pending`'s outcome, plus ``open``: every such PR,
         oldest first. The next one is adopted once this one is decided. A
         failure to list raises, so the caller never reads "could not ask" as
-        "nothing open".
+        "nothing open". With *per_contract* (``loop.hold_per_contract``,
+        OMNI-142, passed in: settings do not reach an actor), only the PRs
+        that hold a run of *running* count (:func:`feature.holds`).
         """
         if ray.get(self._sm.deployment.remote())["pending_pr"] is not None:
             return None
         waiting = feature_mod.awaiting_decision(ray.get(self._ws.open_prs.remote()))
+        known = [c.name for c in contract.REGISTERED_CONTRACTS]
+        if running is not None:
+            waiting = feature_mod.holding(waiting, running, known, per_contract=per_contract)
         if not waiting:
             return None
         pr = waiting[0]
-        known = [c.name for c in contract.REGISTERED_CONTRACTS]
         outcome = self.adopt_pending(
             pr.id, _version_for(pr), feature_mod.contract_from_title(pr.title, known))
         return {**outcome, "open": [p.id for p in waiting]}

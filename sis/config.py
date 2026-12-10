@@ -433,6 +433,13 @@ SCHEMA: tuple[Key, ...] = (
         "SIS_FEATURE_MIN_STEP_GAIN",
         "With loop.feature_dynamic_size on, a step that makes the target faster by "
         "less than this fraction of its baseline ends the feature."),
+    # OMNI-142: off by default, and off is today's hold word for word. Strict:
+    # it lets a cycle start beside an open PR.
+    Key("loop", "hold_per_contract", ConfigTier.STRICT, Kind.BOOL, False,
+        "SIS_HOLD_PER_CONTRACT",
+        "A feature PR awaiting a human holds only its own contract's cycles, not "
+        "every contract's. A PR whose contract its title does not name still "
+        "holds them all. Off: any open PR of the loop's holds every cycle."),
     Key("loop", "review_max_rounds", ConfigTier.SOFT, Kind.INT, 3,
         "SIS_REVIEW_MAX_ROUNDS",
         "Reviews a finished feature may have before it is given up (OMNI-131). Its "
@@ -1018,6 +1025,7 @@ class LoopConfig:
     feature_dynamic_size: bool
     feature_hard_cap: int
     feature_min_step_gain: float
+    hold_per_contract: bool
     review_max_rounds: int
     converged_after: int
     artifact_sync_every: int
