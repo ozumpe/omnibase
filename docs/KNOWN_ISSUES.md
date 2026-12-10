@@ -26,10 +26,6 @@ None open.
   severity than H3/M19 because it needs a return type whose deserialisation
   itself runs code. Fix: deserialise live-canary responses into a
   restricted, data-only representation.
-- [OMNI-76] **L31** — Promotion serves the source snapshotted at canary time, not
-  necessarily what a human actually merged if the PR was amended after the
-  canary started. Fix: re-fetch the merged source at `observe_merge` time and
-  compare shas before promoting.
 - [OMNI-87] **L43** — CLAUDE.md's Hard Rules describe "cost/brakes" as one FORBIDDEN
   unit, but only `sis/cost.py` (spend accounting) actually is; the
   breaker/threshold decision logic (`evaluate_brakes`, `failure_weight`,
@@ -115,6 +111,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-76] **L31** — promotion served the source snapshotted when the canary started, even if the PR was amended and merged as amended; blue now serves what was merged, and a promotion whose merged source the canary never judged says so
 - [OMNI-77] **L32** — canary routing fell back to the legacy path in silence on a release without a `pr_id` or after a DevOps restart; when a Serve canary may hold it, the fallback is now reported in the result, the self-model, telemetry and a warning line
 - [OMNI-75] **L29** — a live canary awaited green in full before answering the caller, so a slow or hung candidate stalled every live client; the router now bounds each green call with its own timeout and counts a late answer as a green error
 - [OMNI-72] **L26** — a live-canary rejection filed two bugs for one event, one from DevOps and one from the cycle; the cycle now reuses the bug DevOps filed

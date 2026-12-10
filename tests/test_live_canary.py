@@ -283,3 +283,34 @@ def test_a_release_without_a_pr_says_it_took_the_legacy_path(handles) -> None:  
     events = ray.get(handles["Workspace"].events.remote())
     assert any(e["event"] == "canary_route_fallback" and e.get("version") == "feature/manual@1"
                for e in events)
+
+
+def test_promotion_serves_what_was_merged_when_the_pr_changed_after_its_canary(handles) -> None:  # type: ignore[no-untyped-def]
+    # L31 (OMNI-76): promotion served the source the canary was deployed with,
+    # even when the PR was amended afterwards and merged as amended. The
+    # amended code here sorts the other way round, so the answer shows which
+    # source blue serves.
+    result = org.run_cycle(
+        handles, "Speed up the sort (amended)", "same results, faster please.",
+        contract_name="sort", canary_backend="serve")
+    assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
+    pr_id = result["pr_id"]
+    amended = "def sort_numbers(values):\n    return sorted(values, reverse=True)\n"
+
+    def merge_amended(ws, pid, source):  # type: ignore[no-untyped-def]
+        ws.vcs.live_target_source = lambda path: source
+        ws.vcs.simulate_human_merge(pid)
+
+    ray.get(handles["Workspace"].__ray_call__.remote(merge_amended, pr_id, amended))
+    try:
+        outcome = ray.get(handles["DevOps"].observe_merge.remote(pr_id))
+    finally:
+        ray.get(handles["Workspace"].__ray_call__.remote(
+            lambda ws: ws.vcs.__dict__.pop("live_target_source", None)))
+
+    assert outcome["promoted"] is True
+    assert "never judged" in outcome["not_canaried"]
+    assert _post([[3, 1, 2]])["result"] == [3, 2, 1]
+    provenance = ray.get(handles["SelfModel"].provenance.remote())
+    assert any(e["kind"] == "promoted_not_canaried" and e["detail"]["pr"] == pr_id
+               for e in provenance)

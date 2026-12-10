@@ -657,3 +657,19 @@ def test_a_canary_route_names_its_fallback_when_serve_may_hold_the_canary() -> N
         backend, fallback = canary_route(pr_id, known, configured=configured, serve_up=serve_up)
         assert backend == "legacy"
         assert fallback is not None and "Serve" in fallback, (pr_id, configured, serve_up)
+
+
+def test_promotion_serves_what_was_merged_and_says_when_it_was_not_canaried() -> None:
+    # L31 (OMNI-76): promotion served the source snapshotted when the canary
+    # started, even when the PR was amended after that and merged as amended.
+    from sis.serve_cloud import promotion_source
+
+    canaried = "def f(x):\n    return x\n"
+    # Nothing merged to read back (the in-memory adapter): the canaried source.
+    assert promotion_source(canaried, "") == (canaried, None)
+    # The same code merged: served as canaried, nothing to say.
+    assert promotion_source(canaried, canaried) == (canaried, None)
+    amended = "def f(x):\n    return x + 0\n"
+    source, differs = promotion_source(canaried, amended)
+    assert source == amended
+    assert differs is not None and "never judged" in differs

@@ -137,6 +137,11 @@ applies.
   merge: `merge_pr()` raises in every adapter and `Workspace` has no
   merge-shaped method (`test_no_role_can_reach_a_merge_at_all`). Polling, not a
   webhook: the loop already ticks, and a webhook needs an inbound endpoint.
+  Blue then serves what was merged, read back from the base branch, not the
+  source the canary was deployed with. When the two differ (the PR changed
+  after its canary started), the promotion reports `not_canaried`, records and
+  emits `promoted_not_canaried`, and prints a warning
+  (`serve_cloud.promotion_source`).
 - **A PR goes back to the backend it was canaried on.** DevOps remembers that
   per PR in memory only, so a release that names no PR, or a call on a PR a
   restarted DevOps never canaried, takes the legacy path. When a Serve canary

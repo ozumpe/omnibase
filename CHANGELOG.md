@@ -45,6 +45,11 @@ release renames that heading to the new tag.
   may hold it, the legacy fallback is reported: a `fallback` reason in the
   result, a `canary_route_fallback` self-model record and
   event, and a warning line (`roles.canary_route`).
+- OMNI-76 (L31): a Serve promotion serves what a human merged, read back from
+  the base branch, not the source the canary started with. When they differ,
+  the result carries `not_canaried`, the self-model and telemetry get
+  `promoted_not_canaried`, and a warning line is printed
+  (`serve_cloud.promotion_source`).
 
 ## v0.10.2 — 2026-12-10
 

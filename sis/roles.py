@@ -1668,13 +1668,27 @@ class DevOps(Role):
             return self._release(pr_id, version, "closed without merging")
 
         backend, fallback = self._route(pr_id, version)
+        not_canaried: str | None = None
         if backend == "serve":
+            from sis.serve_cloud import promotion_source
+
             spec = self._contract_for_live_pr(pr_id)
             cloud = self._cloud_for(spec)
             if cloud.live_version() == version:
                 return {"pr": pr_id, "version": version, "merged": True,
                         "promoted": False, "reason": "already live"}
-            record = cloud.promote(version)
+            # What a human merged, not what was canaried, if the PR changed
+            # in between (L31).
+            source, not_canaried = promotion_source(
+                cloud.green_source or "", self._merged_target_source(spec.target_path))
+            record = cloud.promote(version, source=source)
+            if not_canaried:
+                ray.get(self._sm.record.remote("promoted_not_canaried", version,
+                                               pr=pr_id, reason=not_canaried))
+                ray.get(self._ws.emit.remote("promoted_not_canaried", pr_id=pr_id,
+                                             version=version, reason=not_canaried))
+                print(f"[sis] WARNING: PR {pr_id}: {not_canaried}",
+                      file=sys.stderr, flush=True)
         else:
             if ray.get(self._ws.live_version.remote()) == version:
                 return {"pr": pr_id, "version": version, "merged": True,
@@ -1697,7 +1711,8 @@ class DevOps(Role):
         return {"pr": pr_id, "version": version, "merged": True, "promoted": True,
                 "slot": record.slot, "live": record.live,
                 "contract": merged.name if merged else None,
-                **({"fallback": fallback} if fallback else {})}
+                **({"fallback": fallback} if fallback else {}),
+                **({"not_canaried": not_canaried} if not_canaried else {})}
 
     def _release(self, pr_id: str, version: str | None, why: str) -> dict[str, Any]:
         """A human declined *pr_id* (or it is gone): retire its canary, free green.
