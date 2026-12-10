@@ -78,14 +78,6 @@ None open.
   Its cycles run real benchmarks, so since OMNI-141 it is marked `timing`
   and runs serially, which should remove that cause if it is the one.
   Next time it fails, keep the assertion's `reason` before changing anything.
-- [OMNI-183] **L68** — Three small cleanups from OMNI-163 *(found 2026-10-31
-  by code review; nothing wrong today)*: three sha256 helpers for one
-  integrity check (`gauntlet.py` hashes inline beside its own `_digest`;
-  `fixture_builder._digest`, `contract_author._sha256`); `last` stated in both
-  `Question` and `Fixture` in `scripts/build_fixture.py`, with a placeholder
-  `2020-01-06` that is always overwritten; and `private_backtests(root=)`,
-  which no caller passes and the gate ignores, while its docstring says
-  *index* is repo-relative and a test passes an absolute path.
 
 ## Won't fix
 
@@ -139,6 +131,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-183] **L68** — three small cleanups from OMNI-163: one sha256 helper (`backtest.sha256_hex`) for the private index and its check, `build_fixture.py` states a fixture's last week once, and `private_backtests` lost its unused `root=`
 - [OMNI-143] **L48** — the runbook's hand sync after a `--loop` copied the run again under a folder named for the time of the copy; the loop now names its folder before its first cycle, and the runbook aims at it
 - [OMNI-85] **L41** — `commit-lint` exempted `fixup!`/`squash!` commits from the key rule on the assumption they are squashed before merge; it now fails any `fixup!`/`squash!`/`amend!` commit that reaches CI
 - [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `gauntlet-requirements.txt`, hash-locked from `poetry.lock`, and the gauntlet refuses an image built from other pins

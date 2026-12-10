@@ -538,7 +538,7 @@ def test_by_default_the_build_stops_where_the_release_calendar_ends(
     monkeypatch.setattr(script, "SPECS", tmp_path / "specs")   # nothing promoted yet
     shipped = script.FIXTURES["ca_price_wholesale"]
     monkeypatch.setitem(script.FIXTURES, "ca_price_wholesale",
-                        replace(shipped, question=replace(WHOLESALE, last=WHOLESALE.first)))
+                        replace(shipped, first=WHOLESALE.first))
     trace = tmp_path / "eia.jsonl"
     trace.write_text("".join(json.dumps(line, sort_keys=True) + "\n" for line in _spot_trace()),
                      encoding="utf-8")
@@ -762,3 +762,47 @@ def test_a_withdrawn_answer_is_skipped_and_listed_not_kept() -> None:
     state, _ = _episode(files, "2022-10-10")
     assert _latest(state, CA)["value"] == 6.213
 
+
+
+# --- OMNI-183 (L68): one digest, one last week, one way to name an index ----------------
+
+
+def test_the_index_writer_and_the_gate_share_one_sha256() -> None:
+    # Three helpers computed the digest the builder writes into private.json
+    # and the gate checks: a change to one would refuse every private fixture.
+    import sis.backtest as backtest_mod
+
+    for module in ("gauntlet", "fixture_builder", "contract_author"):
+        source = (pathlib.Path(backtest_mod.__file__).parent / f"{module}.py").read_text(
+            encoding="utf-8")
+        assert "hashlib.sha256(" not in source, f"sis/{module}.py hashes on its own"
+    assert backtest_mod.sha256_hex(b"x") == hashlib.sha256(b"x").hexdigest()
+    assert backtest_mod.sha256_hex("é") == hashlib.sha256("é".encode()).hexdigest()
+
+
+def test_a_fixtures_last_week_is_stated_once() -> None:
+    from dataclasses import fields
+
+    script = _script()
+    assert "question" not in {f.name for f in fields(script.Fixture)}
+    public = script.FIXTURES["ca_price_next_week"]
+    assert public.last == public.question.last == datetime.date(2022, 11, 28)
+    wholesale = script.FIXTURES["ca_price_wholesale"]
+    assert wholesale.last is None, "the trace's last week, found by the build"
+    asked = wholesale.ask(datetime.date(2022, 10, 10))
+    assert (asked.first, asked.last) == (wholesale.first, datetime.date(2022, 10, 10))
+    assert asked.ask_after == wholesale.ask_after and asked.inputs == wholesale.inputs
+
+
+def test_a_private_index_is_named_by_its_path_alone(tmp_path: pathlib.Path) -> None:
+    import inspect
+
+    assert "root" not in inspect.signature(private_backtests).parameters
+    sha = "0" * 64
+    index = tmp_path / "specs" / "x" / PRIVATE_INDEX
+    index.parent.mkdir(parents=True)
+    index.write_text(json.dumps({"schema": 1, "episodes": [
+        {"name": "w", "fixture": "private/a.json", "expect": "private/b.json",
+         "fixture_sha256": sha, "expect_sha256": sha}]}), encoding="utf-8")
+    absolute = private_backtests(str(index))
+    assert absolute[0].fixture == (index.parent / "private/a.json").as_posix()

@@ -41,6 +41,7 @@ run untrusted code" decision in one file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import textwrap
@@ -192,19 +193,31 @@ def check_skill(
                          "backtests, and it declares none")
 
 
+def sha256_hex(data: bytes | str) -> str:
+    """The digest a private index records and the gate checks: sha256, hex. Pure.
+
+    One function for both sides, so the builder that writes ``private.json``
+    and the gate that checks it cannot disagree. A str is hashed as UTF-8.
+    """
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    return hashlib.sha256(raw).hexdigest()
+
+
 def private_backtests(
     index: str, *, compare: str = DEFAULT_COMPARATOR, tolerance: float = DEFAULT_TOLERANCE,
-    root: Path | None = None,
 ) -> tuple[Backtest, ...]:
     """The held-out backtests a committed private index lists, with their digests.
 
-    *index* is repo-relative (``specs/<name>/private.json``); each episode's
-    files are relative to its directory and must lie in its ``private/``
-    directory, so an index cannot point the gate at a file outside the exam.
+    *index* is the index's path, relative to the repository root
+    (``specs/<name>/private.json``) unless absolute; the episodes' paths come
+    out in the same form, which the gate resolves against the repository root
+    (an absolute path stays as it is). Each episode's files are relative to
+    the index's directory and must lie in its ``private/`` directory, so an
+    index cannot point the gate at a file outside the exam.
     The index is written by :func:`sis.fixture_builder.build` and reaches
     ``specs/`` by the same human promotion as the fixtures it lists.
     """
-    path = (root or PROJECT_ROOT) / index
+    path = PROJECT_ROOT / index
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:

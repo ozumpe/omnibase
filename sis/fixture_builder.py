@@ -45,7 +45,6 @@ Pure: no I/O. Guardrail code (POLICY-FORBIDDEN): it writes the exam's inputs.
 from __future__ import annotations
 
 import datetime
-import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -59,6 +58,7 @@ from sis.backtest import (
     PRIVATE_INDEX_SCHEMA,
     TRAINING_FILE,
     TRAINING_SCHEMA,
+    sha256_hex,
 )
 from sis.clock import parse_event_time
 from sis.contract_author import ContractDraft
@@ -186,8 +186,7 @@ def _dump(value: Any) -> str:
     return json.dumps(value, sort_keys=True, indent=1, allow_nan=False) + "\n"
 
 
-def _digest(text: str) -> str:
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+_digest = sha256_hex
 
 
 def _absent_record(item: Absent) -> dict[str, Any]:
@@ -427,7 +426,7 @@ def _readme(lines: Sequence[Mapping[str, Any]], calendar: ReleaseCalendar, quest
                           f"sha256 `{source.get('sha256')}`, {source.get('url')}")
     attributions = sorted({str(dict(line.get("provenance") or {}).get("attribution"))
                            for line in captures} - {"None"})
-    trace = hashlib.sha256("".join(_dump(dict(line)) for line in lines).encode()).hexdigest()
+    trace = _digest("".join(_dump(dict(line)) for line in lines))
     return "".join([
         f"# `{name}`: recorded fixture ({spec_ref})\n\n",
         f"Built by `scripts/build_fixture.py` from a sensor trace. **{len(episodes)} "

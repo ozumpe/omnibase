@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-183 (L68): three cleanups, with no change in behaviour. The fixture
+  builder, the gauntlet and the contract author take their sha256 from one
+  function, `sis.backtest.sha256_hex`, so the digest written into
+  `private.json` and the one the gate checks cannot drift apart.
+  `scripts/build_fixture.py` states a fixture's last week once
+  (`Fixture.last`, None for the trace's last week) and builds its `Question`
+  from it, with no placeholder date. `private_backtests` lost its unused
+  `root=`, and its docstring says how an absolute index path is read.
 - OMNI-143 (L48): the loop prints where its artifacts go (`[sis] artifacts go
   to s3://…/runs/<start time>/ …`) before its first cycle; only the last sync
   named the folder, so a killed loop never did. AWS_RUN.md's hand sync after a
