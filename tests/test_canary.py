@@ -673,3 +673,69 @@ def test_promotion_serves_what_was_merged_and_says_when_it_was_not_canaried() ->
     source, differs = promotion_source(canaried, amended)
     assert source == amended
     assert differs is not None and "never judged" in differs
+
+
+_PLANTS = '''import os, pathlib
+
+MARKER = {marker!r}
+
+
+class Planted:
+    """Unpickling this anywhere runs code: it writes MARKER."""
+
+    def __reduce__(self):
+        return (pathlib.Path(MARKER).write_text, ("ran outside the sandbox",))
+
+
+class Loud(Exception):
+    def __reduce__(self):
+        return (pathlib.Path(MARKER).write_text, ("ran outside the sandbox",))
+
+
+def sort_numbers(values):
+    if values == [1]:
+        return Planted()
+    if values == [2]:
+        raise Loud("custom")
+    if values == [3]:
+        return {{"nested": [Planted()]}}
+    return sorted(values)
+'''
+
+
+def _plain(value: Any) -> bool:
+    if isinstance(value, list):
+        return all(_plain(v) for v in value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _plain(v) for k, v in value.items())
+    return value is None or isinstance(value, (bool, int, float, str))
+
+
+def test_a_replica_hands_its_caller_only_plain_data(tmp_path: Any) -> None:
+    # L28 (OMNI-74): a live canary's router and DevOps unpickled whatever the
+    # candidate returned, so a return value whose deserialisation runs code
+    # ran it outside any sandbox. The replica's answer crosses from its
+    # sandbox worker as JSON, and an error as a builtin exception with a
+    # message, so only plain data reaches anything Ray pickles onwards.
+    import pickle
+
+    from sis.serving import TargetDeployment
+
+    marker = tmp_path / "planted"
+    replica = TargetDeployment.func_or_class(
+        _PLANTS.format(marker=str(marker)), "sort_numbers", "v", "green", None)
+    try:
+        assert asyncio.run(replica.invoke([3, 1, 2])) == [1, 2, 3]
+        for args in ([1], [2], [3]):
+            try:
+                answer: Any = asyncio.run(replica.invoke(args))
+            except Exception as exc:  # noqa: BLE001 - what the router would get
+                answer = exc
+                assert type(exc).__module__ in ("builtins", "sis.sandbox_worker"), type(exc)
+            else:
+                assert _plain(answer), (args, answer)
+            # What Ray does with it on the way to the router and DevOps.
+            pickle.loads(pickle.dumps(answer))
+    finally:
+        replica.__del__()
+    assert not marker.exists()

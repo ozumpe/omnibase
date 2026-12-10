@@ -56,6 +56,11 @@ release renames that heading to the new tag.
   the result carries `not_canaried`, the self-model and telemetry get
   `promoted_not_canaried`, and a warning line is printed
   (`serve_cloud.promotion_source`).
+- OMNI-74 (L28): closed by OMNI-48's sandbox worker, now pinned. A Serve
+  replica gets the candidate's answer as JSON and an error as a builtin
+  exception with a message, so the router and DevOps never unpickle candidate
+  objects; `tests/test_canary.py` plants a return value and an exception whose
+  unpickling runs code and checks that only plain data leaves the replica.
 
 ## v0.10.2 — 2026-12-10
 

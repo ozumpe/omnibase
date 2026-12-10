@@ -20,12 +20,6 @@ None open.
 
 ## Low
 
-- [OMNI-74] **L28** — Candidate return values are unpickled by value inside the
-  (unscrubbed) router and DevOps processes during a live canary — a second,
-  more roundabout way for candidate code to run outside any sandbox, lower
-  severity than H3/M19 because it needs a return type whose deserialisation
-  itself runs code. Fix: deserialise live-canary responses into a
-  restricted, data-only representation.
 - [OMNI-87] **L43** — CLAUDE.md's Hard Rules describe "cost/brakes" as one FORBIDDEN
   unit, but only `sis/cost.py` (spend accounting) actually is; the
   breaker/threshold decision logic (`evaluate_brakes`, `failure_weight`,
@@ -111,6 +105,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-74] **L28** — a live canary unpickled the candidate's return values in the router and DevOps; since OMNI-48 a replica gets them from its sandbox worker as JSON (errors as a builtin exception with a message), and a test now pins that only plain data leaves a replica
 - [OMNI-76] **L31** — promotion served the source snapshotted when the canary started, even if the PR was amended and merged as amended; blue now serves what was merged, and a promotion whose merged source the canary never judged says so
 - [OMNI-77] **L32** — canary routing fell back to the legacy path in silence on a release without a `pr_id` or after a DevOps restart; when a Serve canary may hold it, the fallback is now reported in the result, the self-model, telemetry and a warning line
 - [OMNI-75] **L29** — a live canary awaited green in full before answering the caller, so a slow or hung candidate stalled every live client; the router now bounds each green call with its own timeout and counts a late answer as a green error
