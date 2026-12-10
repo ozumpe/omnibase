@@ -664,9 +664,12 @@ touch the code a rule is about. History (what changed when) belongs in
   `Co-Authored-By:`; emergency override: `git commit --no-verify`). A trailer, not
   free text like `[no-ticket]` — free text collides with prose *about* the marker
   (this hook's own commit needed to document it, which would otherwise trip the
-  bypass). Merge commits and `fixup!`/`squash!` commits are exempt. The hook is
-  client-side, so the `commit-lint` CI job below is its server-side backstop for
-  when it is bypassed or not enabled in a clone.
+  bypass). Merge commits and `fixup!`/`squash!`/`amend!` commits are exempt
+  locally, so they can be made and then squashed with `git rebase -i
+  --autosquash`. The hook is client-side, so the `commit-lint` CI job below is
+  its server-side backstop for when it is bypassed or not enabled in a clone;
+  it exempts merge commits only and fails a `fixup!`/`squash!`/`amend!` commit
+  that was pushed unsquashed, whatever its message holds.
 - CI (`.github/workflows/ci.yml`): `ruff` + `mypy --strict` + `pytest`. Runs on
   every push to `main`/`develop` and on **any PR regardless of base** (OMNI-16) — the `pull_request` trigger used to filter on `[main,
   develop]`, which matches the PR's *base*, so a PR stacked on a feature branch
@@ -908,7 +911,9 @@ in `CHANGELOG.md`):
   benchmark is neutral too but resets that count (OMNI-145).
 - **The run's dataset syncs itself** (OMNI-140, `sis/artifact_sync.py`) every
   `loop.artifact_sync_every` cycles and when the loop stops for any reason;
-  a failed sync warns and never stops the loop. Only `--loop` syncs. On AWS
+  a failed sync warns and never stops the loop. Only `--loop` syncs, and it
+  names its folder before the first cycle, so a hand sync after a killed loop
+  aims at it rather than a new folder (OMNI-143). On AWS
   the loop runs inside tmux and tees `runtime/loop.log` (OMNI-139), and
   SIGHUP is a graceful stop like SIGTERM.
 - **The Serve canary**: Ray Serve has no weighted split, so `CanaryRouter`

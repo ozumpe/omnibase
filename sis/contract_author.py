@@ -53,7 +53,6 @@ from __future__ import annotations
 import argparse
 import ast
 import builtins
-import hashlib
 import json
 import keyword
 import os
@@ -69,6 +68,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from sis import gauntlet
+from sis.backtest import sha256_hex
 from sis.paths import CONTRACT_STAGING_DIR, SPECS_DIR
 from sis.ports import RequiresHumanApproval
 
@@ -432,8 +432,7 @@ class StagedContract:
         return SPECS_DIR / self.name
 
 
-def _sha256(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+_sha256 = sha256_hex
 
 
 def _manifest_bytes(name: str, spec_ref: str, hashes: dict[str, str]) -> bytes:

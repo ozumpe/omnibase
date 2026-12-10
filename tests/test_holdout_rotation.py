@@ -95,7 +95,7 @@ def _setup(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
     specs = tmp_path / "specs"
     monkeypatch.setattr(script, "SPECS", specs)
     monkeypatch.setitem(script.FIXTURES, "ca_price_wholesale",
-                        replace(script.FIXTURES["ca_price_wholesale"], question=WHOLESALE))
+                        replace(script.FIXTURES["ca_price_wholesale"], first=WHOLESALE.first))
     if committed:   # the promoted held-out set: 2022-09-05 to 2022-10-10
         index = specs / "ca_price_wholesale" / "private.json"
         index.parent.mkdir(parents=True)

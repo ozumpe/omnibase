@@ -97,12 +97,29 @@ CALIFORNIA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
 
 @dataclass(frozen=True)
 class Fixture:
-    question: Question
+    """A fixture the script builds: what it asks, from which week, to which."""
+
+    target: str
+    first: datetime.date
     calendar: pathlib.Path
     spec_ref: str
+    inputs: frozenset[str] | None = None
+    ask_after: datetime.timedelta = datetime.timedelta(0)
     private: bool = False
-    # None: the last week the trace has an answer for.
+    # None: the last week the trace answers that the release calendar covers,
+    # found by the build (OMNI-178, L63).
     last: datetime.date | None = None
+
+    def ask(self, last: datetime.date) -> Question:
+        """The question from :attr:`first` to *last*."""
+        return Question(target=self.target, first=self.first, last=last, inputs=self.inputs,
+                        ask_after=self.ask_after)
+
+    @property
+    def question(self) -> Question:
+        """The question to :attr:`last`; while the build has yet to find that end,
+        the first week alone, for the readers that use only a question's start."""
+        return self.ask(self.last or self.first)
 
 
 FIXTURES = {
@@ -110,18 +127,15 @@ FIXTURES = {
     # never a licensed series such as the LA spot price (OMNI-163). The build
     # refuses one in a public fixture in any case (OMNI-187).
     "ca_price_next_week": Fixture(
-        Question(target=CALIFORNIA, first=datetime.date(2022, 8, 8),
-                 last=datetime.date(2022, 11, 28), inputs=EIA_PUBLIC_SERIES),
-        DATA / "eia_release_calendar_2021_2022.json", "OMNI-35",
-        last=datetime.date(2022, 11, 28)),
+        CALIFORNIA, datetime.date(2022, 8, 8), DATA / "eia_release_calendar_2021_2022.json",
+        "OMNI-35", inputs=EIA_PUBLIC_SERIES, last=datetime.date(2022, 11, 28)),
     # The spot price for Monday comes out on Wednesday and is taken as known on
     # Thursday at 17:00 ET (sis.adapters_real.eia_published), a day after the
     # retail price: the question waits for it.
     "ca_price_wholesale": Fixture(
-        Question(target=CALIFORNIA, first=datetime.date(2020, 1, 6),
-                 last=datetime.date(2020, 1, 6), inputs=frozenset(EIA_SERIES),
-                 ask_after=datetime.timedelta(days=1)),
-        DATA / "eia_release_calendar_2018_2026.json", "OMNI-163", private=True),
+        CALIFORNIA, datetime.date(2020, 1, 6), DATA / "eia_release_calendar_2018_2026.json",
+        "OMNI-163", inputs=frozenset(EIA_SERIES), ask_after=datetime.timedelta(days=1),
+        private=True),
 }
 
 
@@ -234,8 +248,7 @@ def main(argv: list[str] | None = None) -> int:
             return _stage_rotation(args, lines, calendar, fixture, committed)
         if committed:
             # The promoted split, not the one this file started with (OMNI-225).
-            fixture = replace(fixture, question=replace(fixture.question, first=committed[0]),
-                              last=fixture.last or committed[-1])
+            fixture = replace(fixture, first=committed[0], last=fixture.last or committed[-1])
         if args.training:
             return _stage_training(args, lines, calendar, fixture)
         last, note = args.last or fixture.last, None
@@ -252,7 +265,7 @@ def main(argv: list[str] | None = None) -> int:
                 note = (f"last week: {last}, the last before {beyond}, which the release "
                         f"calendar does not reach; the trace answers to {weeks[-1]}. "
                         "Extend the calendar (draft_release_calendar.py) to build further.")
-        question = replace(fixture.question, last=last)
+        question = fixture.ask(last)
         draft = build(lines, EIA_RULES, calendar, question, name=args.fixture,
                       spec_ref=fixture.spec_ref, private=fixture.private)
     except (FixtureRefused, sensor_trace.TraceRefused) as exc:
@@ -310,7 +323,7 @@ def _stage_rotation(args: argparse.Namespace, lines: list[dict[str, object]],
                                  fixture.question.horizon)
     if not plan.ready or plan.last is None:
         raise FixtureRefused(plan.describe())
-    question = replace(fixture.question, first=plan.first, last=plan.last)
+    question = replace(fixture, first=plan.first).ask(plan.last)
     held = build(lines, EIA_RULES, calendar, question, name=args.fixture,
                  spec_ref=fixture.spec_ref, private=True)
     training = build_training(lines, EIA_RULES, calendar, question, first=first,

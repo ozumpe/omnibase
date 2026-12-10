@@ -416,11 +416,24 @@ tail -c +$(( $(jq '.files["episodic.jsonl"].from_byte' run.json) + 1 )) episodic
 Folders from before the manifest have no `run.json`; slice those by
 `cycle_id` against the previous folder.
 
-By hand, for a single `main.py` run (only `--loop` syncs), or after a process
-was killed:
+By hand, for a single `main.py` run (only `--loop` syncs), into a folder of
+its own:
 
 ```bash
 aws s3 sync runtime/ "s3://$ARTIFACTS_BUCKET/runs/$(date +%Y%m%d-%H%M)/" \
+  --exclude "*" --include "episodic*" --include "operator_audit*" \
+  --include "loop*.log"
+```
+
+After a `--loop` that was killed, sync into the loop's own folder, never a
+new dated one: a second folder reads as a run that never happened. The loop
+names it before its first cycle (`[sis] artifacts go to s3://…/runs/<start
+time>/ …`), and the last such line in `runtime/loop.log` is the latest run's.
+Its `run.json` stays as of the loop's last sync.
+
+```bash
+run="$(grep -o 's3://[^ ]*/runs/[0-9-]*/' runtime/loop.log | tail -n 1)"
+aws s3 sync runtime/ "$run" \
   --exclude "*" --include "episodic*" --include "operator_audit*" \
   --include "loop*.log"
 ```
@@ -891,7 +904,8 @@ The most durable thing a run produces is the episodic log, "the dataset the
 system learns from" (CLAUDE.md). The instance is disposable; the log is not.
 The loop syncs it itself (step 5d): every cycle, and when it stops. For
 anything that is not `--loop`, sync by hand at the end of any session, as `ubuntu` (`ssm-user` has no
-checkout to sync):
+checkout to sync). After a killed `--loop`, use step 5d's command instead, which
+aims at the loop's own folder.
 
 ```bash
 aws s3 sync ~/omnibase/runtime/ "s3://$ARTIFACTS_BUCKET/runs/$(date +%Y%m%d-%H%M)/" \
