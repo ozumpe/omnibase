@@ -418,6 +418,21 @@ SCHEMA: tuple[Key, ...] = (
         "Accepted steps a feature branch collects before its one PR to the base "
         "branch opens; a step that finds no further gain ends the feature sooner "
         "(OMNI-130)."),
+    # OMNI-134: off by default, and off is the fixed rule above word for word.
+    Key("loop", "feature_dynamic_size", ConfigTier.SOFT, Kind.BOOL, False,
+        "SIS_FEATURE_DYNAMIC_SIZE",
+        "Let the steps' gains decide when a feature is finished instead of "
+        "loop.feature_max_steps: it goes on while each step gains at least "
+        "loop.feature_min_step_gain, stops when three gains in a row shrink, and "
+        "never passes loop.feature_hard_cap. Off: the fixed step count."),
+    Key("loop", "feature_hard_cap", ConfigTier.SOFT, Kind.INT, 8,
+        "SIS_FEATURE_HARD_CAP",
+        "Most steps one feature may hold with loop.feature_dynamic_size on, so a "
+        "human can still review it in one sitting.", positive=True),
+    Key("loop", "feature_min_step_gain", ConfigTier.SOFT, Kind.FLOAT, 0.05,
+        "SIS_FEATURE_MIN_STEP_GAIN",
+        "With loop.feature_dynamic_size on, a step that makes the target faster by "
+        "less than this fraction of its baseline ends the feature."),
     Key("loop", "review_max_rounds", ConfigTier.SOFT, Kind.INT, 3,
         "SIS_REVIEW_MAX_ROUNDS",
         "Reviews a finished feature may have before it is given up (OMNI-131). Its "
@@ -1000,6 +1015,9 @@ class LoopConfig:
     interval_seconds: float
     max_cycles: int | None
     feature_max_steps: int
+    feature_dynamic_size: bool
+    feature_hard_cap: int
+    feature_min_step_gain: float
     review_max_rounds: int
     converged_after: int
     artifact_sync_every: int

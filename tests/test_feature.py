@@ -360,3 +360,76 @@ def test_a_rejection_read_from_several_logs_is_kept_once() -> None:
     copies = [_event("rejected again", candidate="c0")] * (feature.MAX_REJECTED + 2)
     earlier = feature.earlier_rejections([*events, *copies])
     assert [e["candidate"] for e in earlier] == [f"c{i}" for i in range(feature.MAX_REJECTED)]
+
+
+# --- dynamic feature size (OMNI-134) -----------------------------------------
+
+def _gaining(*gains: float | None) -> dict[str, Any]:
+    """A feature whose steps gained these fractions of their baselines."""
+    f = feature.new_feature("feature/tes-1", "TES-1")
+    for i, gain in enumerate(gains):
+        f = feature.with_step(f, f"TES-{i + 1}", 0.001,
+                              None if gain is None else 0.001 * (1 - gain))
+    return f
+
+
+@pytest.mark.parametrize("n", range(0, 7))
+def test_off_the_size_rule_is_the_fixed_step_count_word_for_word(n: int) -> None:
+    sizing = feature.Sizing(max_steps=3)
+    for f in (_with_steps(n), _gaining(*[0.9] * n), _gaining(*[0.001] * n)):
+        expected = f"{n} of 3 steps" if n >= 3 else None
+        assert feature.finished_by_size(f, sizing) == expected
+        assert (expected is not None) == feature.is_full(f, 3)
+    assert feature.finished_by_size(_with_steps(1), feature.Sizing(max_steps=0)) == \
+        "1 of 0 steps", "N is at least 1, as before"
+
+
+def test_strong_steps_continue_past_the_fixed_count() -> None:
+    sizing = feature.Sizing(max_steps=3, dynamic=True, hard_cap=8, min_gain=0.05)
+    assert feature.finished_by_size(_gaining(0.3, 0.3, 0.35), sizing) is None
+    assert feature.finished_by_size(_gaining(0.3, 0.3, 0.35, 0.3, 0.32), sizing) is None
+
+
+def test_a_step_under_the_minimum_gain_ends_the_feature() -> None:
+    sizing = feature.Sizing(max_steps=3, dynamic=True, min_gain=0.05)
+    reason = feature.finished_by_size(_gaining(0.3, 0.02), sizing)
+    assert reason == "step 2 gained 2.0%, under the 5.0% a step must gain (dynamic size)"
+
+
+def test_shrinking_gains_stop_before_the_cap() -> None:
+    sizing = feature.Sizing(max_steps=3, dynamic=True, hard_cap=8, min_gain=0.05)
+    reason = feature.finished_by_size(_gaining(0.4, 0.3, 0.2), sizing)
+    assert reason == "gains shrinking step after step (40.0%, 30.0%, 20.0%) (dynamic size)"
+    assert feature.finished_by_size(_gaining(0.4, 0.3, 0.35), sizing) is None
+
+
+@pytest.mark.parametrize("cap", [1, 2, 5, 8])
+def test_the_hard_cap_is_never_exceeded(cap: int) -> None:
+    sizing = feature.Sizing(max_steps=3, dynamic=True, hard_cap=cap, min_gain=0.0)
+    f = feature.new_feature("feature/tes-1", "TES-1")
+    steps = 0
+    while feature.finished_by_size(f, sizing) is None:
+        steps += 1
+        assert steps <= cap
+        f = feature.with_step(f, f"TES-{steps}", 0.001, 0.0005)   # a strong, steady gain
+    assert len(f["steps"]) == cap
+    assert feature.finished_by_size(f, sizing) == f"{cap} steps, the hard cap (dynamic size)"
+
+
+def test_steps_without_timings_fall_back_to_the_fixed_count() -> None:
+    sizing = feature.Sizing(max_steps=3, dynamic=True, hard_cap=8)
+    assert feature.finished_by_size(_gaining(0.3, None), sizing) is None
+    assert feature.finished_by_size(_gaining(0.3, None, 0.3), sizing) == "3 of 3 steps"
+
+
+def test_the_stop_reason_reaches_the_pr_evidence() -> None:
+    f = _gaining(0.4, 0.3, 0.2)
+    reason = feature.finished_by_size(f, feature.Sizing(max_steps=3, dynamic=True))
+    assert reason is not None
+    assert f"Finished because: {reason}." in feature.pr_body("c", f, reason)
+
+
+def test_dynamic_size_is_off_by_default() -> None:
+    from sis import config
+
+    assert config.key_for("loop.feature_dynamic_size").default is False

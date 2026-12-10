@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-134: dynamic feature size, off by default. With
+  `loop.feature_dynamic_size` on, a feature ends when a step gains less than
+  `loop.feature_min_step_gain` or three gains in a row shrink, never past
+  `loop.feature_hard_cap`; the reason is the PR's "Finished because". Off, the
+  fixed `loop.feature_max_steps` rule is unchanged (`feature.finished_by_size`).
+
 - OMNI-275: any AI model from any provider that has an adapter. `sis/llm.py`
   gains a Gemini adapter (`gemini`, the Gemini API at
   `adapters.gemini_base_url`) and an OpenAI-compatible Chat Completions

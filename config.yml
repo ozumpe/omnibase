@@ -208,6 +208,20 @@ loop:
   # a step that finds no further gain ends the feature sooner (OMNI-130).
   # env: SIS_FEATURE_MAX_STEPS   flag: --loop-feature-max-steps
   soft_feature_max_steps: 3
+  # Let the steps' gains decide when a feature is finished instead of
+  # loop.feature_max_steps: it goes on while each step gains at least
+  # loop.feature_min_step_gain, stops when three gains in a row shrink, and never passes
+  # loop.feature_hard_cap. Off: the fixed step count.
+  # env: SIS_FEATURE_DYNAMIC_SIZE   flag: --loop-feature-dynamic-size
+  soft_feature_dynamic_size: false
+  # Most steps one feature may hold with loop.feature_dynamic_size on, so a human can
+  # still review it in one sitting.
+  # env: SIS_FEATURE_HARD_CAP   flag: --loop-feature-hard-cap
+  soft_feature_hard_cap: 8
+  # With loop.feature_dynamic_size on, a step that makes the target faster by less than
+  # this fraction of its baseline ends the feature.
+  # env: SIS_FEATURE_MIN_STEP_GAIN   flag: --loop-feature-min-step-gain
+  soft_feature_min_step_gain: 0.05
   # Reviews a finished feature may have before it is given up (OMNI-131). Its PR opens
   # only after a review approves it; each review that asks for changes sends it back for
   # one revision. A feature still not approved after this many is a counted failure,

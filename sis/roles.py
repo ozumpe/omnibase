@@ -914,7 +914,11 @@ class SWE(Role):
         # Within a feature (OMNI-130), the next step starts from the feature
         # branch's head instead: the steps build on each other there, and the
         # base branch sees them only when a human merges the finished feature.
-        max_steps = int(config.get("loop.feature_max_steps"))
+        sizing = feature_mod.Sizing(
+            max_steps=int(config.get("loop.feature_max_steps")),
+            dynamic=bool(config.get("loop.feature_dynamic_size")),
+            hard_cap=int(config.get("loop.feature_hard_cap")),
+            min_gain=float(config.get("loop.feature_min_step_gain")))
         # A Class-2 contract is *built* (OMNI-147): no timings, and the feature is
         # done at its first step that passes every gate.
         building = isinstance(spec, contract.FeatureContract)
@@ -932,8 +936,9 @@ class SWE(Role):
         # The feature's review sent its head back (OMNI-131): this step revises
         # the head rather than finishing or optimising it further.
         revising = bool(feature and head and feature_mod.needs_revision(feature))
-        if (building and feature and head) or (
-                feature and head and feature_mod.is_full(feature, max_steps)):
+        enough = (feature_mod.finished_by_size(feature, sizing)
+                  if feature and head and not building else None)
+        if feature and head and (building or enough):
             if not revising:
                 # Its last step was committed and the feature not finished: a
                 # built feature ends at its first step (a stopped process,
@@ -943,8 +948,7 @@ class SWE(Role):
                 paid.update(contract=spec.name, cost=0.0)
                 return self._finish_feature(
                     story_id, spec, feature, head, _sha(head),
-                    "all gates passed" if building
-                    else f"{len(feature['steps'])} of {max_steps} steps", paid)
+                    "all gates passed" if building else str(enough), paid)
         if head:
             current_source, origin = head, "feature_branch"
         else:
@@ -1139,10 +1143,10 @@ class SWE(Role):
         if building:
             return self._finish_feature(story_id, spec, feature, candidate,
                                         candidate_sha, "all gates passed", paid, model=model)
-        if feature_mod.is_full(feature, max_steps):
+        enough = feature_mod.finished_by_size(feature, sizing)
+        if enough:
             return self._finish_feature(story_id, spec, feature, candidate,
-                                        candidate_sha, f"{step} of {max_steps} steps",
-                                        paid, model=model)
+                                        candidate_sha, enough, paid, model=model)
         ray.get(self._sm.set_feature.remote(spec.name, feature))
         # The story is the feature's, not the step's (OMNI-135): it stays in
         # progress until the feature's PR opens.
