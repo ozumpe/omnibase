@@ -13,6 +13,16 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-275: any AI model from any provider that has an adapter. `sis/llm.py`
+  gains an OpenAI-compatible Chat Completions adapter (`openai`, server at
+  `adapters.openai_base_url`), and every adapter passes one contract test
+  (`tests/test_llm_contract.py`). The agent's review can use its own
+  provider and model (`reviewer.llm_provider` / `reviewer.llm_model`,
+  defaulting to the proposer's); the cycle reserves for the dearer model and
+  the preflight checks each. A provider's key comes from its variable or its
+  block in the secrets source. An unpriced model is still refused before
+  spend. Unset, nothing changes.
+
 ## v0.10.2 — 2026-12-10
 
 Second batch of the hardening cycle (epic OMNI-233), cut before the

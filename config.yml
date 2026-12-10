@@ -125,6 +125,11 @@ adapters:
   # synced and nothing fails; the box's user_data sets it.
   # env: SIS_ARTIFACTS_BUCKET   flag: --adapters-artifacts-bucket
   forbidden_artifacts_bucket: null
+  # Base URL of the 'openai' LLM provider's Chat Completions API. Any server that speaks
+  # it may be named here (a local one too); its models still need a price row in
+  # sis/cost.py.
+  # env: SIS_OPENAI_BASE_URL   flag: --adapters-openai-base-url
+  forbidden_openai_base_url: "https://api.openai.com/v1"
 
 proposer:
   # 'stub' for the offline hand-written candidate; anything else is a real LLM and is
@@ -166,6 +171,15 @@ proposer:
   # gets proposer.output_limit.
   # env: SIS_WORKBENCH_TURN_LIMIT   flag: --proposer-workbench-turn-limit
   forbidden_workbench_turn_limit: 8000
+
+reviewer:
+  # LLM vendor of the agent's own review. Unset: the proposer's provider.
+  # env: SIS_REVIEWER_LLM_PROVIDER   flag: --reviewer-llm-provider
+  strict_llm_provider: null
+  # Model id of the agent's own review. Unset: the proposer's model if the provider is
+  # the proposer's, otherwise that provider's default.
+  # env: SIS_REVIEWER_LLM_MODEL   flag: --reviewer-llm-model
+  strict_llm_model: null
 
 canary:
   # 'serve' judges the canary against real Ray Serve traffic; unset uses the legacy

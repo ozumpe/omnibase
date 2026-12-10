@@ -424,14 +424,17 @@ def review(subject: Subject, *,
 
     A rule finding sends the feature back without asking the model, so a
     feature that adds a socket costs no review call. *client_factory* is for
-    tests; by default the configured LLM is used (:func:`sis.llm.get_llm_client`).
+    tests; by default the reviewer's configured LLM is used
+    (:func:`sis.llm.get_llm_client` with ``role="reviewer"``, OMNI-275).
     """
     found = rule_findings(subject)
     if found:
         return Review(approved=False, findings=tuple(found), reviewer="the review rules")
     if config.get("proposer.backend") == "stub":
         return Review(approved=True, reviewer="the review rules (stub reviewer)")
-    return model_review(subject, (client_factory or llm.get_llm_client)())
+    if client_factory is not None:
+        return model_review(subject, client_factory())
+    return model_review(subject, llm.get_llm_client(role="reviewer"))
 
 
 def pr_section(result: Review, rounds: int) -> str:

@@ -164,6 +164,37 @@ touch the code a rule is about. History (what changed when) belongs in
   carries the reason.
 - Control loop: monitor → budget/goal gate → propose Python on a branch → validation
   gauntlet → canary → promote/rollback → log → circuit breaker.
+- **LLM providers** (OMNI-275): any model from any provider that has an
+  adapter. The port is `sis/llm.py`: `LLMClient` (`complete`, `check`) and,
+  for the workbench, `ToolLLMClient` (`converse`, `count_input`). Messages and
+  tools stay in the Anthropic Messages format; an adapter translates them,
+  and maps its stop reasons onto `end_turn` / `max_tokens` / `tool_use`.
+  - **Adding a provider** = one adapter class + one line in `_PROVIDERS` +
+    its key's variable in `KEY_ENV`, and a fake in `tests/test_llm_contract.py`
+    (the test refuses a provider without one). The contract every adapter
+    passes: a text answer with its `TokenUsage`, dollar cost and stop reason;
+    a cut-off answer marked `truncated`; tool calls that can be sent back
+    unchanged; a refused request (HTTP status ≥ 400) re-raised uncharged; a
+    call lost after sending raised as `LLMCallFailed` with its worst case; a
+    free `check()`; and an unpriced model refused before any call.
+  - Shipped: `anthropic` (the SDK) and `openai`, any server that speaks
+    OpenAI's Chat Completions API (`adapters.openai_base_url`, a forbidden
+    key: it decides where prompts and the key go). It has no default model,
+    counts every prompt token at the full input rate (cached ones too), and
+    bounds `count_input` by the request's size in bytes, since that API has no
+    free counter.
+  - **Per role:** the proposer uses `proposer.llm_provider` / `llm_model`;
+    the agent's review uses `reviewer.llm_provider` / `llm_model`, which fall
+    back to the proposer's (the model only while the provider is the same).
+    The cycle reserves for the dearer of the two; `check_connections.py`
+    preflights each distinct choice.
+  - **Price:** a model needs a row in `sis/cost.py` (forbidden, so a human
+    adds it) or the cycle is refused before spend (L25). No row means no call,
+    never a free one; a local server's models are free only if a human writes
+    a zero row.
+  - **Keys:** each provider's variable (`ANTHROPIC_API_KEY`,
+    `OPENAI_API_KEY`), else `<provider>: {api_key: ...}` in
+    `secrets.local.yml` or the Secrets Manager document (`Settings.llm_keys`).
 
 ## Hard rules
 - Generated/untrusted code NEVER runs in the main process. The gauntlet sandboxes every

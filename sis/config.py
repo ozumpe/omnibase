@@ -311,6 +311,13 @@ SCHEMA: tuple[Key, ...] = (
         "console log under runs/<start time>/, while the loop runs and when it "
         "stops. Unset: nothing is synced and nothing fails; the box's user_data "
         "sets it."),
+    # Where an OpenAI-compatible provider is reached (OMNI-275). Forbidden: it
+    # decides where the prompts, and the key, are sent.
+    Key("adapters", "openai_base_url", ConfigTier.FORBIDDEN, Kind.STR,
+        "https://api.openai.com/v1", "SIS_OPENAI_BASE_URL",
+        "Base URL of the 'openai' LLM provider's Chat Completions API. Any server "
+        "that speaks it may be named here (a local one too); its models still "
+        "need a price row in sis/cost.py."),
 
     # --- proposer: who writes the candidate, and with what model. ------------
     # Strict rather than forbidden: switching proposer changes *who* writes the
@@ -368,6 +375,16 @@ SCHEMA: tuple[Key, ...] = (
         "SIS_WORKBENCH_TURN_LIMIT",
         "Output limit of a workbench turn that may run code, thinking included. "
         "The answer gets proposer.output_limit.", positive=True),
+
+    # --- reviewer: which model reviews a feature before its PR opens (OMNI-275).
+    # Strict like the proposer's: it picks who judges, not what passes.
+    Key("reviewer", "llm_provider", ConfigTier.STRICT, Kind.OPT_STR, None,
+        "SIS_REVIEWER_LLM_PROVIDER",
+        "LLM vendor of the agent's own review. Unset: the proposer's provider."),
+    Key("reviewer", "llm_model", ConfigTier.STRICT, Kind.OPT_STR, None,
+        "SIS_REVIEWER_LLM_MODEL",
+        "Model id of the agent's own review. Unset: the proposer's model if the "
+        "provider is the proposer's, otherwise that provider's default."),
 
     # --- canary: how a candidate is judged against traffic. ------------------
     # Strict despite the asymmetry: turning the live canary *on* only adds rigour,
@@ -943,6 +960,7 @@ class AdaptersConfig:
     http_timeout_seconds: float
     notify_sns_topic_arn: str | None
     artifacts_bucket: str | None
+    openai_base_url: str
 
 
 @dataclass(frozen=True)
@@ -958,6 +976,12 @@ class ProposerConfig:
     workbench_wall_seconds: float
     workbench_spend_usd: float
     workbench_turn_limit: int
+
+
+@dataclass(frozen=True)
+class ReviewerConfig:
+    llm_provider: str | None
+    llm_model: str | None
 
 
 @dataclass(frozen=True)
@@ -1015,6 +1039,7 @@ class Config:
     episodic: EpisodicConfig
     adapters: AdaptersConfig
     proposer: ProposerConfig
+    reviewer: ReviewerConfig
     canary: CanaryConfig
     loop: LoopConfig
     model_error: ModelErrorConfig
@@ -1048,6 +1073,7 @@ def config(*, env: Mapping[str, str] | None = None) -> Config:
         episodic=EpisodicConfig(**_section("episodic", env)),
         adapters=AdaptersConfig(**_section("adapters", env)),
         proposer=ProposerConfig(**_section("proposer", env)),
+        reviewer=ReviewerConfig(**_section("reviewer", env)),
         canary=CanaryConfig(**_section("canary", env)),
         loop=LoopConfig(**_section("loop", env)),
         model_error=ModelErrorConfig(**_section("model_error", env)),

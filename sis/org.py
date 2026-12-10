@@ -129,16 +129,19 @@ def proposal_estimate_usd(estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
     *estimate_usd*, or for a real proposer the configured model's price at
     ``proposer.output_limit`` if that is larger (OMNI-268): a fixed $0.60
     undershot a dearer model or a raised limit, and the last cycle under the
-    cap could overshoot it. The stub spends nothing. A model with no price
-    keeps *estimate_usd*: ``run_cycle`` refuses it before any spend (L25).
+    cap could overshoot it. The dearer of the proposer's and the reviewer's
+    models is used (OMNI-275). The stub spends nothing. A model with no price
+    (or none named) keeps *estimate_usd*: ``run_cycle`` refuses it before any
+    spend (L25).
     """
     if str(config.get("proposer.backend")) == "stub":
         return estimate_usd
     try:
-        model = llm.configured_model()
-    except cost.UnpricedModel:
+        models = {llm.configured_model(role=role) for role in llm.ROLES}
+    except (cost.UnpricedModel, ValueError):
         return estimate_usd
-    return max(estimate_usd, retry_estimate_usd(int(config.get("proposer.output_limit")), model))
+    limit = int(config.get("proposer.output_limit"))
+    return max(estimate_usd, *(retry_estimate_usd(limit, model) for model in models))
 
 
 def reserved_usd(spec: Any, estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
