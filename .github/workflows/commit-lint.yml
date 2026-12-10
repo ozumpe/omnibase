@@ -68,8 +68,14 @@ jobs:
               continue
             fi
 
+            # A fixup!/squash!/amend! commit is a note to `git rebase
+            # --autosquash`. The local hook lets one through so it can be
+            # made; one that reaches CI was never squashed, so it fails
+            # whatever its message holds (OMNI-85, L41).
             subject="$(git show -s --format=%s "$sha")"
-            if [[ "$subject" =~ ^(fixup|squash)! ]]; then
+            if [[ "$subject" =~ ^(fixup|squash|amend)! ]]; then
+              echo "::error::Commit $sha (\"$subject\") is a fixup; squash it before pushing (git rebase -i --autosquash)."
+              fail=1
               continue
             fi
 

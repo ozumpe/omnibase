@@ -42,7 +42,6 @@ import ast
 import contextlib
 import dataclasses
 import functools
-import hashlib
 import json
 import math
 import os
@@ -79,6 +78,7 @@ from sis.backtest import (
     parse_expectation,
     parse_fixture,
     plan_entry,
+    sha256_hex,
 )
 from sis.contract import (
     DEFAULT_BENCH_BATCH,
@@ -524,8 +524,7 @@ def _harness(reason: str, **fields: Any) -> Result:
     return _reject("harness", reason, **fields)
 
 
-def _digest(data: bytes) -> str:
-    return hashlib.sha256(data).hexdigest()
+_digest = sha256_hex
 
 
 def _ended_without_verdict(stdout: str, nonce: str) -> bool:
@@ -1027,7 +1026,7 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                 )
             # Read once: the bytes checked are the bytes parsed and copied in.
             data = path.read_bytes()
-            if digest is not None and hashlib.sha256(data).hexdigest() != digest:
+            if digest is not None and _digest(data) != digest:
                 return _harness(f"harness: backtest {bt.name!r}: {relative} is not the file whose "
                            "digest is in git (private fixture changed or replaced)",
                 )
@@ -1192,7 +1191,7 @@ def image_pin_fault(label: str | None, expected: str, image: str) -> str | None:
 
 
 def _pinned_requirements() -> str:
-    return hashlib.sha256(GAUNTLET_REQUIREMENTS.read_bytes()).hexdigest()
+    return _digest(GAUNTLET_REQUIREMENTS.read_bytes())
 
 
 @functools.cache

@@ -185,6 +185,27 @@ def test_the_loop_syncs_every_n_cycles_and_once_more_when_it_stops(
 
 @pytest.mark.parametrize(
     "handles", [(NO_CHANGE_IMPL, "no_change")], indirect=True, ids=["no_change"])
+def test_the_loop_names_its_artifacts_folder_before_the_first_cycle(
+        handles, tmp_path, capsys) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-143 (L48): the folder was named only by the last sync, so a killed
+    # loop never said where its records went, and the runbook's manual sync
+    # copied them again under a folder named for the time of the copy. The
+    # loop now says where they go before it starts, for a hand sync to aim at.
+    from sis import loop
+
+    loop.serve(handles, loop.repeat("again", "nothing left"), interval_s=0.01,
+               max_cycles=1, converged_after=99,
+               artifacts=lambda: _sync_of(tmp_path, _Uploads()), artifact_sync_every=1)
+
+    out = capsys.readouterr().out
+    named = "[sis] artifacts go to s3://b/runs/20260929-2028/ every 1 cycle(s) and when " \
+        "the loop stops"
+    assert out.count(named) == 1
+    assert out.index(named) < out.index("[cycle]"), "said before the first cycle"
+
+
+@pytest.mark.parametrize(
+    "handles", [(NO_CHANGE_IMPL, "no_change")], indirect=True, ids=["no_change"])
 def test_a_convergence_stop_syncs_too(handles, tmp_path) -> None:  # type: ignore[no-untyped-def]
     from sis import loop
 

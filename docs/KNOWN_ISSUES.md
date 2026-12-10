@@ -47,6 +47,11 @@ None open.
   assumption, so a `--no-verify` commit titled `fixup! ...` can reach
   `develop` with neither. Fix: fail on a `fixup!`/`squash!` subject reaching
   CI instead of exempting it.
+- [OMNI-86] **L42** — The SLO gate (`sis/slo.py`) replays a fixed workload the same way
+  the pre-OMNI-41 benchmark did, and has the same memoisation hole (noted in
+  the OMNI-41 Resolved entry below, previously without an ID). No shipped
+  contract declares an SLO yet, so this is latent. Fix: apply the OMNI-41
+  fresh-input design here too before any contract ships an SLO.
 - [OMNI-87] **L43** — CLAUDE.md's Hard Rules describe "cost/brakes" as one FORBIDDEN
   unit, but only `sis/cost.py` (spend accounting) actually is; the
   breaker/threshold decision logic (`evaluate_brakes`, `failure_weight`,
@@ -57,15 +62,6 @@ None open.
   pure brake-decision functions into their own FORBIDDEN module so
   safety-critical logic doesn't share a STRICT file with ordinary actor code.
 
-- [OMNI-143] **L48** — The runbook's manual sync copies a `--loop` run a
-  second time, under a folder named for the wrong time *(found 2026-09-29
-  reviewing AWS run #5's artifacts)*. Since OMNI-140 the loop syncs itself to
-  `runs/<start time>/`, yet the runbook still has the operator run
-  `aws s3 sync runtime/ ".../runs/$(date +%Y%m%d-%H%M)/"` afterwards. Run #5
-  left `runs/20260929-2230/` beside `-2218/` and `-2238/` beside `-2233/`,
-  each identical but for one log line; `-2238` reads as a third run that never
-  happened. Fix: keep the manual sync for a single `main.py` run only, or aim
-  it at the folder the loop printed.
 - [OMNI-249] **L57** — The scheduled-run keys can read every run secret
   through the box *(found 2026-10-26 by the weekly code review; narrowed
   2026-12-02)*. The runner policy (`infra/aws/scheduled_runner_policy.template.json`) grants
@@ -88,14 +84,6 @@ None open.
   Its cycles run real benchmarks, so since OMNI-141 it is marked `timing`
   and runs serially, which should remove that cause if it is the one.
   Next time it fails, keep the assertion's `reason` before changing anything.
-- [OMNI-183] **L68** — Three small cleanups from OMNI-163 *(found 2026-10-31
-  by code review; nothing wrong today)*: three sha256 helpers for one
-  integrity check (`gauntlet.py` hashes inline beside its own `_digest`;
-  `fixture_builder._digest`, `contract_author._sha256`); `last` stated in both
-  `Question` and `Fixture` in `scripts/build_fixture.py`, with a placeholder
-  `2020-01-06` that is always overwritten; and `private_backtests(root=)`,
-  which no caller passes and the gate ignores, while its docstring says
-  *index* is repo-relative and a test passes an absolute path.
 
 ## Won't fix
 
@@ -150,6 +138,9 @@ None open.
 ## Resolved (Low)
 
 - [OMNI-86] **L42** — The SLO gate's warm-up call and repeated runs of the same input let a memoising candidate answer its timed calls from a cache; each round is now a fresh process and scratch that times each distinct input once
+- [OMNI-183] **L68** — three small cleanups from OMNI-163: one sha256 helper (`backtest.sha256_hex`) for the private index and its check, `build_fixture.py` states a fixture's last week once, and `private_backtests` lost its unused `root=`
+- [OMNI-143] **L48** — the runbook's hand sync after a `--loop` copied the run again under a folder named for the time of the copy; the loop now names its folder before its first cycle, and the runbook aims at it
+- [OMNI-85] **L41** — `commit-lint` exempted `fixup!`/`squash!` commits from the key rule on the assumption they are squashed before merge; it now fails any `fixup!`/`squash!`/`amend!` commit that reaches CI
 - [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `gauntlet-requirements.txt`, hash-locked from `poetry.lock`, and the gauntlet refuses an image built from other pins
 - [OMNI-141] **L58** — `test_fast_on_typical_inputs_but_slower_in_total_is_rejected` (and OMNI-274's full cycle) came out `inconclusive` under `-n auto`, which oversubscribes the benchmark's CPUs; such tests are now marked `timing` and run serially
 - [OMNI-81] **L36** — `scripts/aws_secret.py` uploaded a run's secrets whose Confluence spaces pointed at the real `SD` docs space

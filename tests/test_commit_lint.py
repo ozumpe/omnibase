@@ -96,3 +96,20 @@ def test_a_commit_without_a_key_still_fails(tmp_path: Path, message: str) -> Non
     result = _lint(tmp_path, message)
     assert result.returncode == 1
     assert "has no Jira key" in result.stdout
+
+
+@pytest.mark.parametrize(
+    "message",
+    [pytest.param("fixup! OMNI-1: base\n", id="fixup"),
+     pytest.param("squash! OMNI-1: base\n", id="squash"),
+     pytest.param("amend! OMNI-1: base\n\nOMNI-1: base, reworded\n", id="amend"),
+     pytest.param("fixup! something\n", id="fixup-without-a-key")],
+)
+def test_a_fixup_commit_that_reaches_ci_fails(tmp_path: Path, message: str) -> None:
+    # OMNI-85 (L41): fixup!/squash! subjects were exempt from the key rule on
+    # the assumption they are squashed before merge, which nothing enforced:
+    # `git commit --no-verify -m "fixup! x"` reached develop with no key. One
+    # that reaches CI was not squashed, so it fails whatever its message holds.
+    result = _lint(tmp_path, message)
+    assert result.returncode == 1
+    assert "squash it before pushing" in result.stdout
