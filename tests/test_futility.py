@@ -13,7 +13,7 @@ import pathlib
 
 import pytest
 
-from sis import admin, config, futility, holdout, policy
+from sis import admin, config, futility, holdout, operator, policy
 from sis.adapters import InMemoryNotifier, InMemoryTelemetry
 from sis.episodic import EpisodicEvent, JsonlEpisodicStore, ScoredWeek
 from sis.futility import Guard, Rule, judge
@@ -86,6 +86,14 @@ def test_other_contracts_and_other_bases_do_not_count() -> None:
     assert not judge(events, C, basis=BASIS, current_mae=0.3, rule=RULE).stop
 
 
+def test_a_retrain_in_the_log_twice_counts_once() -> None:
+    # OMNI-241: a box that kept its log also fetches the copy it uploaded.
+    events = _started([0.30, 0.30])
+    verdict = judge([*events, *events], C, basis=BASIS, current_mae=0.31, rule=RULE)
+    assert not verdict.stop and verdict.streak < RULE.retrains
+    assert "2 retrain(s)" in futility.status([*events, *events], C)
+
+
 def test_a_reset_starts_the_count_again() -> None:
     events = [*_started([0.3, 0.3, 0.3]),
               EpisodicEvent(cycle_id="r", ts="2026-11-10T00:00:00+00:00",
@@ -122,6 +130,28 @@ def test_worst_weeks_take_each_weeks_latest_revision() -> None:
     assert [(w.week, w.error) for w in worst] == [("2026-01-12", -0.5), ("2026-01-26", 0.2)]
 
 
+
+def test_worst_weeks_are_one_predictors_for_one_contract() -> None:
+    # OMNI-270: rows of every predictor were ranked together, so a retired
+    # predictor's large errors (or another contract's) were paged as the
+    # weeks the current model gets wrong.
+    def row(week: str, error: float, predictor: str, ts: str,
+            contract: str = "c") -> ScoredWeek:
+        return ScoredWeek(target="T", predictor=predictor, capture="x", week=week, at=week,
+                          next_week=week, predicted=1.0, actual=1.0, actual_known_at=None,
+                          error=error, climatology=None, climatology_error=None, skill=None,
+                          ts=ts, contract=contract)
+    rows = [row("2026-01-05", 3.0, "old", "2026-01-06"),
+            row("2026-01-12", 2.0, "old", "2026-01-13"),
+            row("2026-01-05", 0.3, "new", "2026-02-01"),
+            row("2026-01-12", -0.4, "new", "2026-02-01"),
+            row("2026-01-19", 9.0, "else", "2026-03-01", contract="other")]
+    worst = futility.worst_weeks(rows, "T", k=2, contract="c")
+    assert [(w.predictor, w.week) for w in worst] == [("new", "2026-01-12"),
+                                                      ("new", "2026-01-05")]
+    assert "predictor new" in futility.page_body(
+        futility.Verdict(stop=True, newly=True, streak=0, reason="stopped"), worst)
+
 # --- the trigger, driven by a canned series --------------------------------------
 
 
@@ -151,7 +181,7 @@ def test_the_trigger_starts_n_retrains_then_pages_once_and_stops(tmp_path: pathl
     store.append_scored([ScoredWeek(
         target="T", predictor="p", capture="x", week="2026-10-05T00:00:00-04:00", at="",
         next_week="", predicted=5.0, actual=4.2, actual_known_at=None, error=0.8,
-        climatology=None, climatology_error=None, skill=None)])
+        climatology=None, climatology_error=None, skill=None, contract=C)])
     did = _drive(guard, [0.30, 0.30, 0.31, 0.30, 0.29, 0.30])
     assert did == ["started"] * 3 + ["stopped"] * 3
     pages = notifier.sent()
@@ -221,6 +251,7 @@ def test_admin_reset_needs_a_contract_and_a_reason(
     code, message = admin.reset_futility(C, "new input added, start counting again")
     assert code == 0 and "0 retrain(s) since the last reset" in message
     assert store.events()[-1].outcome == futility.FUTILITY_RESET
-    assert (tmp_path / "audit.jsonl").exists()
+    [entry] = operator.read_audit(tmp_path / "audit.jsonl")
+    assert entry.operator.startswith("local:"), "L20: the audit names who reset it"
     assert any(line.startswith(f"{C}: 0 retrain(s)") for line in admin.futility_lines())
     assert not admin.plan("reset-futility", {}, "a reason long enough to count").method

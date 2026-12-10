@@ -31,6 +31,7 @@ from __future__ import annotations
 import base64
 import datetime
 import hashlib
+import html
 import json
 import pathlib
 import re
@@ -43,7 +44,12 @@ from typing import IO, TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
 from sis import config, sensor_trace
-from sis.adapters import InMemoryTelemetry, SimSensor
+from sis.adapters import (
+    InMemoryTelemetry,
+    SimSensor,
+    require_loop_pr,
+    require_writable_branch,
+)
 from sis.clock import Clock, WallClock, parse_event_time
 from sis.paths import SENSOR_TRACES_DIR
 from sis.ports import (
@@ -85,31 +91,82 @@ def _http_timeout() -> float:
     return seconds
 
 
+# Retried by _TimeoutHTTP (OMNI-271): a tenant that is busy (429) or briefly
+# down (5xx) answers the same request a moment later, and one such reply used
+# to fail the whole cycle.
+_RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+_HTTP_ATTEMPTS = 3
+_RETRY_AFTER_CAP_S = 30.0
+
+
+def _retry_after(response: Any, attempt: int) -> float:
+    """Seconds to wait before *attempt* + 1: the server's Retry-After, capped, else 2^attempt."""
+    header = getattr(response, "headers", {}) or {}
+    try:
+        asked = float(header.get("Retry-After", ""))
+    except (TypeError, ValueError):
+        asked = -1.0
+    return min(asked, _RETRY_AFTER_CAP_S) if asked >= 0 else float(2 ** attempt)
+
+
 class _TimeoutHTTP:
-    """Wraps a ``requests.Session`` to apply a default ``timeout`` to every call.
+    """Wraps a ``requests.Session``: a default ``timeout`` on every call, and retries.
 
     ``requests`` defaults to *no* timeout, so any missed call site would block a
     cycle indefinitely on a hung tenant API. Routing the adapters through this
     wrapper makes the timeout the default for every request while still letting a
     caller pass an explicit ``timeout=`` (it wins). Only the verbs the adapters
     use are exposed — a deliberately small surface.
+
+    A GET that meets a 429, a 5xx, a dropped connection or a timeout is tried
+    again, up to three times, after the server's ``Retry-After`` (capped at
+    30 s) or 2 s then 4 s (OMNI-271). A write (POST, PUT, PATCH) is retried
+    only on 429, the one reply that says the request was not acted on: a
+    repeated write that had landed would open a second issue or page.
     """
 
-    def __init__(self, session: requests.Session, timeout: float) -> None:
+    def __init__(self, session: requests.Session, timeout: float,
+                 sleep: Callable[[float], None] = time.sleep) -> None:
         self._s = session
         self._timeout = timeout
+        self._sleep = sleep
+
+    def _send(self, verb: str, url: str, **kwargs: Any) -> requests.Response:
+        kwargs.setdefault("timeout", self._timeout)
+        safe = verb == "get"
+        dropped: tuple[type[BaseException], ...] = (ConnectionError, TimeoutError)
+        try:
+            import requests as _requests
+
+            dropped += (_requests.ConnectionError, _requests.Timeout)
+        except ImportError:              # a test's fake session, without requests
+            pass
+        for attempt in range(1, _HTTP_ATTEMPTS + 1):
+            last = attempt == _HTTP_ATTEMPTS
+            try:
+                response: requests.Response = getattr(self._s, verb)(url, **kwargs)
+            except dropped:
+                if not safe or last:
+                    raise
+                self._sleep(float(2 ** attempt))
+                continue
+            status = int(getattr(response, "status_code", 200))
+            if last or status not in _RETRY_STATUS or (not safe and status != 429):
+                return response
+            self._sleep(_retry_after(response, attempt))
+        raise AssertionError("unreachable")
 
     def get(self, url: str, **kwargs: Any) -> requests.Response:
-        kwargs.setdefault("timeout", self._timeout)
-        return self._s.get(url, **kwargs)
+        return self._send("get", url, **kwargs)
 
     def post(self, url: str, **kwargs: Any) -> requests.Response:
-        kwargs.setdefault("timeout", self._timeout)
-        return self._s.post(url, **kwargs)
+        return self._send("post", url, **kwargs)
 
     def put(self, url: str, **kwargs: Any) -> requests.Response:
-        kwargs.setdefault("timeout", self._timeout)
-        return self._s.put(url, **kwargs)
+        return self._send("put", url, **kwargs)
+
+    def patch(self, url: str, **kwargs: Any) -> requests.Response:
+        return self._send("patch", url, **kwargs)
 
 
 def _session(email: str | None, token: str) -> _TimeoutHTTP:
@@ -139,15 +196,44 @@ def _json(response: requests.Response) -> dict[str, Any]:
 # --------------------------------------------------------------------------
 
 
+def _storage(text: str) -> str:
+    """*text* as Confluence storage format, which is XHTML (OMNI-271).
+
+    A body is plain text, some of it from outside (an intake proposal): an
+    ``&`` or ``<`` in it was rejected as broken XHTML or read as markup.
+    Escaped, it is shown as written. Text without those characters is
+    unchanged, so pages written before read back as they were.
+    """
+    return html.escape(text, quote=False)
+
+
+def _plain(storage: str) -> str:
+    """A storage-format body read back as the text :func:`_storage` wrote."""
+    return html.unescape(storage)
+
+
+# Pages read when following a listing's next link: past it, the listing raises
+# rather than return part of the answer as if it were all of it (OMNI-271).
+_MAX_PAGES = 20
+
+
 class ConfluenceDocumentStore:
     def __init__(self, settings: AtlassianSettings, telemetry: InMemoryTelemetry) -> None:
         self._s = settings
         self._tel = telemetry
         self._http = _session(settings.email, settings.api_token)
         self._space_ids: dict[str, str] = {}
+        self._account_id: str | None = None
 
     def _api(self, path: str) -> str:
         return f"{self._s.base_url}/wiki/api/v2{path}"
+
+    def _own_account_id(self) -> str:
+        """The Atlassian account this adapter writes as (cached)."""
+        if self._account_id is None:
+            data = _json(self._http.get(f"{self._s.base_url}/wiki/rest/api/user/current"))
+            self._account_id = str(data.get("accountId", ""))
+        return self._account_id
 
     def _space_id(self, key: str) -> str:
         if key not in self._space_ids:
@@ -166,7 +252,7 @@ class ConfluenceDocumentStore:
             "spaceId": self._space_id(space),
             "status": "current",
             "title": title,
-            "body": {"representation": "storage", "value": body},
+            "body": {"representation": "storage", "value": _storage(body)},
         }
         if parent_id:
             payload["parentId"] = parent_id
@@ -185,7 +271,7 @@ class ConfluenceDocumentStore:
             # live tenant 400s on every fixed-title page (charter, specs, …).
             # Reuse the existing page and refresh its content instead.
             page_id = self._page_id_by_title(space, title)
-            changed = self._update_body(page_id, title, body)
+            changed = self._update_body(page_id, title, body, space=space)
             self._tel.emit("page.updated" if changed else "page.unchanged",
                            page_id=page_id, space=space, title=title)
             self._apply_labels(page_id, labels)
@@ -224,21 +310,34 @@ class ConfluenceDocumentStore:
             raise RuntimeError(f"Confluence page {title!r} not found in space {space!r}")
         return str(results[0]["id"])
 
-    def _update_body(self, page_id: str, title: str, body: str) -> bool:
+    def _update_body(self, page_id: str, title: str, body: str, *, space: str = "") -> bool:
         """Refresh a page's body in place. Returns whether a new version was
         written — a no-op body is skipped so re-runs don't churn the version
-        history on fixed-title pages (L2)."""
+        history on fixed-title pages (L2).
+
+        Only a page whose latest version this adapter's own account wrote is
+        refreshed. One someone else edited last (a human, or another tool) is
+        refused with :class:`RequiresHumanApproval`, as is one whose last
+        editor cannot be read: overwriting it would discard their work.
+        """
         current = _json(self._http.get(self._api(f"/pages/{page_id}"),
                                        params={"body-format": "storage"}))
-        stored = str(current.get("body", {}).get("storage", {}).get("value", ""))
+        stored = _plain(str(current.get("body", {}).get("storage", {}).get("value", "")))
         if stored == body:
             return False
+        editor = current.get("version", {}).get("authorId")
+        if not editor or str(editor) != self._own_account_id():
+            self._tel.emit("page.overwrite_refused", page_id=page_id, space=space,
+                           title=title)
+            raise RequiresHumanApproval(
+                f"Confluence page {title!r} in space {space!r} was last edited by "
+                "another account; overwriting it requires human approval")
         version = int(current.get("version", {}).get("number", 0))
         _json(self._http.put(self._api(f"/pages/{page_id}"), json={
             "id": page_id,
             "status": "current",
             "title": title,
-            "body": {"representation": "storage", "value": body},
+            "body": {"representation": "storage", "value": _storage(body)},
             "version": {"number": version + 1},
         }))
         return True
@@ -248,18 +347,32 @@ class ConfluenceDocumentStore:
                                     params={"body-format": "storage"}))
         return Page(id=str(data["id"]), space=str(data.get("spaceId", "")),
                     title=str(data["title"]),
-                    body=str(data.get("body", {}).get("storage", {}).get("value", "")))
+                    body=_plain(str(data.get("body", {}).get("storage", {}).get("value", ""))))
 
     def list_pages(self, *, space: str | None = None, label: str | None = None) -> list[Page]:
         # `label` is accepted for protocol conformance but not applied: v2
         # GET /pages has no label filter (that needs a CQL search), and no
         # caller in the loop filters by label. See KNOWN_ISSUES.md L1.
-        params: dict[str, Any] = {}
+        params: dict[str, Any] = {"limit": 250}
         if space:
             params["space-id"] = self._space_id(space)
-        data = _json(self._http.get(self._api("/pages"), params=params))
-        return [Page(id=str(p["id"]), space=space or "", title=str(p["title"]), body="")
-                for p in data.get("results", [])]
+        # v2 lists by cursor: each page names the next in _links.next (OMNI-271).
+        url: str | None = self._api("/pages")
+        pages: list[Page] = []
+        for _ in range(_MAX_PAGES):
+            if url is None:
+                return pages
+            data = _json(self._http.get(url, params=params))
+            pages += [Page(id=str(p["id"]), space=space or "", title=str(p["title"]), body="")
+                      for p in data.get("results", [])]
+            following = str(data.get("_links", {}).get("next") or "")
+            # The link is site-relative ("/wiki/api/v2/pages?cursor=..."); it
+            # carries the query, so the first call's params are not sent again.
+            prefix = "" if following.startswith("/wiki/") else "/wiki"
+            url, params = (f"{self._s.base_url}{prefix}{following}" if following else None), {}
+        if url is None:
+            return pages
+        raise RuntimeError(f"Confluence lists more than {_MAX_PAGES} pages of pages")
 
     def archive_page(self, page_id: str) -> None:
         raise RequiresHumanApproval(f"archiving page {page_id} requires human approval")
@@ -356,9 +469,18 @@ class JiraWorkTracker:
         if not _JIRA_KEY.fullmatch(parent_id):
             raise ValueError(f"not a valid Jira issue key: {parent_id!r}")
         jql = f'parent = "{parent_id}"'
-        data = _json(self._http.post(self._api("/search/jql"),
-                                     json={"jql": jql, "fields": ["key"]}))
-        return [self.get_issue(str(i["key"])) for i in data.get("issues", [])]
+        keys: list[str] = []
+        body: dict[str, Any] = {"jql": jql, "fields": ["key"], "maxResults": 100}
+        # /search/jql pages by token (OMNI-271): an epic with more children
+        # than one page used to lose the rest.
+        for _ in range(_MAX_PAGES):
+            data = _json(self._http.post(self._api("/search/jql"), json=body))
+            keys += [str(i["key"]) for i in data.get("issues", [])]
+            token = data.get("nextPageToken")
+            if not token or data.get("isLast"):
+                return [self.get_issue(key) for key in keys]
+            body = {**body, "nextPageToken": token}
+        raise RuntimeError(f"{parent_id} has more than {_MAX_PAGES} pages of children")
 
     def delete_issue(self, issue_id: str) -> None:
         raise RequiresHumanApproval(f"deleting issue {issue_id} requires human approval")
@@ -379,8 +501,7 @@ class GitHubVersionControl:
         return f"https://api.github.com/repos/{self._s.owner}/{self._s.repo}{path}"
 
     def create_branch(self, name: str, *, base: str = "main") -> Branch:
-        if name == "main":
-            raise RequiresHumanApproval("the agent must not work directly on main")
+        require_writable_branch(name, base=self._s.default_base)
         ref = _json(self._http.get(self._api(f"/git/ref/heads/{base}")))
         sha = ref["object"]["sha"]
         resp = self._http.post(self._api("/git/refs"),
@@ -396,9 +517,8 @@ class GitHubVersionControl:
 
     def commit(self, branch: str, message: str) -> str:
         # For GitHub the file write happens in open_pr (it carries the artifact).
-        # commit() is a logging marker here; never operate on main.
-        if branch == "main":
-            raise RequiresHumanApproval("the agent must never commit to main")
+        # commit() is a logging marker here; never operate on protected base branches.
+        require_writable_branch(branch, base=self._s.default_base)
         self._tel.emit("commit.deferred", branch=branch, message=message)
         return ""
 
@@ -440,6 +560,7 @@ class GitHubVersionControl:
                            path=path)
 
     def _put_file(self, branch: str, path: str, content: str, message: str) -> None:
+        require_writable_branch(branch, base=self._s.default_base)
         # Hard stop at the write boundary: the loop's GitHub writes are limited to
         # SOFT optimisation target(s). This refuses FORBIDDEN guardrail code *and*
         # STRICT engine code — defence in depth beyond the SWE's authorize_change,
@@ -505,6 +626,24 @@ class GitHubVersionControl:
                             title=str(p.get("title", "")))
                 for p in cast("list[dict[str, Any]]", listing.json())]
 
+    def close_pr(self, pr_id: str, *, comment: str) -> PullRequest:
+        current = self.get_pr(pr_id, path=None)
+        require_loop_pr(current)
+        if current.closed:
+            return current
+        self._http.patch(self._api(f"/pulls/{pr_id}"), json={"state": "closed"}
+                         ).raise_for_status()
+        self._tel.emit("pr.closed", pr_id=pr_id, by="loop")
+        # The note goes after the close and cannot undo it, as with a Jira
+        # transition's comment: a reviewer still sees the PR closed.
+        try:
+            self._http.post(self._api(f"/issues/{pr_id}/comments"), json={"body": comment}
+                            ).raise_for_status()
+        except Exception as exc:  # noqa: BLE001
+            self._tel.emit("pr.comment_failed", pr_id=pr_id, error=str(exc))
+        return PullRequest(id=current.id, branch=current.branch, title=current.title,
+                           merged=current.merged, closed=True)
+
     # Pages of 100 PRs read to learn which branches were ever proposed. A repo
     # with more has outgrown a scratch target; reading part of the list could
     # resume a branch a human declined, so it raises instead.
@@ -514,10 +653,17 @@ class GitHubVersionControl:
         # One call for the loop's branches, one per page of PRs, then a compare
         # only for the (few) branches no PR was opened from. Every HTTP failure
         # raises: the caller starts a fresh feature rather than guess (OMNI-135).
-        refs = self._http.get(self._api(f"/git/matching-refs/heads/{prefix}"))
-        refs.raise_for_status()
-        names = [str(r["ref"]).removeprefix("refs/heads/")
-                 for r in cast("list[dict[str, Any]]", refs.json())]
+        names: list[str] = []
+        for page in range(1, self._MAX_PR_PAGES + 1):
+            refs = self._http.get(self._api(f"/git/matching-refs/heads/{prefix}"),
+                                  params={"per_page": 100, "page": page})
+            refs.raise_for_status()
+            listed = cast("list[dict[str, Any]]", refs.json())
+            names += [str(r["ref"]).removeprefix("refs/heads/") for r in listed]
+            if len(listed) < 100:
+                break
+        else:
+            raise RuntimeError(f"more than {self._MAX_PR_PAGES * 100} loop branches")
         if not names:
             return []
         proposed: set[str] = set()
@@ -545,9 +691,8 @@ class GitHubVersionControl:
         return states
 
     def write_file(self, branch: str, path: str, content: str, message: str) -> None:
-        # _put_file refuses anything that is not a SOFT target, and main.
-        if branch == "main":
-            raise RequiresHumanApproval("the agent must never commit to main")
+        # _put_file refuses anything that is not a SOFT target, and protected base branches.
+        require_writable_branch(branch, base=self._s.default_base)
         self._put_file(branch, path, content, message)
 
     def read_file(self, ref: str, path: str) -> str:

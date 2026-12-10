@@ -1,7 +1,8 @@
 """OMNI-206: the proposer's workbench, a bounded tool loop over the training split.
 
 No network and no docker: the LLM is a fake client and the sandbox call is
-replaced where a test does not ask what it would mount.
+replaced where a test does not ask what it would mount. The one exception is
+marked ``docker`` and runs in CI's sandbox-docker job.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from sis import config, gauntlet, llm, org, proposer, workbench
 from sis.backtest import Backtest, load_training
 from sis.contract import ROMAN, SUM_OF_DIVISORS, FeatureContract
 from sis.paths import PROJECT_ROOT
+from tests.conftest import skip_without_docker
 
 TRAINING = "specs/ca_price_wholesale/training.json"
 MODULE = "def to_roman(n: int) -> str:\n    return 'I' * n\n"
@@ -123,6 +125,18 @@ def test_every_turn_is_charged_when_a_later_turn_raises(
     assert proposer.last_model() == "claude-opus-4-8"
 
 
+def test_a_turn_lost_midway_is_charged_with_the_turns_before_it(
+        real_proposer: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-267: a turn that raised after it was sent added nothing.
+    client = _Fake(_run_turn("x", "a", cost=0.02),
+                   llm.LLMCallFailed("lost", cost_usd=0.30, model="claude-opus-4-8"))
+    monkeypatch.setattr(llm, "get_llm_client", lambda *a, **k: client)
+
+    with pytest.raises(llm.LLMCallFailed):
+        proposer.propose("", 0.0, contract=_spec())
+    assert proposer.last_cost_usd() == pytest.approx(0.32)
+
+
 def test_the_last_run_closes_the_workbench(real_proposer: list[str],
                                           monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("SIS_WORKBENCH_RUNS", "1")
@@ -218,7 +232,7 @@ def test_the_workbench_sees_the_training_split_and_nothing_else(
         work = pathlib.Path(tmpdir)
         seen.update(files=sorted(p.name for p in work.rglob("*")),
                     training=(work / "training.json").read_bytes(),
-                    mounts=gauntlet._mounts(tmpdir, env["HOME"]), env=dict(env),
+                    mounts=gauntlet._mounts(tmpdir, env["HOME"], "1000:1000"), env=dict(env),
                     inner=inner, timeout=timeout)
         return subprocess.CompletedProcess(inner, 0, "out\n", "err\n")
 
@@ -227,9 +241,49 @@ def test_the_workbench_sees_the_training_split_and_nothing_else(
     assert seen["files"] == ["run.py", "training.json"]
     assert seen["training"] == (PROJECT_ROOT / TRAINING).read_bytes()
     work, home = seen["mounts"][1].split(":")[0], seen["env"]["HOME"]
-    assert seen["mounts"] == ["-v", f"{work}:{work}:ro", "-v", f"{home}:{home}:rw"]
+    assert seen["mounts"][:3] == ["-v", f"{work}:{work}:ro", "--tmpfs"]
+    assert seen["mounts"][3].startswith(f"{home}:rw,")  # a capped tmpfs (OMNI-259)
     assert not any(k.startswith(("AWS", "ANTHROPIC")) for k in seen["env"])
     assert seen["inner"] == [gauntlet._PY, "run.py"] and seen["timeout"] == 7
+
+
+@pytest.mark.docker
+def test_the_workbench_runs_in_the_real_docker_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
+    """OMNI-269: what the test above mocks, run for real in the sandbox image.
+
+    The code sees the training split beside it, cannot write there or reach the
+    network, and what it prints comes back with its exit code.
+    """
+    skip_without_docker()
+    monkeypatch.setenv("SIS_SANDBOX", "docker")
+    config.reset_config_cache()
+    code = (
+        "import json, os, socket\n"
+        "split = json.load(open('training.json'))\n"
+        "print('ROWS', len(split['state']['readings']))\n"
+        "print('FILES', sorted(os.listdir('.')))\n"
+        "try:\n"
+        "    open('planted.py', 'w').write('x')\n"
+        "    print('WROTE')\n"
+        "except OSError:\n"
+        "    print('READ-ONLY')\n"
+        "try:\n"
+        "    socket.create_connection(('1.1.1.1', 53), timeout=2)\n"
+        "    print('NETWORK')\n"
+        "except OSError:\n"
+        "    print('NO NETWORK')\n"
+        "raise SystemExit(3)\n"
+    )
+    try:
+        exit_code, output = workbench.run(code, _spec(), timeout=60)
+    finally:
+        config.reset_config_cache()
+    rows = len(load_training(TRAINING).state["readings"])
+    assert exit_code == 3, output
+    assert f"ROWS {rows}" in output
+    assert "FILES ['run.py', 'training.json']" in output
+    assert "READ-ONLY" in output and "WROTE" not in output
+    assert "NO NETWORK" in output.splitlines() and "NETWORK" not in output.splitlines()
 
 
 def test_the_held_out_split_is_after_everything_the_workbench_shows() -> None:

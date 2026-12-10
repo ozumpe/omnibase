@@ -59,10 +59,42 @@ def test_never_commit_to_main() -> None:
         vcs.commit("main", "nope")
 
 
+@pytest.mark.parametrize("branch", ["main", "develop", "release"])
+def test_never_write_to_protected_base_branches(branch: str) -> None:
+    vcs = InMemoryVersionControl(_tel(), default_base="release")
+    with pytest.raises(RequiresHumanApproval):
+        vcs.create_branch(branch)
+    with pytest.raises(RequiresHumanApproval):
+        vcs.commit(branch, "nope")
+    with pytest.raises(RequiresHumanApproval):
+        vcs.write_file(branch, "runtime/target.py", "x = 1\n", "nope")
+
+    # Feature branches created from a protected base remain writable.
+    b = vcs.create_branch("feature/x", base="develop")
+    assert b.name == "feature/x" and b.base == "develop"
+    vcs.write_file("feature/x", "runtime/target.py", "x = 1\n", "ok")
+
+
 def test_live_target_source_empty_in_memory() -> None:
     # The in-memory path keeps no merged base, so the SWE falls back to the
     # local target file (a non-empty return would shadow it).
     assert InMemoryVersionControl(_tel()).live_target_source("runtime/target.py") == ""
+
+
+def test_the_loop_closes_only_its_own_pr_and_never_merges_it() -> None:
+    # OMNI-70 (L22): a cycle that did not verify its PR closes it.
+    vcs = InMemoryVersionControl(_tel())
+    own = vcs.open_pr(vcs.create_branch("feature/x").name, "t", path="runtime/target.py")
+    human = vcs.open_pr(vcs.create_branch("docs/y").name, "t", path="README.md")
+
+    closed = vcs.close_pr(own.id, comment="QA rejected it")
+
+    assert closed.closed and not closed.merged
+    assert [pr.id for pr in vcs.open_prs()] == [human.id]
+    assert vcs.close_pr(own.id, comment="again").closed      # decided: left as it is
+    with pytest.raises(RequiresHumanApproval, match="docs/y"):
+        vcs.close_pr(human.id, comment="x")
+    assert not vcs.get_pr(human.id, path=None).closed
 
 
 def test_destructive_actions_are_gated() -> None:
@@ -85,7 +117,7 @@ def test_destructive_actions_are_gated() -> None:
 def test_promotion_is_gated_by_the_merge_the_agent_cannot_perform() -> None:
     # `promote()` used to be in the list above, raising unconditionally — which
     # made promotion unreachable, so the "human gate" was really just an absent
-    # feature (docs/SERVE_CANARY.md: "nothing calls promote() today").
+    # feature (see docs/SERVE_CANARY.md, promotion follows an observed merge).
     #
     # OMNI-15 moved the gate to where the evidence is. What must stay true is
     # the *chain*: promotion only ever follows an observed merge, and the agent

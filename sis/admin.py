@@ -16,6 +16,11 @@ edit in the operator console, and lands in the same audit log
 (``runtime/operator_audit.jsonl``): who paused the loop, or reset a safety trip,
 and why, is the question that log exists to answer.
 
+With no loop running (OMNI-248), ``pause``, ``resume`` and ``reset-breaker``
+change the saved CEO state instead, the same way the CEO would, under the run
+lock so a loop cannot start halfway through. ``status`` reads it. A loop that
+is running but cannot be reached is refused, never edited around.
+
 Human-only **by convention, not by construction**. Anything that can reach the
 named CEO actor can call the same methods — which is why candidate code is kept
 off the cluster (OMNI-48/49) rather than this module being treated as a
@@ -35,7 +40,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sis.operator import MIN_JUSTIFICATION_CHARS, OPERATOR_AUDIT_JSONL, AuditEntry, append_audit
+from sis.operator import (
+    MIN_JUSTIFICATION_CHARS,
+    OPERATOR_AUDIT_JSONL,
+    AuditEntry,
+    append_audit,
+    local_operator,
+)
 
 ACTIONS = ("status", "pause", "resume", "reset-breaker", "holdout", "futility",
            "reset-futility")
@@ -94,6 +105,28 @@ def plan(action: str, snapshot: Mapping[str, Any], reason: str) -> Plan:
                     "it has counted since — and the store still refuses to overwrite the "
                     "unreadable file: repair it or move it aside, or nothing is persisted.")
     return Plan("reset_breaker", message)
+
+
+def offline_state(method: str, snapshot: Mapping[str, Any], reason: str) -> dict[str, Any]:
+    """The saved CEO state after *method*, when no CEO is running. Pure (OMNI-248).
+
+    The same change as ``CEO.pause``, ``CEO.resume`` and ``CEO.reset_breaker``
+    make to a live CEO, version included, so the next CEO restores exactly what
+    a live reset would have left. Spend is never touched, as there.
+    """
+    after = dict(snapshot)
+    if method == "pause":
+        after["paused"] = reason
+    elif method == "resume":
+        after["paused"] = None
+    elif method == "reset_breaker":
+        after.update(tripped=False, trip_reason=None, consecutive_failures=0.0)
+    else:
+        raise ValueError(f"no offline form of {method!r}")
+    version = after.get("version")
+    if type(version) is int:
+        after["version"] = version + 1
+    return after
 
 
 def describe(snapshot: Mapping[str, Any]) -> str:
@@ -164,18 +197,18 @@ def reset_futility(contract: str, reason: str) -> tuple[int, str]:
         at=datetime.datetime.now(datetime.UTC).isoformat(),
         path=f"futility.reset.{contract}", tier="admin",
         before={"status": before}, after={"status": after},
-        justification=reason, note="sis.admin",
+        justification=reason, note="sis.admin", operator=local_operator(),
     )], OPERATOR_AUDIT_JSONL)
     return 0, f"futility reset for {contract}: its retrains count from zero. {after}"
 
 
 def _audit(action: str, before: Mapping[str, Any], after: Mapping[str, Any],
-           reason: str) -> None:
+           reason: str, note: str = "sis.admin") -> None:
     append_audit([AuditEntry(
         at=datetime.datetime.now(datetime.UTC).isoformat(),
         path=f"ceo.{action}", tier="admin",
         before=dict(before), after=dict(after),
-        justification=reason, note="sis.admin",
+        justification=reason, note=note, operator=local_operator(),
     )], OPERATOR_AUDIT_JSONL)
 
 
@@ -209,9 +242,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         # methods too loosely to be worth fighting here.
         ceo: Any = ray.get_actor(CEO_NAME, namespace=NAMESPACE)
     except (ConnectionError, ValueError) as exc:
-        print(f"no running CEO to talk to ({exc}). Start the loop first; this acts on "
-              "a live cluster, not on the state file.", file=sys.stderr)
-        return 2
+        return _offline(args.action, args.reason, unreachable=str(exc))
 
     before: dict[str, Any] = ray.get(ceo.state_snapshot.remote())
     decided = plan(args.action, before, args.reason)
@@ -243,6 +274,48 @@ def main(argv: Sequence[str] | None = None) -> int:
             # The loop saved a later version first (OMNI-158, H13). The CEO
             # numbers its changes in order, so that version includes this one.
             print("A later state of the CEO was already saved, and it includes this change.")
+    return 0
+
+
+def _offline(action: str, reason: str, *, unreachable: str) -> int:
+    """Act on the saved CEO state: no loop runs on this box (OMNI-248)."""
+    from sis import episodic, run_lock
+
+    try:
+        lock = run_lock.acquire()
+    except run_lock.AlreadyRunning as exc:
+        print(f"no running CEO to talk to ({unreachable}), but {exc} Its state is "
+              "not changed behind its back: reach its cluster, or stop it first.",
+              file=sys.stderr)
+        return 2
+    with lock:
+        store = episodic.get_episodic_store()
+        try:
+            before = store.load_state("ceo")
+        except episodic.StateUnreadable as exc:
+            print(f"no loop is running, and the saved CEO state is unreadable ({exc}). "
+                  "Repair it or move it aside; a new loop then starts a fresh lineage.",
+                  file=sys.stderr)
+            return 2
+        if before is None:
+            print("no loop is running and no CEO state is saved; nothing to change.",
+                  file=sys.stderr if action != "status" else sys.stdout)
+            return 0 if action == "status" else 1
+        decided = plan(action, before, reason)
+        if decided.method is None:
+            print(f"no loop is running; saved state: {describe(before)}")
+            print(decided.message, file=sys.stderr if decided.refused else sys.stdout)
+            if action == "status":
+                print("\n".join(holdout_lines()))
+            return 1 if decided.refused else 0
+        after = offline_state(decided.method, before, reason)
+        if not store.save_state("ceo", after):
+            print("the saved CEO state changed while this ran; run the command again.",
+                  file=sys.stderr)
+            return 1
+        _audit(action, before, after, reason, note="sis.admin (offline: saved state)")
+    print(f"no loop is running; changed its saved state. {decided.message}")
+    print(describe(after))
     return 0
 
 

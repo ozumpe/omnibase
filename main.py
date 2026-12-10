@@ -169,7 +169,7 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
     return Intake(loop.model_error_trigger(
         loop.scored_steps(store, predictor), budget=budget, floor=floor,
         window_weeks=window, title=title, body=body, page=page,
-        may_start=brake.may_start), brake.started)
+        may_start=brake.may_start, acted=brake.acted(), resume=brake.resume), brake.started)
 
 
 def run_server_loop(
@@ -194,6 +194,10 @@ def run_server_loop(
     )
 
 
+# main.py's own flags; every other one is a config key's (sis.config.parse_cli).
+MODE_FLAGS = ("--loop", "--show-config")
+
+
 def main() -> None:
     import sys
 
@@ -202,7 +206,8 @@ def main() -> None:
     # role actors are separate OS processes that snapshot the environment when
     # they are created, so an override installed after bootstrap would configure
     # this process and silently leave the actors on the old value.
-    overrides = config.parse_cli(sys.argv[1:])
+    # Anything else is refused by name: a mistyped flag used to be skipped (OMNI-271).
+    overrides = config.parse_cli(sys.argv[1:], own=MODE_FLAGS)
     config.apply_cli_overrides(overrides)
 
     if "--show-config" in sys.argv:

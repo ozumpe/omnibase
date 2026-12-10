@@ -7,7 +7,7 @@ climb only as far as you need.
 > TL;DR: **Level 0 needs nothing** (`poetry install && poetry run python main.py`).
 > The first *real* run is **Level 2** (your Confluence/Jira/GitHub) — validated
 > end-to-end against a live tenant, including re-runs. Running it as a continuous
-> **autonomous server (Level 4)** is still development work, not just
+> **always-on autonomous server (Level 4)** is still development work, not just
 > configuration.
 
 ---
@@ -39,6 +39,7 @@ the provenance graph, and the actor registry.
 ```bash
 poetry run pytest                                   # fast suite; excludes Serve
 poetry run pytest -m serve -n 0                      # Serve integration; serial
+poetry run pytest -m timing -n 0                     # benchmark timing tests; serial
 poetry run pytest -m docs -n 0                       # docs-only verification
 poetry run mypy --strict sis/ main.py scripts/      # type gate
 poetry run ruff check .                             # lint gate
@@ -150,12 +151,12 @@ Each response carries its own `version` and `slot`, so a canary attributes a
 sample to a version from the response rather than inferring it from routing —
 under a weighted split the caller doesn't choose.
 
-> **Sandbox note.** A replica *executes the source it is handed*. Serving the
-> merged target is ordinary trusted code; serving a **candidate** means running
-> LLM-generated code in a Ray worker, and a Serve replica is **not** the
-> gauntlet sandbox (no scrubbed env, no egress block, no per-call timeout).
-> That is the intended shape of a canary, but the guarantee there is procedural
-> rather than kernel-enforced — see `sis/serving.py`'s module docstring.
+> **Sandbox note.** A replica never runs a candidate itself: it forwards each
+> request to the candidate in a sandbox worker (OMNI-48), in the sandbox the
+> driver was configured with. Only docker keeps the candidate off the cluster's
+> host; in the subprocess sandbox the isolation is the soft one. `--canary
+> serve` stays refused for non-stub proposers until a human lifts that (M19).
+> See `sis/serving.py`'s module docstring.
 
 ---
 
@@ -355,6 +356,10 @@ covered by regression tests:
 - **Re-runs are idempotent for fixed-title pages.** Confluence enforces unique
   titles per space; on the duplicate-title 400, `create_page` finds the existing
   page and updates it in place (the charter/spec pages keep their IDs across runs).
+  It only overwrites a page whose latest version the engine's own account wrote:
+  one a person edited since is refused with `RequiresHumanApproval` and
+  `page.overwrite_refused` (OMNI-80). Rename or move that page, or put it back,
+  before the next run.
 - **Cross-space parents are dropped.** Confluence can't parent a page across
   spaces (spec page ← proposal page); the adapter retries without the parent and
   emits `page.parent_dropped` (provenance stays in the SelfModel).
@@ -407,6 +412,10 @@ the accumulated spend (the hard cap can't be bypassed by a reset). After an
 unreadable-state boot, repair or move the state file aside *before* resetting,
 or nothing gets persisted. See `docs/BRAKE_STATE_AND_ORACLE.md`.
 
+With no loop running (no cluster to reach and `runtime/loop.lock` free), the
+same commands act on the saved CEO state instead, as the CEO would have, and
+say so (OMNI-248). A loop that holds the lock but cannot be reached is refused.
+
 ---
 
 ## Level 3 — kernel-enforced sandbox (required for a real proposer)
@@ -436,34 +445,28 @@ in-process egress block).
 
 ## Level 4 — autonomous self-improving server on AWS (NOT yet built)
 
-This is development work, not configuration. Currently missing:
+This is development work, not configuration. What exists today:
 
-- **A real monitor trigger.** The long-running loop exists — `poetry run python
-  main.py --loop` runs cycles via `sis/loop.py` (pure `decide()` policy +
-  injectable trigger, graceful SIGINT/SIGTERM stop, `SIS_LOOP_MAX_CYCLES` /
-  `SIS_LOOP_INTERVAL`). What's still simulated is the *trigger* `--loop` wires
-  in: a demo `repeat()`/`once()` intake. The **sustained-SLO-breach detector**
-  itself now exists — `loop.breach_trigger()` reads a served endpoint's rolling
-  window (OMNI-10) and is unit-tested — but no entry point uses it yet; wiring
-  it into `--loop` is what's left.
-- ~~**Ray Serve canary.**~~ **Done** — `DevOps.canary(canary_backend="serve")`
-  deploys the candidate behind a real Serve router, drives real traffic
-  through it, and lets `evaluate_canary()` decide (OMNI-14; Level 0e). Opt-in
-  (`--canary serve` / `SIS_CANARY=serve`); the in-memory recording stays the
-  default. The **atomic actor swap**, for internal never-served actors, is
-  still unbuilt — a different mechanism (DESIGN.md §4), no design doc yet.
-- ~~**AWS provisioning.**~~ **Implemented and exercised (OMNI-29)** —
-  `infra/aws/` stands up
-  the one-node run box (no-ingress SG, SSM-only access, instance role + one
-  Secrets Manager secret, artifacts bucket, budget alarm), and
-  `docs/AWS_RUN.md` records seven *supervised* runs and their operating procedure.
-  Deliberately not this Level's autonomous server: a human starts it,
-  watches it, stops it. The DevOps "provisions AWS" *role* (the actor doing it
-  itself) remains a stub.
-- **Error-driven cycles.** Fixing exceptions (vs. optimizing speed) isn't wired;
-  the STRICT-tier policy path exists but nothing triggers it.
+- **The loop and its trigger.** `poetry run python main.py --loop
+  --loop-trigger model-error` starts a cycle only when the twin's scored
+  forecast error is in sustained breach, behind the futility stop
+  (`docs/ENGINE_RULES.md`). The default `--loop` intake repeats the contract's
+  proposal. The Serve SLO breach trigger (`loop.breach_trigger`) exists and is
+  unit-tested, but no entry point uses it.
+- **The Serve canary** (Level 0e, `docs/SERVE_CANARY.md`). Opt-in. The atomic
+  actor swap for internal, never-served actors has no design yet.
+- **AWS.** `infra/aws/` stands up a one-node box, and the weekly scheduled run
+  starts, runs and stops it (`docs/AWS_RUN.md`). A human or a schedule starts
+  it; nothing runs always-on.
 
-When built, the cloud switch is: `export SIS_ENV=aws SIS_ADAPTERS=real
+What is missing:
+
+- **An always-on server.** Deliberately waiting on OMNI-193.
+- **The DevOps role provisioning AWS itself.** Still a stub.
+- **Error-driven cycles** (fixing exceptions rather than optimising or
+  retraining). The STRICT-tier policy path exists but nothing triggers it.
+
+The cloud switch is `export SIS_ENV=aws SIS_ADAPTERS=real
 SIS_AWS_SECRET_ID=sis/prod/credentials` (region via `SIS_AWS_REGION`).
 
 ---

@@ -77,6 +77,34 @@ def test_skip_tick_runs_nothing_then_stops_on_signal() -> None:
     assert ran == []
 
 
+def test_a_batch_loop_stops_at_the_first_tick_that_starts_nothing() -> None:
+    # OMNI-242: the weekly run's model-error trigger may not fire for weeks;
+    # with stop_when_idle the run ends instead of polling until killed.
+    ran: list[Work] = []
+    ticks = iter([Tick(breaker_open=False, budget_ok=True, work=_WORK),
+                  Tick(breaker_open=False, budget_ok=True, work=None)])
+    slept: list[float] = []
+    run_loop(lambda: next(ticks), ran.append,  # type: ignore[arg-type]
+             sleep=slept.append, stop_when_idle=True)
+    assert ran == [_WORK] and len(slept) == 1
+
+
+def test_a_batch_loop_still_idles_through_an_operator_pause() -> None:
+    ran: list[Work] = []
+    stop = threading.Event()
+    paused = Tick(breaker_open=False, budget_ok=True, work=None, paused=True)
+    slept: list[float] = []
+
+    def _sleep(seconds: float) -> None:
+        slept.append(seconds)
+        if len(slept) == 3:
+            stop.set()
+
+    run_loop(lambda: paused, ran.append, stop_event=stop,  # type: ignore[arg-type]
+             sleep=_sleep, stop_when_idle=True)
+    assert ran == [] and len(slept) == 3  # waited for a resume, not stopped
+
+
 def test_sleep_is_interruptible_by_default() -> None:
     # The default sleep is stop.wait, so a set event wakes it at once — a slow
     # run_cycle that sets the event mid-flight ends the loop without a real sleep.
@@ -102,7 +130,7 @@ def test_once_yields_one_then_none() -> None:
     assert trigger() is None
 
 
-# --- The real trigger: sustained SLO breach on live traffic (SERVE_CANARY 11) ---
+# --- The real trigger: sustained SLO breach on live traffic (docs/SERVE_CANARY.md) ---
 
 
 def _window(p99: float, samples: float = 100.0) -> dict[str, float]:

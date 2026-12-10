@@ -348,3 +348,74 @@ def test_an_uploader_that_cannot_be_built_syncs_nothing_and_says_so(
     assert artifact_sync.from_config() is None
     err = capsys.readouterr().err
     assert "will not be synced to s3://b" in err and "boto3" in err
+
+
+# --- the run starts before its loop (OMNI-251) ---
+#
+# The weekly run captures and scores EIA's week in other processes before
+# main.py starts. Marked only at the loop's start, those appends read as an
+# earlier run's.
+
+
+def test_appends_between_the_runs_start_and_the_loops_are_this_runs(tmp_path: Path) -> None:
+    runtime = _earlier_run(tmp_path)
+    (runtime / "episodic_scored.jsonl").write_text('{"week": "earlier"}\n')
+    marked_at = datetime.datetime.now(datetime.UTC)
+    artifact_sync.record_run_start(runtime, marked_at)
+    log_at_mark = (runtime / "loop.log").stat().st_size
+    # The runner fetches the bucket's series over the local one: earlier runs' rows.
+    (runtime / "episodic_scored.jsonl").write_text('{"week": "a"}\n{"week": "b"}\n')
+    artifact_sync.record_run_start(runtime, marked_at, only=["episodic_scored.jsonl"])
+    fetched = (runtime / "episodic_scored.jsonl").stat().st_size
+    # The capture, in its own process, scores this week and logs it.
+    with (runtime / "episodic_scored.jsonl").open("a") as fh:
+        fh.write('{"week": "this run"}\n')
+    with (runtime / "loop.log").open("a") as fh:
+        fh.write("[scheduled] capture: 1 week appended\n")
+
+    uploader = _Recorder()
+    sync = ArtifactSync(uploader, bucket="b", prefix="runs/x/", runtime_dir=runtime)
+    assert not (runtime / artifact_sync.RUN_START_NAME).exists(), "a mark is used once"
+    sync.sync()
+
+    m = _manifest(uploader)
+    assert m["started_at"] == marked_at.isoformat()
+    assert m["files"]["loop.log"]["from_byte"] == log_at_mark
+    assert m["files"]["episodic_scored.jsonl"]["from_byte"] == fetched
+    scored = next(body for name, _, body in uploader.calls if name == "episodic_scored.jsonl")
+    assert scored[fetched:].decode().splitlines() == ['{"week": "this run"}']
+    assert m["spent_usd_at_start"] == pytest.approx(0.39)
+    assert "run_start.json" not in [name for name, _, _ in uploader.calls]
+
+
+@pytest.mark.parametrize("mark", [
+    {"started_at": "2026-12-03T08:00:00+00:00", "sizes": {}},          # a week-old run's
+    {"started_at": "2026-12-03T20:12:00", "sizes": {}},                # no timezone
+    {"started_at": "2026-12-03T20:12:00+00:00", "sizes": {"x": -1}},
+    {"started_at": "2026-12-03T20:12:00+00:00"},
+    ["not", "a", "mark"],
+])
+def test_a_stale_or_malformed_mark_is_not_this_runs_start(mark: object) -> None:
+    now = datetime.datetime(2026, 12, 10, 20, 12, tzinfo=datetime.UTC)
+    if isinstance(mark, dict) and mark.get("started_at", "").startswith("2026-12-03T20"):
+        now = datetime.datetime(2026, 12, 3, 20, 30, tzinfo=datetime.UTC)
+    assert artifact_sync.run_start_from(mark, now) is None
+
+
+def test_a_recent_mark_is_read() -> None:
+    now = datetime.datetime(2026, 12, 3, 20, 30, tzinfo=datetime.UTC)
+    start = artifact_sync.run_start_from(
+        {"started_at": "2026-12-03T20:12:00+00:00", "sizes": {"loop.log": 7},
+         "spent_usd": 0.4}, now)
+    assert start is not None
+    assert (start.sizes, start.spent_usd) == ({"loop.log": 7}, 0.4)
+
+
+def test_the_mark_command_writes_the_mark(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                          capsys: pytest.CaptureFixture[str]) -> None:
+    runtime = _earlier_run(tmp_path)
+    monkeypatch.setattr(artifact_sync, "RUNTIME_DIR", runtime)
+    assert artifact_sync.main(["mark"]) == 0
+    data = json.loads((runtime / artifact_sync.RUN_START_NAME).read_text())
+    assert data["sizes"]["episodic.jsonl"] == (runtime / "episodic.jsonl").stat().st_size
+    assert "run start marked" in capsys.readouterr().out

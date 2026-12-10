@@ -40,7 +40,7 @@ variable "repo_ref" {
     needs allow_branch_ref = true as well.
   EOT
   type        = string
-  default     = "v0.10.1"
+  default     = "v0.10.2"
 }
 
 variable "allow_branch_ref" {

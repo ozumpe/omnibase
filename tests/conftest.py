@@ -8,7 +8,10 @@ candidate. Running them in this suite would only ever re-test the local
 one that needed a ``sys.path`` hack to answer.
 """
 
+import functools
 import os
+import shutil
+import subprocess
 from collections.abc import Iterator, MutableMapping
 from typing import Any
 
@@ -120,8 +123,53 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
             item.add_marker(pytest.mark.serve)
 
 
+# --- the docker sandbox (OMNI-247) ---------------------------------------------
+#
+# A test that needs docker and the sis-gauntlet image is marked `docker` and
+# calls skip_without_docker(). On a laptop without the image it skips. In CI's
+# sandbox-docker job, which builds the image and runs `-m docker
+# --require-docker`, the same missing image fails the run instead: a gate that
+# silently skips is the defect this job exists to catch.
+
+_REQUIRE_DOCKER = False
+
+
+def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption(
+        "--require-docker", action="store_true", default=False,
+        help="fail, rather than skip, a docker-marked test when docker or the "
+             "sis-gauntlet image is missing (CI's sandbox-docker job)")
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    global _REQUIRE_DOCKER
+    _REQUIRE_DOCKER = bool(config.getoption("--require-docker"))
+
+
+@functools.cache
+def docker_ready() -> bool:
+    """Docker answers and the configured sandbox image is present."""
+    if shutil.which("docker") is None:
+        return False
+    from sis import config
+
+    image = str(config.get("sandbox.image"))
+    probe = subprocess.run(["docker", "image", "inspect", image], capture_output=True)
+    return probe.returncode == 0
+
+
+def skip_without_docker() -> None:
+    """Skip this test without the docker sandbox, or fail under --require-docker."""
+    if docker_ready():
+        return
+    reason = "docker or the sis-gauntlet image is not available"
+    if _REQUIRE_DOCKER:
+        pytest.fail(f"{reason}, and --require-docker is set", pytrace=False)
+    pytest.skip(reason)
+
+
 def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any) -> None:
-    """Say out loud when the default run has skipped the Ray Serve tests.
+    """Say out loud when the default run has skipped the Serve or timing tests.
 
     The default ``-m 'not serve'`` makes the inner loop fast, and it also makes a
     bare ``pytest`` mean something narrower than "the suite passes". Printing
@@ -136,11 +184,24 @@ def pytest_terminal_summary(terminalreporter: Any, exitstatus: int, config: Any)
     # "not serve", so a naive `"serve" in markexpr` check silences the very
     # notice it was written to print. (It did.)
     markexpr = str(config.getoption("markexpr", "") or "")
-    if "not serve" not in markexpr:
-        return
-    terminalreporter.write_sep(
-        "-",
-        "Ray Serve integration tests were NOT run (-m 'not serve'). "
-        "Run `poetry run pytest -m serve -n 0` before pushing, or let CI do it.",
-        yellow=True,
-    )
+    for marker, what in EXCLUDED_HALVES:
+        if f"not {marker}" not in markexpr:
+            continue
+        terminalreporter.write_sep(
+            "-",
+            f"{what} were NOT run (-m 'not {marker}'). Run "
+            f"`poetry run pytest -m {marker} -n 0` before pushing, or let CI do it.",
+            yellow=True,
+        )
+
+
+# The halves the default run leaves out, each run serially in CI. `timing`
+# (OMNI-141): a verdict that rests on a real benchmark is only as good as the
+# CPUs it was timed on, and `-n auto` gives every xdist worker two benchmark
+# workers, oversubscribing the box about 3x by construction. That made a
+# rejection come out `inconclusive` (L58) and a full cycle that should reach
+# the merge gate come out `inconclusive` (OMNI-274).
+EXCLUDED_HALVES = (
+    ("serve", "Ray Serve integration tests"),
+    ("timing", "Benchmark timing tests"),
+)

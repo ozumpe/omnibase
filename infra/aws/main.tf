@@ -66,12 +66,24 @@ resource "aws_iam_role_policy" "least" {
         Resource = aws_secretsmanager_secret.credentials.arn
       },
       {
+        # Reads: the private fixtures, earlier runs' logs, the trace and the
+        # scored series.
+        Sid      = "ReadArtifacts"
+        Effect   = "Allow"
+        Action   = ["s3:GetObject", "s3:ListBucket"]
+        Resource = [aws_s3_bucket.artifacts.arn, "${aws_s3_bucket.artifacts.arn}/*"]
+      },
+      {
+        # Writes only where a run writes (OMNI-246): its logs, the EIA trace and
+        # the scored series. Never the private fixtures (specs/) or the box
+        # stack's state (tofu/).
         Sid    = "WriteRunArtifacts"
         Effect = "Allow"
-        Action = ["s3:PutObject", "s3:GetObject", "s3:ListBucket"]
+        Action = "s3:PutObject"
         Resource = [
-          aws_s3_bucket.artifacts.arn,
-          "${aws_s3_bucket.artifacts.arn}/*",
+          "${aws_s3_bucket.artifacts.arn}/runs/*",
+          "${aws_s3_bucket.artifacts.arn}/traces/*",
+          "${aws_s3_bucket.artifacts.arn}/series/*",
         ]
       },
       {

@@ -114,6 +114,26 @@ def test_a_pause_refuses_cycles_without_touching_the_brakes(handles) -> None:  #
     assert ray.get(ceo.pause_reason.remote()) is None
 
 
+def test_the_offline_admin_change_is_the_live_ceos_change(handles) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-248: sis.admin edits the saved state when no loop runs. It must
+    # leave what the live CEO would have, or a restart restores a different CEO.
+    from sis import admin
+
+    ceo = handles["CEO"]
+    reason = "checking the offline form against the live one"
+    before = ray.get(ceo.state_snapshot.remote())
+    try:
+        for method, call in (("pause", lambda: ceo.pause.remote(reason)),
+                             ("resume", lambda: ceo.resume.remote()),
+                             ("reset_breaker", lambda: ceo.reset_breaker.remote())):
+            expected = admin.offline_state(method, before, reason)
+            ray.get(call())
+            before = ray.get(ceo.state_snapshot.remote())
+            assert before == expected, method
+    finally:
+        ray.get(ceo.resume.remote())
+
+
 def test_the_admin_cli_acts_on_the_live_ceo_and_audits_it(  # type: ignore[no-untyped-def]
     handles, tmp_path, monkeypatch
 ) -> None:

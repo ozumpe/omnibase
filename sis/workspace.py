@@ -51,7 +51,7 @@ class Workspace:
     """Owns the five capability adapters and exposes them over Ray."""
 
     def __init__(self) -> None:
-        from sis.settings import load_settings, settings_summary
+        from sis.settings import load_settings, settings_summary, version_control_base
 
         tel = InMemoryTelemetry()
         self._tel = tel
@@ -72,7 +72,7 @@ class Workspace:
             # Default: in-memory artifact bus — no credentials, fully local.
             self.docs = InMemoryDocumentStore(tel)
             self.work = InMemoryWorkTracker(tel)
-            self.vcs = InMemoryVersionControl(tel)
+            self.vcs = InMemoryVersionControl(tel, default_base=version_control_base(settings))
             self.cloud = InMemoryCloud(tel)
 
         # The pager (OMNI-62) is chosen by its own key, not adapters.mode: a
@@ -165,6 +165,9 @@ class Workspace:
 
     def open_prs(self) -> list[PullRequest]:
         return self.vcs.open_prs()
+
+    def close_pr(self, pr_id: str, comment: str) -> PullRequest:
+        return self.vcs.close_pr(pr_id, comment=comment)
 
     def unproposed_branches(self, prefix: str) -> list[BranchState]:
         return self.vcs.unproposed_branches(prefix)

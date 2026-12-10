@@ -206,6 +206,12 @@ loop:
   # many. 0 syncs only when the loop stops (OMNI-140).
   # env: SIS_LOOP_ARTIFACT_SYNC_EVERY   flag: --loop-artifact-sync-every
   soft_artifact_sync_every: 1
+  # Stop the loop at the first tick that starts no cycle (an operator's pause still
+  # idles): a batch run, such as the weekly AWS run with the model-error trigger, ends
+  # instead of polling for a breach that may be weeks away (OMNI-242). Off: the loop
+  # idles and polls every interval.
+  # env: SIS_LOOP_STOP_WHEN_IDLE   flag: --loop-stop-when-idle
+  soft_stop_when_idle: false
   # What starts a cycle in --loop mode: 'repeat' runs the contract's canned proposal
   # every interval; 'model-error' runs one only when the predictor's scored error series
   # is in sustained breach of model_error.* (OMNI-197). The brakes, spend cap and

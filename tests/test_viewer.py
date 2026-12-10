@@ -180,3 +180,84 @@ def test_the_panel_layer_builds(no_writes: None) -> None:
     app = viewer.build_replay(timeline)
     app.get_root()    # renders the first moment: chain, charts, forecast table
     viewer.build_app(timeline, _persistence).main[0].get_root()
+
+
+def test_a_forecast_note_is_shown_as_text_never_as_markup() -> None:
+    # OMNI-248: a note can carry a predictor's exception text. Rendered as
+    # Markdown, HTML in it reached the page and a `|` or newline broke the table.
+    markdown_it = pytest.importorskip("markdown_it")
+    note = "<script>alert(1)</script> | spill\n| next | row [x](javascript:alert(1)) **bold**"
+    row = twin_view.Forecast(
+        week=datetime.datetime(2026, 11, 2), asked_at=datetime.datetime(2026, 10, 30),
+        predicted=None, actual=None, actual_known_at=None, note=note)
+    table = viewer._forecast_table([row])
+    assert len(table.splitlines()) == 3                 # header, rule, one row
+    rendered = markdown_it.MarkdownIt("commonmark").enable("table").render(table)
+    assert "<script" not in rendered and "<a " not in rendered and "<strong>" not in rendered
+    assert rendered.count("<td>") == 6                  # the note did not add a cell
+    assert "&lt;script&gt;alert(1)&lt;/script&gt; | spill | next | row" in rendered
+
+
+# -- which sandbox asks the predictor (OMNI-269) -----------------------------------
+#
+# The predictor the viewer asks is merged, LLM-written code. The subprocess
+# sandbox leaves this machine's files readable to it, so the viewer takes the
+# docker sandbox whenever docker and the image are there, and says so plainly
+# when the predictor runs in the soft one.
+
+@pytest.mark.parametrize(("configured", "source", "ready", "mode", "warns"), [
+    ("subprocess", config.Source.DEFAULT, True, "docker", False),
+    ("subprocess", config.Source.DEFAULT, False, "subprocess", True),
+    ("subprocess", config.Source.FILE, True, "docker", False),      # config.yml's generated default
+    ("subprocess", config.Source.ENV, True, "subprocess", True),    # chosen: kept, named
+    ("docker", config.Source.ENV, True, "docker", False),
+    ("docker", config.Source.DEFAULT, False, "docker", False),      # fails loudly on its own
+])
+def test_the_viewer_takes_docker_unless_told_otherwise(
+        configured: str, source: config.Source, ready: bool, mode: str, warns: bool) -> None:
+    chosen, notice = viewer.sandbox_choice(configured, source, docker_ready=ready)
+    assert chosen == mode
+    assert (notice is not None) == warns
+    if warns:
+        assert notice is not None and "subprocess sandbox" in notice
+
+
+def _serve_nothing(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
+    from sis import frontend, operator
+
+    seen: dict[str, str] = {}
+    monkeypatch.setattr(operator, "check_servable", lambda _settings: None)
+    monkeypatch.setattr(viewer, "load_fixture", lambda *_a, **_k: None)
+    monkeypatch.setattr(frontend, "serve",
+                        lambda **_k: seen.update(mode=config.get("sandbox.mode")))
+    return seen
+
+
+def test_the_viewer_runs_the_predictor_in_docker_when_it_can(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.delenv("SIS_SANDBOX", raising=False)
+    monkeypatch.setattr(viewer, "docker_ready", lambda: True)
+    seen = _serve_nothing(monkeypatch)
+    config.reset_config_cache()
+    try:
+        assert viewer._main([]) == 0
+    finally:
+        config.clear_cli_overrides()
+        os.environ.pop("SIS_SANDBOX", None)
+        config.reset_config_cache()
+    assert seen["mode"] == "docker"
+    assert "subprocess sandbox" not in capsys.readouterr().err
+
+
+def test_the_viewer_says_so_when_the_predictor_runs_in_the_soft_sandbox(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.delenv("SIS_SANDBOX", raising=False)
+    monkeypatch.setattr(viewer, "docker_ready", lambda: False)
+    seen = _serve_nothing(monkeypatch)
+    config.reset_config_cache()
+    try:
+        assert viewer._main([]) == 0
+    finally:
+        config.reset_config_cache()
+    assert seen["mode"] == "subprocess"
+    assert "subprocess sandbox" in capsys.readouterr().err

@@ -16,7 +16,10 @@ from __future__ import annotations
 
 import tomllib
 
+import pytest
+
 from sis.paths import PROJECT_ROOT
+from tests import conftest
 from tests.conftest import SERVE_FIXTURES, SERVE_MODULES
 
 CI_WORKFLOW = PROJECT_ROOT / ".github/workflows/ci.yml"
@@ -163,7 +166,7 @@ def test_the_required_check_waits_for_every_job_and_always_reports() -> None:
     """
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
     gate = _job_block(workflow, "test")
-    assert "needs: [changes, lint, fast, serve, docs]" in gate
+    assert "needs: [changes, lint, fast, serve, sandbox-docker, docs]" in gate
     assert "if: always()" in gate
     assert "scripts/ci_gate.py verdict" in gate
 
@@ -178,11 +181,14 @@ def test_the_workflow_is_never_skipped_by_path_filters() -> None:
 
 def test_the_suites_run_on_code_changes_and_the_docs_gate_on_docs_changes() -> None:
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
-    for job in ("lint", "fast", "serve"):
+    for job in ("lint", "fast", "serve", "sandbox-docker"):
         assert "if: needs.changes.outputs.docs_only != 'true'" in _job_block(workflow, job)
     docs = _job_block(workflow, "docs")
     assert "if: needs.changes.outputs.docs_only == 'true'" in docs
     assert "-m docs" in docs
+
+
+DOCS_SUFFIXES = ('.md"', '.svg"', '.png"')
 
 
 def test_the_docs_marker_is_registered() -> None:
@@ -195,20 +201,70 @@ def test_every_test_that_reads_the_repos_markdown_is_marked_docs() -> None:
     """A docs-only PR runs only `-m docs`, so an unmarked reader goes unrun there.
 
     Heuristic, and deliberately so: a module that globs for Markdown, or joins a
-    `.md` path onto PROJECT_ROOT, reads the repository's docs. A generated
-    README in a temp directory does not, and is not flagged.
+    `.md`, `.svg` or `.png` path (what a docs-only PR may change) onto
+    PROJECT_ROOT, reads the repository's docs (OMNI-268: test_brand checks the
+    committed marks). A generated README in a temp directory does not, and is
+    not flagged.
     """
     for path in sorted(TESTS_DIR.glob("test_*.py")):
         if path.name == "test_test_layout.py":
             continue
         source = path.read_text(encoding="utf-8")
         reads_docs = '"*.md"' in source or any(
-            "PROJECT_ROOT" in line and '.md"' in line for line in source.splitlines())
+            "PROJECT_ROOT" in line and any(ext in line for ext in DOCS_SUFFIXES)
+            for line in source.splitlines())
         if reads_docs:
             assert "mark.docs" in source, (
-                f"{path.name} reads the repo's Markdown but is not marked `docs`, so a "
+                f"{path.name} reads the repo's docs but is not marked `docs`, so a "
                 "docs-only PR would skip it in CI"
             )
+
+
+# --- OMNI-247: the docker sandbox gate -----------------------------------------
+
+
+def test_the_docker_marker_is_registered() -> None:
+    markers = _pytest_config()["markers"]
+    assert isinstance(markers, list)
+    assert any(str(m).startswith("docker:") for m in markers)
+
+
+def test_ci_builds_the_sandbox_image_and_requires_the_docker_tests() -> None:
+    """A docker-marked test that skips in CI is the defect, so the job must not."""
+    job = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "sandbox-docker")
+    assert "docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet ." in job
+    run = next(line for line in job.splitlines() if "-m docker" in line)
+    assert "--require-docker" in run
+    assert "-n 0" in run
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_a_missing_sandbox_skips_unless_docker_is_required(
+    required: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(conftest, "docker_ready", lambda: False)
+    monkeypatch.setattr(conftest, "_REQUIRE_DOCKER", required)
+    expected = pytest.fail.Exception if required else pytest.skip.Exception
+    with pytest.raises(expected, match="sis-gauntlet image"):
+        conftest.skip_without_docker()
+
+
+def test_every_docker_test_is_marked_and_uses_the_one_probe() -> None:
+    """A module that skips without docker must mark those tests `docker`.
+
+    Unmarked, `-m docker` never selects them and CI's sandbox job runs nothing
+    of theirs. And the probe lives once, in conftest: a private copy would skip
+    where --require-docker should have failed.
+    """
+    for path in sorted(TESTS_DIR.glob("test_*.py")):
+        if path.name == "test_test_layout.py":
+            continue
+        source = path.read_text(encoding="utf-8")
+        assert "def _docker_ready(" not in source, (
+            f"{path.name} probes docker itself; use tests.conftest.skip_without_docker")
+        if "skip_without_docker()" in source:
+            assert "mark.docker" in source, (
+                f"{path.name} needs docker but marks no test `docker`")
 
 
 def test_commit_lint_lets_only_this_repos_release_pr_through() -> None:
@@ -224,3 +280,57 @@ def test_commit_lint_lets_only_this_repos_release_pr_through() -> None:
     condition = " ".join(lines[at:at + 2])  # the if spans two lines
     assert '"$BASE_REF" = "main"' in condition
     assert '"$HEAD_REPO" = "$THIS_REPO"' in condition
+
+
+# --- OMNI-141 (L58) and OMNI-274: benchmark timing runs serially ---------------
+#
+# A verdict that rests on a real benchmark is only as good as the CPUs it was
+# timed on. Under `-n auto` every xdist worker starts two benchmark workers, so
+# the default run oversubscribes the box about 3x by construction: a rejection
+# came out `inconclusive` instead of `no improvement` (L58), and a full cycle
+# that should reach the merge gate came out `inconclusive` (OMNI-274). Those
+# tests are marked `timing`, left out of the parallel run, and run serially.
+
+# Tests a parallel run has made flaky, by the ticket that saw it.
+TIMING_FLAKES = {
+    "OMNI-141": ("test_adversarial", "test_fast_on_typical_inputs_but_slower_in_total_is_rejected"),
+    "OMNI-274": ("test_org", "test_full_cycle_reaches_human_merge_gate"),
+    "OMNI-141 (comment of 2026-12-04)": (
+        "test_gauntlet", "test_improvement_over_provided_baseline_passes"),
+}
+
+
+def _marks_of(module: str, test: str) -> set[str]:
+    import importlib
+
+    mod = importlib.import_module(f"tests.{module}")
+    marks = list(getattr(mod, "pytestmark", []))
+    marks += getattr(getattr(mod, test), "pytestmark", [])
+    return {mark.name for mark in marks}
+
+
+def test_the_timing_marker_is_registered() -> None:
+    markers = _pytest_config()["markers"]
+    assert isinstance(markers, list)
+    assert any(str(m).startswith("timing:") for m in markers)
+
+
+def test_the_default_run_excludes_the_timing_marker() -> None:
+    addopts = str(_pytest_config()["addopts"])
+    assert "not timing" in addopts
+
+
+def test_ci_runs_the_timing_tests_serially_in_the_fast_job() -> None:
+    """Excluded by default, so without this step they would run nowhere."""
+    fast = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "fast")
+    line = next((ln for ln in fast.splitlines() if "-m \"timing" in ln), None)
+    assert line is not None, "the fast job must run the timing-marked tests"
+    assert "-n 0" in line and "no:xdist" not in line
+
+
+@pytest.mark.parametrize("ticket", sorted(TIMING_FLAKES))
+def test_the_tests_a_parallel_run_made_flaky_are_marked_timing(ticket: str) -> None:
+    module, test = TIMING_FLAKES[ticket]
+    assert "timing" in _marks_of(module, test), (
+        f"{module}::{test} ({ticket}) judges a real benchmark; mark it "
+        "@pytest.mark.timing so it runs serially")

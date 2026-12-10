@@ -15,6 +15,7 @@ import pytest
 from sis import config, operator
 from sis.config import ConfigTier, FrontendConfig
 from sis.operator import Approval, Edit, EditRefused, RefusesToServe
+from sis.paths import PROJECT_ROOT
 from sis.policy import Justification
 
 # A confirmation that satisfies the write path: a human request with a reason
@@ -560,3 +561,54 @@ def test_the_allowlist_ignores_capitalisation() -> None:
 
 def test_a_blank_login_is_never_authorized() -> None:
     assert not operator.is_authorized("   ", _frontend(allowed_logins=("",)))
+
+
+# --- L20 (OMNI-69): a fixed log path, and who made the change -------------
+
+
+def test_the_audit_log_path_does_not_depend_on_the_working_directory(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Run from another directory, a save still lands in this repo's log."""
+    monkeypatch.chdir(tmp_path)
+    assert operator.OPERATOR_AUDIT_JSONL.is_absolute()
+    assert operator.OPERATOR_AUDIT_JSONL == PROJECT_ROOT / "runtime" / "operator_audit.jsonl"
+    assert operator.audit_path_for(config.CONFIG_FILE) == operator.OPERATOR_AUDIT_JSONL
+
+
+def test_each_audit_entry_records_who_made_the_change(config_file: pathlib.Path) -> None:
+    operator.save_edits([Edit("loop.interval_seconds", 90.0)], path=config_file,
+                        by="github:ozumpe")
+    [entry] = operator.read_audit(operator.audit_path_for(config_file))
+    assert entry.operator == "github:ozumpe"
+
+
+def test_a_save_with_no_signed_in_user_records_the_local_account(
+    config_file: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(operator.getpass, "getuser", lambda: "olaf")
+    operator.save_edits([Edit("loop.interval_seconds", 90.0)], path=config_file)
+    [entry] = operator.read_audit(operator.audit_path_for(config_file))
+    assert entry.operator == "local:olaf"
+
+
+def test_an_unknown_local_account_is_still_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _no_user() -> str:
+        raise OSError("no login name")
+
+    monkeypatch.setattr(operator.getpass, "getuser", _no_user)
+    assert operator.local_operator() == "local:unknown"
+
+
+def test_an_entry_written_before_the_operator_field_still_reads(
+    tmp_path: pathlib.Path,
+) -> None:
+    log = tmp_path / "operator_audit.jsonl"
+    log.write_text(
+        '{"at": "2026-08-28T00:00:00+00:00", "path": "loop.interval_seconds", '
+        '"tier": "soft", "before": 60.0, "after": 90.0, '
+        '"justification": "none", "note": ""}\n',
+        encoding="utf-8",
+    )
+    [entry] = operator.read_audit(log)
+    assert entry.operator == ""

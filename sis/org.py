@@ -65,16 +65,38 @@ NAMESPACE = "sis"
 # literal repeated at each lookup site, which is how the two come to disagree.
 CEO_NAME = "CEO"
 
-# What the CEO reserves for one cycle before it spends (OMNI-157). It has to
-# cover a proposal and its review both run to their token limits
+# What the CEO reserves for one cycle before it spends (OMNI-157), at least.
+# It covers a proposal and its review both run to their token limits
 # (proposer.output_limit, review.MAX_TOKENS) on the default model, or the last
-# cycle under the cap can overshoot it (OMNI-218).
+# cycle under the cap can overshoot it (OMNI-218). A real proposer on a dearer
+# model or a higher output_limit reserves its own worst case instead
+# (proposal_estimate_usd, OMNI-268).
 DEFAULT_ESTIMATE_USD = 0.6
 
 # A generous prompt for each of the two calls a proposal leads to (the
 # proposal and its review), billed at the cache-write rate: the input side of
 # the reservations below and of DEFAULT_ESTIMATE_USD.
 _PROMPT_ALLOWANCE = 2 * 6000 * 1.25
+
+
+# How long bootstrap waits for the role actors' __init__ to finish (OMNI-268).
+# Generous: a cold Ray worker on a small box takes seconds, not minutes.
+READY_TIMEOUT_S = 300.0
+
+
+def wait_ready(handles: Mapping[str, Any], timeout_s: float) -> None:
+    """Return once every actor in *handles* has finished its ``__init__``.
+
+    Raises RuntimeError naming the actors still not ready after *timeout_s*,
+    and re-raises an exception one of them raised while starting.
+    """
+    refs = {name: handle.__ray_ready__.remote() for name, handle in handles.items()}
+    ready, _ = ray.wait(list(refs.values()), num_returns=len(refs), timeout=timeout_s)
+    late = sorted(name for name, ref in refs.items() if ref not in ready)
+    if late:
+        raise RuntimeError(f"bootstrap: {', '.join(late)} not ready after {timeout_s:g}s; "
+                           "see the Ray worker logs for a stuck or crashing __init__")
+    ray.get(ready)
 
 
 def retry_estimate_usd(output_limit: int, model: str | None = None) -> float:
@@ -101,18 +123,38 @@ def workbench_estimate_usd(spend_usd: float, model: str | None = None) -> float:
     return spend_usd + review_usd
 
 
+def proposal_estimate_usd(estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
+    """What a one-shot proposal and its review may cost at most. Reads the configuration.
+
+    *estimate_usd*, or for a real proposer the configured model's price at
+    ``proposer.output_limit`` if that is larger (OMNI-268): a fixed $0.60
+    undershot a dearer model or a raised limit, and the last cycle under the
+    cap could overshoot it. The stub spends nothing. A model with no price
+    keeps *estimate_usd*: ``run_cycle`` refuses it before any spend (L25).
+    """
+    if str(config.get("proposer.backend")) == "stub":
+        return estimate_usd
+    try:
+        model = llm.configured_model()
+    except cost.UnpricedModel:
+        return estimate_usd
+    return max(estimate_usd, retry_estimate_usd(int(config.get("proposer.output_limit")), model))
+
+
 def reserved_usd(spec: Any, estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
     """What the CEO reserves for a cycle on *spec*. Reads the configuration.
 
-    *estimate_usd*, or the workbench's reservation if a proposal for *spec*
-    uses the workbench (OMNI-206) and that is larger. One function for the
-    cycle and for the loop's poll, which must not let a cycle start that the
-    cycle's own reservation refuses (OMNI-240).
+    :func:`proposal_estimate_usd` of *estimate_usd*, or the workbench's
+    reservation if a proposal for *spec* uses the workbench (OMNI-206) and
+    that is larger. One function for the cycle and for the loop's poll, which
+    must not let a cycle start that the cycle's own reservation refuses
+    (OMNI-240).
     """
+    one_shot = proposal_estimate_usd(estimate_usd)
     backend, runs = str(config.get("proposer.backend")), int(config.get("proposer.workbench_runs"))
     if not workbench.applies(spec, backend, runs):
-        return estimate_usd
-    return max(estimate_usd, workbench_estimate_usd(
+        return one_shot
+    return max(one_shot, workbench_estimate_usd(
         float(config.get("proposer.workbench_spend_usd")), llm.configured_model()))
 
 
@@ -656,6 +698,12 @@ def bootstrap() -> dict[str, Any]:
         "QA": _get_or_create("QA", QA),
         "DevOps": _get_or_create("DevOps", DevOps),
     }
+    # Every role registers with the SelfModel in its __init__, which runs on its
+    # own after creation. Waiting for each one here means nothing that reads the
+    # registry after bootstrap (the console, `sis.admin status`) sees half an
+    # org (OMNI-250), and a role that never comes up stops bootstrap with its
+    # name instead of hanging it (OMNI-268).
+    wait_ready(handles, READY_TIMEOUT_S)
 
     # The CEO sets the top-level charter once (idempotent) — the goal the
     # provenance graph roots at: charter → spec → epic → story → outcome.
@@ -760,6 +808,45 @@ def cycle_summary(result: Mapping[str, Any]) -> str:
     return f"[cycle] {status}: {detail}" + (f" ({'; '.join(money)})" if money else "")
 
 
+# Outcomes whose PR no cycle verified: QA or the live canary turned it down, or
+# a re-measurement could not tell (OMNI-70, L22). An ``error`` is not among
+# them: it is not the candidate's doing, and its PR is left for a person.
+UNVERIFIED_PR_STATUSES = frozenset({"qa_rejected", "canary_rejected",
+                                    *episodic.NEUTRAL_STATUSES})
+
+
+def pr_to_close(result: Mapping[str, Any]) -> str | None:
+    """The PR a cycle's *result* opened and did not verify, if any (OMNI-70)."""
+    pr_id = result.get("pr_id")
+    if not pr_id or result.get("status") not in UNVERIFIED_PR_STATUSES:
+        return None
+    return str(pr_id)
+
+
+def close_unverified_pr(ws: Any, result: Mapping[str, Any]) -> bool | None:
+    """Close, never merge, the PR of a cycle that did not verify it (OMNI-70).
+
+    Left open, the next start adopted it as a decision to wait for (OMNI-136)
+    and the loop stalled on its own rejected PR until a person closed it.
+    None when there is nothing to close; False when the close failed, which
+    is logged and never fails the cycle: the hold still catches the PR.
+    """
+    pr_id = pr_to_close(result)
+    if pr_id is None:
+        return None
+    reason = result.get("reason")
+    comment = (f"The loop closed this PR without merging it: the cycle ended "
+               f"`{result.get('status')}`" + (f": {reason}" if reason else ".") +
+               "\n\nNothing was promoted. A later cycle proposes afresh.")
+    try:
+        ray.get(ws.close_pr.remote(pr_id, comment))
+    except Exception as exc:  # noqa: BLE001 - the outcome stands; the hold catches the PR
+        print(f"[sis] WARNING: PR {pr_id} not closed after {result.get('status')}: {exc}. "
+              "The next start holds on it until a human closes it.", file=sys.stderr)
+        return False
+    return True
+
+
 def rejection_bug(
     story_id: str, judged: verdict.Verdict | None, *, pr_id: str | None = None
 ) -> tuple[str | None, str]:
@@ -828,6 +915,7 @@ def run_cycle(
     estimate_usd: float = DEFAULT_ESTIMATE_USD,
     contract_name: str | None = None,
     canary_backend: str | None = None,
+    retrain: bool = False,
 ) -> dict[str, Any]:
     """Run one full intake→spec→epic→story→implement→review→canary cycle.
 
@@ -843,6 +931,12 @@ def run_cycle(
     legacy in-memory/real ``Cloud`` recording). Same reasoning as
     *contract_name*: an explicit argument, not ``SIS_CANARY`` alone, because
     DevOps is an already-running actor by the time this runs.
+
+    *retrain* is a cycle the model-error trigger started (OMNI-237). A built
+    feature is then not "nothing to build": the already-built shortcut is
+    skipped and the SWE proposes from the merged module. The result's
+    ``proposed`` says whether a proposal came back (OMNI-254), which is what
+    the futility stop counts.
 
     **An exception inside a cycle is an outcome, not a crash** (OMNI-55, M16).
     Whatever raises once the cycle has started (a 403 from the VCS, a 500 from
@@ -956,6 +1050,9 @@ def run_cycle(
                               holdout.recorded_events(store), count_repeats=repeats)
 
     def _record(res: dict[str, Any], cost: float = 0.0) -> dict[str, Any]:
+        # The id the cycle's episodic record is written under, on the result
+        # too: the futility stop records a retrain under it (OMNI-255).
+        res.setdefault("cycle_id", episodic.EpisodicEvent.new_cycle_id())
         res.setdefault("contract", known_contract["name"])
         budget = held["budget"]
         if budget is not None and res["contract"] == budget.contract:
@@ -967,10 +1064,16 @@ def run_cycle(
         # The call's token counts and limit, so a cut-off shows in the log and on
         # the console line (OMNI-220). None when no call was made.
         res.setdefault("usage", called["usage"])
+        # Whether a proposal came back: the futility stop counts only retrains
+        # that got one (OMNI-237, OMNI-254).
+        res.setdefault("proposed", bool(seen.get("proposed")))
         # What the cycle cost and where spend stands, on every result — the
         # console line (cycle_summary, OMNI-123) reports both for every exit.
         res.setdefault("cost_usd", cost)
         res.setdefault("economics", ray.get(ceo.economics.remote()))
+        # A PR this cycle opened and did not verify is closed (OMNI-70).
+        if (closed := close_unverified_pr(ws, res)) is not None:
+            res["pr_closed"] = closed
         # Episodic logging + CEO-state persistence are auxiliary — they must never
         # break a cycle. The driver is the single writer (keeps DuckDB happy).
         try:
@@ -1079,7 +1182,7 @@ def run_cycle(
 
         # A Class-2 feature already built has nothing to plan (OMNI-149, L52): the
         # check costs nothing, so it comes before any page or issue is filed.
-        built = ray.get(swe.already_built.remote(contract_name))
+        built = None if retrain else ray.get(swe.already_built.remote(contract_name))
         if built is not None:
             known_contract["name"] = built["contract"]
             trip = _neutral()
@@ -1116,7 +1219,8 @@ def run_cycle(
         # What earlier runs rejected, from this box's log and the logs fetched
         # from earlier boxes: a new box must not pay to judge it again (OMNI-189).
         earlier = _earlier_rejections(store)
-        pending = swe.implement.remote(story_id, contract_name, earlier=earlier)
+        pending = swe.implement.remote(story_id, contract_name, earlier=earlier,
+                                      retrain=retrain)
         # From here the SWE may pay for a proposal. Its step reports the cost
         # even when it fails (OMNI-55), unless its process dies: then the
         # cost is unknown, and _failed charges the reservation (OMNI-157).
@@ -1128,7 +1232,7 @@ def run_cycle(
         called["model"] = impl.get("model")
         called["usage"] = impl.get("usage")
         seen.update(cost_usd=cost_usd, pr_id=impl.get("pr_id"),
-                    candidate_sha=impl.get("candidate_sha"))
+                    candidate_sha=impl.get("candidate_sha"), proposed=bool(impl.get("proposed")))
 
         # A proposal cut off at its output limit is retried once, at a larger
         # one (OMNI-219, Olaf's option B). The cut-off call is charged and the
@@ -1156,7 +1260,7 @@ def run_cycle(
                 print(f"[sis] proposal cut off at {first_limit} output tokens "
                       f"(${cost_usd:.4f}); retrying once at {retry_limit}", file=sys.stderr)
                 pending = swe.implement.remote(story_id, contract_name, retry_limit,
-                                               earlier=earlier)
+                                               earlier=earlier, retrain=retrain)
                 seen["implementing"] = True
                 impl = ray.get(pending)
                 seen["implementing"] = False
@@ -1239,7 +1343,7 @@ def run_cycle(
 
         # 6. Verify (QA + deterministic gauntlet).
         approved, qa_reason, qa_typed = ray.get(
-            qa.review.remote(story_id, impl["pr_id"], contract_name))
+            qa.review.remote(story_id, impl["pr_id"], contract_name, retrain))
         qa_verdict = verdict.from_dict(qa_typed)
 
         # QA re-measures, so it can land on a neutral verdict the SWE's run did not

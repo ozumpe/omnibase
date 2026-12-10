@@ -1,15 +1,21 @@
 """Tests for the gauntlet validator."""
 
+import contextlib
+import os
 import pathlib
-import shutil
+import signal
 import subprocess
+import sys
+import time
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
 from sis import gauntlet
 from sis.contract import SORT, default_contract
 from sis.paths import OPTIMISED_CANDIDATE_PATH, TARGET_PATH
+from tests.conftest import skip_without_docker
 
 _GOOD_CODE = OPTIMISED_CANDIDATE_PATH.read_text(encoding="utf-8")
 _BASELINE = 0.05  # advisory baseline (decision now uses an in-sandbox measurement)
@@ -32,6 +38,7 @@ def benchmark(n: int = 10_000, repetitions: int = 5) -> float:
 '''
 
 
+@pytest.mark.timing
 def test_good_code_passes() -> None:
     result = gauntlet.validate(_GOOD_CODE, _BASELINE)
     assert result.passed, f"Expected pass, got: {result.reason}\n{result.errors}"
@@ -56,6 +63,7 @@ def test_identical_candidate_rejected_as_noop() -> None:
     assert "no change" in result.reason
 
 
+@pytest.mark.timing
 def test_validate_benchmarks_against_provided_baseline() -> None:
     # H1 regression: the candidate must be benchmarked against the baseline the
     # caller supplies (the merged target), not the local runtime/target.py. A
@@ -69,6 +77,7 @@ def test_validate_benchmarks_against_provided_baseline() -> None:
     assert "no improvement" in result.reason
 
 
+@pytest.mark.timing
 def test_improvement_over_provided_baseline_passes() -> None:
     # The optimised candidate beats an explicit naive baseline_source and passes.
     naive = TARGET_PATH.read_text(encoding="utf-8")
@@ -147,6 +156,10 @@ def test_docker_args_are_locked_down(ordinary_user: None) -> None:
     assert "--name sis-gauntlet-abc123" in joined   # killable by name on timeout
     assert "--memory" in joined and "--cpus" in joined  # bounded resources
     assert "--log-driver none" in joined         # no daemon-side copy of its output (H11)
+    # No swap beyond --memory, and a cap on any one file it writes (OMNI-245).
+    memory = args[args.index("--memory") + 1]
+    assert args[args.index("--memory-swap") + 1] == memory
+    assert "--ulimit fsize=" in joined
     assert "-v /tmp/sandbox123:/tmp/sandbox123:rw" in joined  # only the temp dir
     assert args[-1] == "sis-gauntlet:latest"
     # PATH is left to the image; PYTHONPATH is forwarded for sitecustomize.
@@ -239,6 +252,9 @@ def test_docker_timeout_kills_the_container(monkeypatch, ordinary_user) -> None:
         return subprocess.CompletedProcess(cmd, 0, "", "")  # the docker kill
 
     monkeypatch.setattr(gauntlet.subprocess, "run", fake_run)
+    # The gate itself runs through the bounded reader (OMNI-245).
+    monkeypatch.setattr(gauntlet, "_bounded_run",
+                        lambda cmd, **kwargs: fake_run(cmd))
 
     result = gauntlet._run([gauntlet._PY, "-c", "pass"], "/tmp/x", {"PYTHONPATH": "/tmp/x"})
 
@@ -347,6 +363,7 @@ def test_candidate_missing_the_contract_entry_fails_the_interface_gate() -> None
     assert "sum_of_divisors" in result.reason
 
 
+@pytest.mark.timing
 def test_the_margin_comes_from_the_contract() -> None:
     # IMPROVEMENT_MARGIN used to be a module constant, so every target had to
     # want the same 10%. A contract demanding a 99.99% cut must reject the same
@@ -404,6 +421,7 @@ _SORT_BASELINE = pathlib.Path(SORT.target_file).read_text(encoding="utf-8")
 _SORT_CANDIDATE = pathlib.Path(str(SORT.stub_candidate_path)).read_text(encoding="utf-8")
 
 
+@pytest.mark.timing
 def test_a_completely_different_target_passes_every_gate() -> None:
     # The proof L5 was actually fixed: a target with a different name, a
     # different signature (list -> list, not int -> int), a different oracle and
@@ -443,12 +461,19 @@ def test_docker_mounts_the_exam_read_only_beside_a_writable_scratch(ordinary_use
     args = gauntlet._docker_args("/t/exam", {"HOME": "/t/scratch"}, "img", "sis-gauntlet-x")
     joined = " ".join(args)
     assert "-v /t/exam:/t/exam:ro" in joined
-    assert "-v /t/scratch:/t/scratch:rw" in joined
     assert "/t/exam:rw" not in joined
+    # OMNI-259: the scratch is a size-capped tmpfs the container's user owns,
+    # not a host directory a candidate can fill file by file.
+    assert "/t/scratch:/t/scratch" not in joined
+    options = args[args.index("--tmpfs") + 1]
+    assert options.startswith("/t/scratch:rw,")
+    assert f"size={gauntlet.SANDBOX_SCRATCH_BYTES}" in options
+    assert "uid=1000" in options and "gid=1000" in options and "mode=0700" in options
+    assert "noexec" in options
 
 
 def test_docker_keeps_one_writable_dir_when_home_is_the_temp_dir(ordinary_user: None) -> None:
-    # The contract author's discrimination check and the sandbox worker pass
+    # The contract author's discrimination check and measure_baseline pass
     # HOME == tmpdir; they keep the layout they were built for.
     joined = " ".join(gauntlet._docker_args("/t", {"HOME": "/t"}, "img", "sis-gauntlet-x"))
     assert "-v /t:/t:rw" in joined and ":ro" not in joined
@@ -482,15 +507,13 @@ def test_a_tampered_reason_is_its_own_gate() -> None:
                             "interface gate ran (modified: oracle.py)") == "tampering"
 
 
-@pytest.mark.skipif(shutil.which("docker") is None, reason="needs docker")
+@pytest.mark.docker
 def test_a_docker_sandbox_cannot_write_the_exam_but_can_write_its_scratch(
     tmp_path: pathlib.Path, monkeypatch,  # type: ignore[no-untyped-def]
 ) -> None:
     from sis import config
 
-    image = str(config.get("sandbox.image"))
-    if subprocess.run(["docker", "image", "inspect", image], capture_output=True).returncode:
-        pytest.skip("the sis-gauntlet image is not built")
+    skip_without_docker()
     monkeypatch.setenv("SIS_SANDBOX", "docker")
     config.reset_config_cache()
     try:
@@ -516,7 +539,9 @@ def test_a_docker_sandbox_cannot_write_the_exam_but_can_write_its_scratch(
     assert result.stdout.count("REFUSED 30") == 2, result.stdout + result.stderr  # EROFS
     assert "WROTE" not in result.stdout and "SCRATCH OK" in result.stdout
     assert (exam / "oracle.py").read_text() == "X = 1\n" and not (exam / "planted.py").exists()
-    assert (scratch / "ok.txt").read_text() == "ok"
+    # The scratch is a tmpfs inside the container (OMNI-259): the write worked
+    # there and never reaches the host directory of the same name.
+    assert not (scratch / "ok.txt").exists()
 
 
 def test_a_gate_that_raises_is_a_harness_verdict_not_a_crash(monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -536,3 +561,147 @@ def test_a_gate_that_raises_is_a_harness_verdict_not_a_crash(monkeypatch) -> Non
     assert result.reason == "harness: the mypy gate raised (OSError: disk full)", result.reason
     assert gate_from_reason(result.reason) == "harness"
     assert any("OSError" in line for line in result.errors)
+
+
+# --- OMNI-245: a candidate's output cannot fill the host's memory -------------------
+
+
+def test_gate_output_is_cut_and_the_stream_drained() -> None:
+    from sis import gauntlet
+
+    loud = "import sys; sys.stdout.write('x' * 5_000_000); print('done', file=sys.stderr)"
+    done = gauntlet._bounded_run([sys.executable, "-c", loud], timeout=60, limit=1000)
+    assert done.returncode == 0                     # never blocked on a full pipe
+    assert done.stdout.startswith("x" * 1000)
+    assert done.stdout.endswith("[sis: output cut at 1000 bytes]")
+    assert len(done.stdout) < 1100
+    assert done.stderr.strip() == "done"
+
+
+def test_a_bounded_run_still_times_out() -> None:
+    from sis import gauntlet
+
+    with pytest.raises(subprocess.TimeoutExpired):
+        gauntlet._bounded_run([sys.executable, "-c", "import time; time.sleep(30)"],
+                              timeout=0.5)
+
+
+# --- OMNI-259: a timeout ends the whole process group; harness output is bounded ---
+
+
+def test_a_timed_out_run_takes_its_grandchildren_with_it(tmp_path: pathlib.Path) -> None:
+    from sis import gauntlet
+
+    pid_file = tmp_path / "grandchild.pid"
+    script = (
+        "import subprocess, sys\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        f"open({str(pid_file)!r}, 'w').write(str(child.pid))\n"
+        "child.wait()\n"
+    )
+    started = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        gauntlet._bounded_run([sys.executable, "-c", script], timeout=2)
+    assert time.monotonic() - started < 15   # the readers did not wait on its pipes
+    grandchild = int(pid_file.read_text())
+    deadline = time.monotonic() + 5
+    while time.monotonic() < deadline:
+        try:
+            os.kill(grandchild, 0)
+        except ProcessLookupError:
+            break
+        # A killed but unreaped orphan is a zombie until init reaps it.
+        with contextlib.suppress(OSError):
+            if pathlib.Path(f"/proc/{grandchild}/stat").read_text().split()[2] == "Z":
+                break
+        time.sleep(0.1)
+    else:
+        os.kill(grandchild, signal.SIGKILL)
+        pytest.fail("the grandchild outlived its gate's timeout")
+
+
+def test_the_harness_runs_through_the_bounded_reader(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from sis import gauntlet
+
+    seen: dict[str, Any] = {}
+
+    def bounded(cmd: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        seen.update(kwargs, cmd=cmd)
+        return subprocess.CompletedProcess(cmd, 0, "ok", "")
+
+    monkeypatch.setattr(gauntlet, "_bounded_run", bounded)
+    (tmp_path / gauntlet._HARNESS).mkdir()
+    ctx = SimpleNamespace(tmp=tmp_path, tmpdir=str(tmp_path), scratch=tmp_path,
+                          env={"HOME": str(tmp_path)})
+    result = gauntlet._run_harness(ctx, ["-c", "pass"], "sis-worker-x")  # type: ignore[arg-type]
+    assert result.stdout == "ok"
+    assert seen["cwd"] == tmp_path / gauntlet._HARNESS
+    assert seen["timeout"] == gauntlet._timeout_seconds()
+
+
+# --- OMNI-261: the benchmark's round trip, and starting workers after the deadline ---
+
+
+class _EmptyCalls:
+    """A worker whose empty exchange takes a fixed time."""
+
+    def __init__(self, elapsed_s: float) -> None:
+        self.elapsed_s = elapsed_s
+        self.calls = 0
+
+    def call(self, calls: list[Any], timeout_s: float | None = None) -> Any:
+        from sis.sandbox_worker import Reply
+
+        self.calls += 1
+        return Reply(results=[], elapsed_s=self.elapsed_s)
+
+
+def test_the_round_trip_is_the_baselines_alone() -> None:
+    # Over both workers' trips the median was always the candidate's, so the
+    # candidate chose the batch size by how slowly it answered an empty call.
+    cand, base = _EmptyCalls(5.0), _EmptyCalls(0.001)
+    trip = gauntlet._round_trip(cand, base, time.monotonic() + 60)
+    assert trip == 0.001
+    assert cand.calls == 1          # its warm-up only, untimed
+    assert base.calls == 11
+
+
+def test_no_benchmark_worker_starts_after_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sis import sandbox_worker
+
+    def refuse(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a worker started after the gate's deadline")
+
+    monkeypatch.setattr(sandbox_worker, "SandboxWorker", refuse)
+    with pytest.raises(gauntlet._WorkerFailed) as failed:
+        gauntlet._start_pair("x = 1\n", "x = 1\n", SORT, run=1, cpus=(None, None),
+                             deadline=time.monotonic() - 1)
+    verdict = failed.value.result.verdict
+    assert verdict is not None and verdict.gate == "timeout"
+
+
+def test_a_benchmark_worker_may_not_take_longer_to_start_than_is_left(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sis import sandbox_worker
+
+    asked: list[float] = []
+
+    class Worker:
+        def __init__(self, *_: Any, start_timeout_s: float, **__: Any) -> None:
+            asked.append(start_timeout_s)
+
+        def start(self) -> Worker:
+            return self
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(sandbox_worker, "SandboxWorker", Worker)
+    gauntlet._start_pair("x = 1\n", "x = 1\n", SORT, run=0, cpus=(None, None),
+                         deadline=time.monotonic() + 2)
+    assert len(asked) == 2 and all(0 < t <= 2 for t in asked)

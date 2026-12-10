@@ -250,6 +250,74 @@ def test_an_outage_is_not_mistaken_for_a_missing_pr() -> None:
         gh.get_pr("11", path=None)
 
 
+class _ClosingGitHub:
+    """Serves a PR GET and records the close PATCH and the comment POST."""
+
+    def __init__(self, *, branch: str = "feature/story-3", state: str = "open",
+                 comment_fails: bool = False) -> None:
+        self.branch, self.state, self.comment_fails = branch, state, comment_fails
+        self.calls: list[tuple[str, str, Any]] = []
+
+    def get(self, url: str, params: Any = None) -> _Resp:
+        self.calls.append(("GET", url, params))
+        return _Resp({"number": 7, "head": {"ref": self.branch}, "title": "t",
+                      "state": self.state, "merged": False})
+
+    def patch(self, url: str, json: Any = None) -> _Resp:
+        self.calls.append(("PATCH", url, json))
+        self.state = "closed"
+        return _Resp({})
+
+    def post(self, url: str, json: Any = None) -> _Resp:
+        self.calls.append(("POST", url, json))
+        if self.comment_fails:
+            raise RuntimeError("GitHub 500 on comment")
+        return _Resp({})
+
+
+def _closing(**kw: Any) -> tuple[GitHubVersionControl, _ClosingGitHub]:
+    gh, _ = _github()
+    http = _ClosingGitHub(**kw)
+    gh._http = http  # type: ignore[assignment]
+    return gh, http
+
+
+def test_close_pr_closes_without_merging_and_says_why() -> None:
+    # OMNI-70 (L22): a cycle that did not verify its PR closes it.
+    gh, http = _closing()
+    pr = gh.close_pr("7", comment="QA rejected it: acceptance tests failed")
+
+    assert pr.closed and not pr.merged
+    writes = [(verb, url.rsplit("/repos/o/r", 1)[-1], body)
+              for verb, url, body in http.calls if verb != "GET"]
+    assert ("PATCH", "/pulls/7", {"state": "closed"}) in writes
+    assert ("POST", "/issues/7/comments",
+            {"body": "QA rejected it: acceptance tests failed"}) in writes
+    assert not [c for c in http.calls if "/merge" in c[1]], "never a merge"
+
+
+def test_close_pr_refuses_a_pr_that_is_not_the_loops() -> None:
+    # A human's PR is theirs to decide, whatever a cycle concluded.
+    gh, http = _closing(branch="docs/readme")
+    with pytest.raises(RequiresHumanApproval, match="docs/readme"):
+        gh.close_pr("7", comment="x")
+    assert [c[0] for c in http.calls] == ["GET"]
+
+
+def test_close_pr_leaves_a_decided_pr_alone() -> None:
+    gh, http = _closing(state="closed")
+    assert gh.close_pr("7", comment="x").closed
+    assert [c[0] for c in http.calls] == ["GET"]
+
+
+def test_close_pr_survives_a_failed_comment() -> None:
+    # As with a Jira transition: the note must not cost the state change.
+    gh, http = _closing(comment_fails=True)
+    assert gh.close_pr("7", comment="x").closed
+    assert http.state == "closed"
+    assert "pr.comment_failed" in [e["event"] for e in gh._tel.events()]
+
+
 def test_live_target_source_reads_the_base_branch() -> None:
     # A cycle following a merge must start from the merged target, so
     # live_target_source fetches the file at the default base (main), not a
@@ -277,11 +345,31 @@ def test_live_target_source_empty_when_base_has_no_target() -> None:
     assert gh.live_target_source("runtime/target.py") == ""
 
 
+@pytest.mark.parametrize("branch", ["main", "develop", "staging"])
+def test_github_refuses_direct_writes_to_protected_base_branches(branch: str) -> None:
+    gh, http = _github()
+    gh._s = GitHubSettings(token="tok", owner="o", repo="r", default_base="staging")
+    with pytest.raises(RequiresHumanApproval, match="protected base branch"):
+        gh.create_branch(branch)
+    with pytest.raises(RequiresHumanApproval, match="protected base branch"):
+        gh.commit(branch, "nope")
+    with pytest.raises(RequiresHumanApproval, match="protected base branch"):
+        gh.write_file(branch, "runtime/target.py", "x = 1\n", "nope")
+    with pytest.raises(RequiresHumanApproval, match="protected base branch"):
+        gh.open_pr(branch, "title", artifact="x = 1\n", path="runtime/target.py")
+    assert http.calls == []
+
+
+_ENGINE_ACCOUNT = "engine-account"
+
+
 class _FakeConfluence:
     """Simulates a tenant where the page title is already taken (a re-run)."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, Any]] = []
+        self.stored = "old charter text"
+        self.last_editor = _ENGINE_ACCOUNT
 
     def post(self, url: str, json: Any = None) -> _Resp:
         self.calls.append(("POST", url, json))
@@ -299,7 +387,10 @@ class _FakeConfluence:
             return _Resp({"results": [{"id": 42, "title": "Project Charter"}]})
         if url.endswith("/pages/42"):
             return _Resp({"id": 42, "title": "Project Charter",
-                          "version": {"number": 3}})
+                          "body": {"storage": {"value": self.stored}},
+                          "version": {"number": 3, "authorId": self.last_editor}})
+        if url.endswith("/wiki/rest/api/user/current"):
+            return _Resp({"accountId": _ENGINE_ACCOUNT})
         return _Resp({}, status_code=404)
 
     def put(self, url: str, json: Any = None) -> _Resp:
@@ -313,6 +404,7 @@ def _docs() -> tuple[ConfluenceDocumentStore, _FakeConfluence]:
                                 api_token="tok", jira_project="SD")
     docs._tel = InMemoryTelemetry()
     docs._space_ids = {}
+    docs._account_id = None
     http = _FakeConfluence()
     docs._http = http
     return docs, http
@@ -336,6 +428,36 @@ def test_create_page_reuses_existing_page_on_duplicate_title() -> None:
     assert url.endswith("/pages/42")
     assert body["version"] == {"number": 4}  # bumped past the live version 3
     assert body["body"]["value"] == "new charter text"
+
+
+def test_create_page_refuses_to_overwrite_a_page_someone_else_edited() -> None:
+    # L35 (OMNI-80): a same-title page last edited by another account (a
+    # human) is not the engine's to overwrite. It needs human approval.
+    docs, http = _docs()
+    http.last_editor = "a-human"
+    with pytest.raises(RequiresHumanApproval, match="Project Charter"):
+        docs.create_page("TESTRUN", "Project Charter", "new charter text")
+    assert not [c for c in http.calls if c[0] == "PUT"]
+    assert any(e["event"] == "page.overwrite_refused" for e in docs._tel.events())
+
+
+def test_create_page_refuses_when_the_last_editor_is_unknown() -> None:
+    # Fails closed: a page whose last editor can't be read is not assumed ours.
+    docs, http = _docs()
+    http.last_editor = None
+    with pytest.raises(RequiresHumanApproval):
+        docs.create_page("TESTRUN", "Project Charter", "new charter text")
+    assert not [c for c in http.calls if c[0] == "PUT"]
+
+
+def test_an_unchanged_page_someone_else_edited_is_left_alone() -> None:
+    # Nothing would be overwritten, so there is nothing to approve.
+    docs, http = _docs()
+    http.last_editor = "a-human"
+    http.stored = "same text"
+    page = docs.create_page("TESTRUN", "Project Charter", "same text")
+    assert page.id == "42"
+    assert not [c for c in http.calls if c[0] == "PUT"]
 
 
 def test_create_page_drops_cross_space_parent_on_404() -> None:
@@ -551,7 +673,7 @@ def test_put_file_refuses_non_target_paths() -> None:
 
 def test_real_cloud_still_satisfies_the_cloud_port() -> None:
     # Cloud is @runtime_checkable, so growing the port (shift_traffic /
-    # live_metrics, docs/SERVE_CANARY.md step 7) silently drops any adapter that
+    # live_metrics, docs/SERVE_CANARY.md) silently drops any adapter that
     # doesn't grow with it. RealCloud is the one that gets forgotten — it lives
     # in a different module from InMemoryCloud, which already had a conformance
     # test. This is that test for the other side.
@@ -748,3 +870,150 @@ def test_a_lasting_5xx_or_any_other_failure_is_raised_not_read_as_absent(
     with pytest.raises(RuntimeError, match="403"):
         gh.read_file("feature/x", "runtime/roman.py")
     assert seen == [403], "not a 5xx: no retry"
+
+
+# --- OMNI-271: retries, pagination, XHTML ---------------------------------------
+
+
+class _Flaky:
+    """Answers each verb with the next of *replies*: a status code, or an exception."""
+
+    def __init__(self, *replies: int | BaseException, headers: dict[str, str] | None = None
+                 ) -> None:
+        self.replies = list(replies)
+        self.headers = headers or {}
+        self.calls: list[str] = []
+
+    def _next(self, verb: str) -> _Resp:
+        self.calls.append(verb)
+        reply = self.replies.pop(0)
+        if isinstance(reply, BaseException):
+            raise reply
+        response = _Resp({}, status_code=reply)
+        response.headers = self.headers  # type: ignore[attr-defined]
+        return response
+
+    def get(self, url: str, **kw: Any) -> _Resp:
+        return self._next("get")
+
+    def post(self, url: str, **kw: Any) -> _Resp:
+        return self._next("post")
+
+
+def _retrying(session: _Flaky) -> tuple[_TimeoutHTTP, list[float]]:
+    waits: list[float] = []
+    return _TimeoutHTTP(session, 1.0, sleep=waits.append), waits  # type: ignore[arg-type]
+
+
+def test_a_read_that_meets_a_busy_or_broken_tenant_is_tried_again() -> None:
+    session = _Flaky(503, ConnectionError("reset"), 200)
+    http, waits = _retrying(session)
+    assert http.get("u").status_code == 200
+    assert session.calls == ["get"] * 3 and waits == [2.0, 4.0]
+
+
+def test_the_servers_retry_after_is_honoured_and_capped() -> None:
+    http, waits = _retrying(_Flaky(429, 429, 200, headers={"Retry-After": "120"}))
+    assert http.get("u").status_code == 200 and waits == [30.0, 30.0]
+
+
+def test_a_read_still_failing_after_three_tries_is_returned_as_it_is() -> None:
+    session = _Flaky(502, 502, 502)
+    http, _ = _retrying(session)
+    assert http.get("u").status_code == 502 and len(session.calls) == 3
+    with pytest.raises(ConnectionError):
+        _retrying(_Flaky(*[ConnectionError()] * 3))[0].get("u")
+
+
+def test_a_write_is_repeated_only_when_the_tenant_said_it_did_nothing() -> None:
+    # A 500 or a dropped connection may come after the issue was created: a
+    # second POST would open it twice. A 429 says nothing was done.
+    session = _Flaky(500)
+    assert _retrying(session)[0].post("u").status_code == 500 and session.calls == ["post"]
+    with pytest.raises(ConnectionError):
+        _retrying(_Flaky(ConnectionError(), 200))[0].post("u")
+    session = _Flaky(429, 201)
+    assert _retrying(session)[0].post("u").status_code == 201 and len(session.calls) == 2
+
+
+def test_a_page_body_is_escaped_as_storage_and_read_back_as_written() -> None:
+    docs, http = _docs()
+    text = "Beat persistence <by 5%> & keep A&B's \"quotes\""
+    http.stored = text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    # Stored escaped, it reads back as the same text: no new version is written.
+    assert docs.get_page("42").body == text
+    docs.create_page("TESTRUN", "Project Charter", text)
+    assert not [c for c in http.calls if c[0] == "PUT"], "the same text is no new version"
+    sent = next(c for c in http.calls if c[0] == "POST")[2]["body"]["value"]
+    assert sent == "Beat persistence &lt;by 5%&gt; &amp; keep A&amp;B's \"quotes\""
+    docs.create_page("TESTRUN", "Project Charter", "a < b")
+    put = next(c for c in http.calls if c[0] == "PUT")[2]["body"]["value"]
+    assert put == "a &lt; b"
+
+
+def test_list_pages_follows_the_cursor_to_the_last_page() -> None:
+    docs, _ = _docs()
+    pages = [
+        {"results": [{"id": 1, "title": "a"}], "_links": {"next": "/wiki/api/v2/pages?cursor=X"}},
+        {"results": [{"id": 2, "title": "b"}], "_links": {}},
+    ]
+    asked: list[tuple[str, Any]] = []
+
+    class _Pages:
+        def get(self, url: str, params: Any = None) -> _Resp:
+            asked.append((url, params))
+            return _Resp(pages[len(asked) - 1])
+
+    docs._http = _Pages()  # type: ignore[assignment]
+    assert [p.title for p in docs.list_pages()] == ["a", "b"]
+    assert asked[1] == ("https://x.atlassian.net/wiki/api/v2/pages?cursor=X", {})
+
+
+def test_children_reads_every_page_of_the_search() -> None:
+    jt, http = _tracker()
+    bodies: list[Any] = []
+
+    def _paged(url: str, json: Any = None) -> _Resp:
+        bodies.append(json)
+        if "nextPageToken" not in json:
+            return _Resp({"issues": [{"key": "SD-2"}], "nextPageToken": "T"})
+        return _Resp({"issues": [{"key": "SD-3"}], "isLast": True})
+
+    http.post = _paged  # type: ignore[method-assign]
+    assert [i.id for i in jt.children("SD-1")] == ["SD-2", "SD-3"]
+    assert bodies[1]["nextPageToken"] == "T"
+
+
+def test_the_loops_branches_are_read_past_the_first_hundred() -> None:
+    gh, _ = _github()
+    refs = [[{"ref": f"refs/heads/feature/b{i}"} for i in range(100)],
+            [{"ref": "refs/heads/feature/last"}]]
+
+    class _Refs:
+        pages: list[Any] = []
+
+        def get(self, url: str, params: Any = None) -> Any:
+            if "/matching-refs/" in url:
+                self.pages.append(params["page"])
+                return _JsonList(refs[params["page"] - 1])
+            if url.endswith("/pulls"):
+                return _JsonList([{"head": {"ref": f"feature/b{i}"}} for i in range(100)]
+                                 if params["page"] == 1 else
+                                 [{"head": {"ref": "feature/last"}}])
+            raise AssertionError(url)
+
+    fake = _Refs()
+    gh._http = fake  # type: ignore[assignment]
+    assert gh.unproposed_branches("feature/") == []
+    assert fake.pages == [1, 2]
+
+
+class _JsonList:
+    def __init__(self, items: list[Any]) -> None:
+        self._items = items
+
+    def raise_for_status(self) -> None:
+        return None
+
+    def json(self) -> list[Any]:
+        return self._items

@@ -112,9 +112,11 @@ a building / a factory.
 Monitor → budget/goal gate → propose → validation gauntlet → Ray Serve canary →
 promote or rollback → log outcome → circuit breaker. See the SVG for the picture.
 
-- **Monitor & detect** — a sustained-breach trigger exists, but `main.py --loop`
-  currently uses repeated demo intake. Wiring observations to autonomous domain
-  or SLO-driven work remains planned.
+- **Monitor & detect** — `main.py --loop --loop-trigger model-error` starts a
+  cycle only when the twin's scored forecast error is in sustained breach
+  (OMNI-197), behind the futility stop. The default intake repeats the
+  contract's proposal. An SLO breach trigger exists (`loop.breach_trigger`) but
+  no entry point uses it.
 - **Budget & goal gate** — supervisor actors decide whether an attempt is worth the
   LLM cost. Hard cap, not a soft "track."
 - **Propose** — SWE builds a contract-derived prompt with prior attempt feedback.
@@ -176,8 +178,8 @@ there is still refused until a human lifts that refusal (M19). Every finished fe
 ## 6. Guardrails (MCP + repo)
 
 - **Never run untrusted code in the main process** (see §5 sandbox).
-- **GitHub:** agent works only on feature branches; enforce with branch protection +
-  required status checks + CODEOWNERS so it *cannot* touch `main`. Use signed/verified
+- **GitHub:** agent works only on feature branches; enforced by server rulesets
+  (required status checks) and the `hooks/` push guard so it *cannot* touch `main`. Use signed/verified
   commits so agent commits are distinguishable. Restrict the GitHub MCP toolsets
   (`repos`, `issues`, `pull_requests`, `actions`) to only what the current sprint needs.
 - **Atlassian (Jira/Confluence via Rovo MCP):** dedicated service account, scoped

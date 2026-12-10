@@ -2,15 +2,17 @@
 
 The isolation tests run in both sandbox modes. Docker is the one that counts
 (kernel-enforced, and what a real proposer requires); it is skipped where the
-``sis-gauntlet`` image is not built, as on CI. The subprocess mode is the soft
+``sis-gauntlet`` image is not built, and CI's sandbox-docker job builds it and
+runs these with ``--require-docker`` (OMNI-247). The subprocess mode is the soft
 sandbox, and ``ensure_sandbox_ready`` refuses it for a real proposer (M1).
 """
 
 from __future__ import annotations
 
-import functools
 import itertools
-import shutil
+import os
+import pathlib
+import signal
 import subprocess
 import threading
 import time
@@ -30,15 +32,7 @@ from sis.sandbox_worker import (
     WorkerTimeout,
     as_wire,
 )
-
-
-@functools.cache
-def _docker_ready() -> bool:
-    if shutil.which("docker") is None:
-        return False
-    image = str(config.get("sandbox.image"))
-    probe = subprocess.run(["docker", "image", "inspect", image], capture_output=True)
-    return probe.returncode == 0
+from tests.conftest import skip_without_docker
 
 
 @pytest.fixture(autouse=True)
@@ -48,10 +42,10 @@ def _fresh_config() -> Iterator[None]:
     config.reset_config_cache()
 
 
-@pytest.fixture(params=["subprocess", "docker"])
+@pytest.fixture(params=["subprocess", pytest.param("docker", marks=pytest.mark.docker)])
 def mode(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
-    if request.param == "docker" and not _docker_ready():
-        pytest.skip("docker or the sis-gauntlet image is not available")
+    if request.param == "docker":
+        skip_without_docker()
     monkeypatch.setenv("SIS_SANDBOX", request.param)
     config.reset_config_cache()
     return str(request.param)
@@ -518,11 +512,11 @@ _REPORTS_ITS_CPUS = ("import os\n"
                      "    return sorted(os.sched_getaffinity(0))\n")
 
 
+@pytest.mark.docker
 def test_a_confined_worker_stays_on_its_cpu_whatever_it_asks_for(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    if not _docker_ready():
-        pytest.skip("docker or the sis-gauntlet image is not available")
+    skip_without_docker()
     monkeypatch.setenv("SIS_SANDBOX", "docker")
     config.reset_config_cache()
     cpus = gauntlet._sandbox_cpus()
@@ -543,4 +537,115 @@ def test_the_soft_sandbox_confines_nothing_and_says_so() -> None:
         assert worker.cpu is None
         worker.confine(5)
         assert worker.cpu is None and _one(worker, 1) == 1
+
+
+
+def test_the_worker_writes_to_a_scratch_apart_from_its_files() -> None:
+    # OMNI-259: with HOME apart from the worker's directory, docker mounts that
+    # directory read-only and the scratch as a size-capped tmpfs.
+    worker = _serve("def f(n):\n    return n\n")
+    try:
+        assert worker._home is not None and worker._dir is not None
+        assert worker._home != worker._dir
+        home, files = worker._home, worker._dir
+    finally:
+        worker.close()
+    assert not pathlib.Path(home).exists() and not pathlib.Path(files).exists()
+
+
+# --- OMNI-260: pipe cleanup, process-group kill, and bytearray read buffer ------
+
+
+def test_close_closes_stdin_stdout_and_stderr_pipes() -> None:
+    worker = SandboxWorker("import os\ndef f(n):\n    os._exit(1)\n", "f").start()
+    proc = worker._proc
+    assert proc is not None
+    stdin, stdout, stderr = proc.stdin, proc.stdout, worker._stderr
+    assert stdin is not None and stdout is not None and stderr is not None
+    worker.close()
+    assert stdin.closed and stdout.closed and stderr.closed
+
+    # Same when the worker dies mid-call before close().
+    worker2 = SandboxWorker("import os\ndef f(n):\n    os._exit(1)\n", "f").start()
+    proc2 = worker2._proc
+    assert proc2 is not None
+    stdin2, stdout2, stderr2 = proc2.stdin, proc2.stdout, worker2._stderr
+    assert stdin2 is not None and stdout2 is not None and stderr2 is not None
+    with pytest.raises(WorkerDied):
+        worker2.call([[1]])
+    worker2.close()
+    assert stdin2.closed and stdout2.closed and stderr2.closed
+
+
+def _wait_gone(pid: int, timeout_s: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.02)
+    raise AssertionError(f"child process {pid} survived worker teardown")
+
+
+def test_closing_or_killing_a_worker_kills_its_forked_children() -> None:
+    source = (
+        "import subprocess, sys, time\n"
+        "def f(hang):\n"
+        "    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "    if hang:\n"
+        "        time.sleep(60)\n"
+        "    return p.pid\n"
+    )
+    # 1. Clean close() reaps any forked child left behind.
+    pid1: int | None = None
+    try:
+        with SandboxWorker(source, "f").start() as worker:
+            pid1 = _one(worker, False)
+        assert isinstance(pid1, int)
+        _wait_gone(pid1)
+    finally:
+        if pid1 is not None:
+            try:
+                os.kill(pid1, signal.SIGKILL)
+            except OSError:
+                pass
+
+    # 2. Timeout kill (_kill) kills the process group, not only the direct child.
+    source_pid_first = (
+        "import os, subprocess, sys, time\n"
+        "def f(n):\n"
+        "    p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])\n"
+        "    sys.stderr.write(f'PID={p.pid}\\n')\n"
+        "    sys.stderr.flush()\n"
+        "    time.sleep(60)\n"
+        "    return p.pid\n"
+    )
+    pid2: int | None = None
+    worker2 = SandboxWorker(source_pid_first, "f", call_timeout_s=0.3).start()
+    try:
+        with pytest.raises(WorkerTimeout):
+            worker2.call([[1]])
+        tail = worker2._stderr_tail()
+        for token in tail.split():
+            if token.startswith("PID="):
+                pid2 = int(token.split("=", 1)[1])
+        assert pid2 is not None, f"expected child PID in stderr tail, got {tail!r}"
+        _wait_gone(pid2)
+    finally:
+        worker2.close()
+        if pid2 is not None:
+            try:
+                os.kill(pid2, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+def test_read_buffer_is_a_bytearray_and_handles_large_chunked_reply() -> None:
+    payload_len = 2 * 1024 * 1024
+    source = f"def f(n):\n    return 'x' * {payload_len}\n"
+    with SandboxWorker(source, "f").start() as worker:
+        assert isinstance(worker._buf, bytearray)
+        value = _one(worker, 0)
+    assert isinstance(value, str) and len(value) == payload_len and value == "x" * payload_len
 

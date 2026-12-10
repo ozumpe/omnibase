@@ -1,32 +1,27 @@
 # From Class 2 to omnitrack — building a digital twin with omnibase
 
-**Status:** vision & sequencing. **E1 is partially implemented**: the `Clock`
-port (OMNI-23), `Sensor`/`SimSensor` (OMNI-31), the sanitising boundary
-(OMNI-32), EIA capture/replay (OMNI-33, merged to `develop`), and the
-fixture tooling with its replay order (OMNI-35, in progress: the real fixture
-waits for the box's first capture and a human's promotion), and scenario
-generation (OMNI-34, merged: `specs/scenarios.py` pinned, `runtime/scenarios.py`
-the working copy), and prediction-error reporting against a persistence baseline
-(OMNI-36, in review: `sis/prediction_error.py`, `scripts/prediction_error.py`;
-nothing acts on the error yet). The first gated contract (OMNI-163) remains planned. E2–E5 are not built. No fuel-market model is attached
-to the running loop yet. See [SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md) for what the
-implemented sensor actually reads.
+**Status (v0.10.2).** Phases A and B (§4) are done; the hardening cycle
+(OMNI-233) runs before Phase C starts.
 
-The Class-2 base this document builds on **has landed** (2026-08-11):
-`FeatureContract` with a contract-selected gate profile, `InterfaceGate`,
-`AcceptanceGate`, `InvariantGate`, `BacktestGate`, and the contract-author actor. Two
-pieces of [OMNI-3](https://olafzumpe.atlassian.net/browse/OMNI-3) did **not** ship with
-it and neither is on this document's path: `SloGate`
-([OMNI-24](https://olafzumpe.atlassian.net/browse/OMNI-24), low — shipped separately on
-2026-09-25) and `ToolchainAdapter`
-([OMNI-20](https://olafzumpe.atlassian.net/browse/OMNI-20), parked) — both were
-detached as standalone backlog items when the epic closed. The ✅ column in §2 therefore describes shipped code except
-where a cell says otherwise. Read [`CLASS2_CONTRACT.md`](CLASS2_CONTRACT.md) first; this
-is its continuation. [`SERVE_CANARY.md`](SERVE_CANARY.md) is the online half of the same
-verification story and is reused wholesale here.
+- **E1 is built:** the `Clock` port, `Sensor`/`SimSensor`, the sanitising door,
+  EIA capture and replay, fixtures with their replay order, seeded scenarios,
+  and prediction error with skill against climatology
+  ([SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md)).
+- **One gated twin:** `ca_price_wholesale` (OMNI-163), next week's California
+  price from the LA spot price, judged on a private held-out fixture with a
+  holdout budget (D5), a training split and a sandboxed workbench for the
+  proposer.
+- **Phase B is built:** a sustained model-error breach starts a retrain
+  (`--loop-trigger model-error`), and retraining that stops helping stops
+  (`sis/futility.py`). Its milestone is `scripts/phase_b_demo.py`.
+- **E2 groundwork only:** the determinism field, the seed requirement at the
+  interface gate and the backtest comparator seam exist. Scoring rules, the
+  calibration gate and a stochastic reaction-model contract do not. E3–E5 and
+  Phase G are not built.
 
-> Not yet mirrored in Confluence. When it is, it belongs in the SD space as a sibling of
-> the Class-2 contract page.
+Read [`CLASS2_CONTRACT.md`](CLASS2_CONTRACT.md) first: this is its
+continuation. [`SERVE_CANARY.md`](SERVE_CANARY.md) is the online half of the
+same verification story. What each release carried is in `CHANGELOG.md`.
 
 ---
 
@@ -57,15 +52,15 @@ scalar for hundreds of components and nothing converges against it.
 | Verify on live traffic | ⚠️ `ServeCloud` mechanics for stub optimization runs | stateless only; non-stub proposers and Class 2 are refused pending isolation/domain integration |
 | Any target, any language | ⚠️ contract yes; `ToolchainAdapter` **parked** (OMNI-20) — Python only today | — |
 | Spec → contract | ✅ contract-author actor (human-reviewed) | — |
-| **Read the world** | ✅ Clock, Sensor, SimSensor, sanitisation and EIA trace capture/replay | scenario generation and approved domain fixtures remain; no domain consumer is wired into the loop |
-| **Know the model is wrong** | ❌ | trigger is "code is slow", not "model disagrees with reality" |
+| **Read the world** | ✅ Clock, Sensor, SimSensor, sanitisation, EIA trace capture/replay, seeded scenarios, promoted domain fixtures (`ca_price_wholesale`) | one domain only |
+| **Know the model is wrong** | ✅ prediction error and skill against climatology, the scored error series, `--loop-trigger model-error` (Phase B) | per-actor thresholds stay case by case (D9) |
 | **Model non-deterministic reaction** | ❌ | every gate compares values, not distributions |
 | **Hold live state across a swap** | ❌ | canary works *because* the target is stateless |
 | **Many targets in parallel** | ❌ | one contract per cycle; `Workspace.cloud` is a single slot (`DevOps` already holds one `ServeCloud` per contract) |
 | **Catch emergent misbehaviour** | ❌ | every actor can pass locally while the system oscillates |
 
 Six gaps, five new components — the sixth ("know the model is wrong") is wiring, not a
-component: Phase B connects prediction error to the trigger shape that already exists.
+component: Phase B connected prediction error to the trigger shape that already existed.
 None of this is an engine rewrite.
 
 ---
@@ -74,7 +69,8 @@ None of this is an engine rewrite.
 
 ### E1 — `Sensor` port (+ a clock)
 A dedicated port with two adapters: `EIASensor` (captures and reads observations)
-and `SimSensor` (replays supplied readings; scenario generation is still planned).
+and `SimSensor` (replays supplied readings, including seeded scenarios from
+`specs/scenarios.py`, OMNI-34).
 Paired with a `Clock` port so the twin can
 run in event time, not wall-clock.
 
@@ -233,7 +229,7 @@ Each phase ends in something runnable, in the style of the RUNBOOK levels.
 | Phase | Delivers | Milestone you can run |
 |---|---|---|
 | **A** | E1: `Sensor` + `Clock` ports, real + sim adapters, one domain (the California gasoline market, D0) | drive the twin from a recorded trace *and* from a generated scenario; prediction error computed, nothing acts on it |
-| **B** | prediction error as trigger | a **sustained model-error breach** starts a cycle, exactly as a sustained SLO breach does today — reuses the existing monitor/brake shape; the error series lands in the Telemetry port + SelfModel, the same home as the SLO metrics it mirrors |
+| **B** | prediction error as trigger | a **sustained model-error breach** starts a cycle, exactly as a sustained SLO breach does today — reuses the existing monitor/brake shape; the error series is kept in the episodic store (`sis/error_series.py`, see D9) |
 | **C** | E2: the determinism axis + distributional comparators | one actor's reaction model passes/fails on calibration + skill + invariants, against a held-out split it never sees |
 | **D** | E4: per-actor slots | two modelled actors improving independently on one engine; roll one back without touching the other |
 | **E** | E3: stateful swap | swap a live actor's model version under load, state preserved, nothing else restarts |
@@ -730,14 +726,17 @@ series with different anchor days, plus monthly and five-minute ones. The second
 application, Iowa's spirits supply chain, is filed as
 [OMNI-39](https://olafzumpe.atlassian.net/browse/OMNI-39).
 
-**The first gated contract is the PADD 5 inventory twin** (decided with Olaf 2026-10-13
-and 2026-10-15, [OMNI-163](https://olafzumpe.atlassian.net/browse/OMNI-163)). The backtest
-gate asks whether a candidate reproduces recorded reality within a tolerance, and its
-comparator sees only the answer and the record. A balance over West Coast gasoline
-stocks and flows can reproduce next week's stock closely; a price forecaster cannot, and
-persistence would fail its own exam in the jump week of autumn 2022. PADD 5 is mostly
-closed (about 16% of its supply comes from outside, against about 77% for PADD 1), so
-little of the balance is left unexplained. The sensor itself stays outside the loop's
-reach (§7: sensors are not SOFT targets); the twin is the target. So the California
-price fixture (OMNI-35) is recorded first, as data the persistence baseline's error is
-computed on (OMNI-36), and is not a gate for it.
+**The first gated contract is a price forecaster, `ca_price_wholesale`**
+([OMNI-163](https://olafzumpe.atlassian.net/browse/OMNI-163)). It was first planned as a
+PADD 5 inventory balance (2026-10-13 and 2026-10-15), on the argument that a price
+forecaster cannot pass a tolerance backtest: persistence would fail its own exam in the
+jump week of autumn 2022. It was re-scoped to price on 2026-10-30 because a skill check
+answers that objection. A per-week tolerance cannot separate a good forecast from
+persistence, since both miss the jump week alike; `BacktestSkill` asks the question that
+does: is the candidate's mean absolute error over the held-out weeks far enough below
+persistence's, run on the same weeks in the trusted harness?
+That judges what the twin is for, forecasting, on the series the project already
+records. The LA spot price it reads as input is licensed, so its fixture is private
+([SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md)). The sensor itself stays outside the loop's
+reach (§7: sensors are not SOFT targets); the twin is the target. A retrain must also
+beat the merged twin it replaces (OMNI-237).

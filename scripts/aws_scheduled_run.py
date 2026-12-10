@@ -7,9 +7,11 @@ SSM plugin: start the stopped instance, start the loop on it in tmux with
 for a PR, stops by itself or runs past a wall-clock limit, wait for its S3
 sync, and stop the instance. The instance is stopped on every way out.
 
-The caller never handles the run's credentials: the box reads the Anthropic
+This script never handles the run's credentials: the box reads the Anthropic
 key from Secrets Manager with its instance role, inside the tmux session, as
-in step 5a. Nothing here prints a secret, and none reaches SSM's output.
+in step 5a. Nothing here prints a secret, and none reaches SSM's output. The
+caller's keys could still reach them: ``AWS-RunShellScript`` runs any command
+as root on the box, whose role reads the secret (L57, OMNI-249).
 
 Two ways to have a box (``--box``):
 
@@ -45,6 +47,7 @@ import os
 import pathlib
 import platform
 import re
+import signal
 import subprocess
 import sys
 import tempfile
@@ -392,6 +395,10 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
       | tee -a "$log"
   }}
   fetch_series
+  # What the bucket's series held is earlier runs' rows (OMNI-251).
+  poetry run python -m sis.artifact_sync mark {SERIES_PATH.rsplit("/", 1)[-1]} >/dev/null 2>&1 \\
+    || echo "[scheduled] scored series: its fetched rows are not marked as earlier runs'" \\
+      | tee -a "$log"
   capture_trace
   keep_series
 fi
@@ -409,6 +416,9 @@ def runner_script(cfg: RunConfig) -> str:
     if cfg.breaker_threshold is not None:
         flags += f" --brakes-breaker-threshold {cfg.breaker_threshold}"
     flags += f" --loop --loop-max-cycles {cfg.max_cycles}"
+    # Phase B on the box (OMNI-242): a cycle starts only on a sustained model
+    # error, and the run ends at the first tick that starts nothing.
+    flags += " --loop-trigger model-error --loop-stop-when-idle true"
     start, end = start_marker(cfg.run_id), exit_marker(cfg.run_id)
     fetch = (private_fixture_lines(cfg.contract, end) + history_lines(end)
              + trace_lines(cfg.run_id, cfg.contract))
@@ -418,7 +428,16 @@ set -o pipefail
 cd ~/omnibase || exit 1
 mkdir -p runtime
 log=runtime/loop.log
+# The run starts here, before the capture appends (OMNI-251): run.json counts
+# from this mark. A release without the command leaves the loop's own start.
+if poetry run python -m sis.artifact_sync mark >/dev/null 2>"$HOME/.sis-mark.err"; then
+  marked="run start marked"
+else
+  marked="run start not marked ($(tail -n 1 "$HOME/.sis-mark.err" | tail -c 200));\
+ run.json counts from the loop's start"
+fi
 echo "{start} $(date -u +%FT%TZ) $(git describe --tags --always --dirty)" | tee -a "$log"
+echo "[scheduled] $marked" | tee -a "$log"
 export SIS_ENV=aws SIS_ADAPTERS=real SIS_AWS_SECRET_ID={cfg.secret_id}
 export SIS_SANDBOX=docker SIS_PROPOSER=claude
 export SIS_BUDGET_USD={cfg.budget_usd:.2f}
@@ -612,6 +631,22 @@ def summary_lines(text: str, limit: int = 60) -> list[str]:
 
 class Refused(RuntimeError):
     """The run did not start, and nothing was changed."""
+
+
+class Terminated(Exception):
+    """This process was told to stop (SIGTERM): wind the run down, take the box down."""
+
+
+def _on_sigterm(signum: int, frame: object) -> None:
+    # Once: a second SIGTERM while the box comes down must not cut that short.
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    raise Terminated("SIGTERM")
+
+
+def trap_sigterm() -> None:
+    """Turn SIGTERM into :class:`Terminated`, so :func:`run_once` still stops the
+    loop, waits for its sync and takes the box down (OMNI-266)."""
+    signal.signal(signal.SIGTERM, _on_sigterm)
 
 
 class Box:
@@ -914,11 +949,59 @@ class Outcome:
     gone_word: str = "stopped"
 
 
+# Log polls that may fail in a row before the watch gives up (OMNI-266): an SSM
+# call can fail for a moment (throttling, a dropped connection) mid-run.
+POLL_RETRIES = 5
+# After SIGTERM: how long the loop gets to finish its cycle and sync its logs.
+TERM_GRACE_S = 180.0
+
+
+def _poll(box: Box, run_id: str, say: Callable[[str], None], poll_s: float) -> str:
+    """The loop's log, the poll retried up to :data:`POLL_RETRIES` times in a row."""
+    for attempt in range(1, POLL_RETRIES + 1):
+        try:
+            return box.run(tail_commands(run_id), timeout_s=60)[1]
+        except Terminated:
+            raise
+        except Exception as exc:  # noqa: BLE001 - retried, then raised with its cause
+            if attempt == POLL_RETRIES:
+                raise RuntimeError(f"the log poll failed {attempt} times in a row: "
+                                   f"{type(exc).__name__}: {exc}") from exc
+            say(f"[scheduled] log poll failed ({type(exc).__name__}), retrying")
+            box.sleep(poll_s)
+    raise AssertionError("unreachable")
+
+
+def _wind_down(box: Box, cfg: RunConfig, out: Outcome, *, grace_s: float, poll_s: float,
+               say: Callable[[str], None]) -> None:
+    """On SIGTERM: stop the loop as step 6 does, and wait up to *grace_s* for it to
+    exit, which is when its logs are synced. Never raises: the box comes down next."""
+    try:
+        if not out.interrupted:
+            box.run(interrupt_commands(), timeout_s=60)
+            out.interrupted = True
+        waited = 0.0
+        while waited < grace_s:
+            box.sleep(poll_s)
+            waited += poll_s
+            out.state = read_log(_poll(box, cfg.run_id, say, poll_s), cfg.run_id)
+            if out.state.phase is Phase.EXITED:
+                return
+        out.abandoned = True
+    except Exception as exc:  # noqa: BLE001 - reported; the box is taken down regardless
+        say(f"[scheduled] could not wind the loop down: {type(exc).__name__}: {exc}")
+
+
 def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float = 900,
              poll_s: float = 60, clock: Callable[[], float] = time.monotonic,
              say: Callable[[str], None] = print,
-             lifecycle: Lifecycle | None = None) -> Outcome:
-    """Bring the box up, run the loop, stop the loop, take the box down: always the last."""
+             lifecycle: Lifecycle | None = None, term_grace_s: float = TERM_GRACE_S) -> Outcome:
+    """Bring the box up, run the loop, stop the loop, take the box down: always the last.
+
+    A transient failure to read the log is retried (:data:`POLL_RETRIES`). On
+    :class:`Terminated` (SIGTERM, see :func:`trap_sigterm`) a started loop is
+    stopped and given *term_grace_s* to sync before the box is taken down.
+    """
     life = lifecycle or StoppedBox()
     out = Outcome(gone_word=life.gone_word)
     life.check(box)   # Refused here leaves everything as it was, the box untouched
@@ -937,7 +1020,7 @@ def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float 
         text = ""
         while True:
             box.sleep(poll_s)
-            _, text = box.run(tail_commands(cfg.run_id), timeout_s=60)
+            text = _poll(box, cfg.run_id, say, poll_s)
             out.state = read_log(text, cfg.run_id)
             elapsed = clock() - began
             action = next_action(out.state, elapsed_s=elapsed, limit_s=limit_s,
@@ -954,6 +1037,12 @@ def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float 
                 box.run(interrupt_commands(), timeout_s=60)
                 out.interrupted, interrupted_at = True, elapsed
         out.lines = summary_lines(log_tail(text))
+        return out
+    except Terminated as exc:
+        out.error = f"terminated ({exc}) before the run finished"
+        say(f"[scheduled] {exc}: stopping the loop and taking the box down")
+        if out.started:
+            _wind_down(box, cfg, out, grace_s=term_grace_s, poll_s=min(poll_s, 15.0), say=say)
         return out
     except Exception as exc:  # noqa: BLE001 - reported, and the box is still stopped below
         out.error = f"{type(exc).__name__}: {exc}"
@@ -1049,6 +1138,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             bucket = args.bucket or f"{args.name}-artifacts-{_account(args.region)}"
             binary = args.tofu or install_tofu(pathlib.Path.home() / ".cache" / "sis")
             life = EphemeralBox(Tofu(binary, box_vars, bucket))
+        trap_sigterm()
         try:
             out = run_once(box, cfg, limit_s=args.limit_minutes * 60, lifecycle=life)
         except Refused as exc:

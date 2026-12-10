@@ -65,7 +65,12 @@ touch the code a rule is about. History (what changed when) belongs in
   that share no week, reset on firing: a window overlapping the last one
   counted, such as an outlier still inside it or an unchanged window ticked
   again, adds nothing, OMNI-221) and a minimum of scored weeks; skipped weeks never count,
-  and every threshold is an argument, per actor. The series they judge is kept
+  and every threshold is an argument, per actor. A week the predictor failed
+  (raised, timed out, answered no number) is not a skipped week (OMNI-265): the
+  series keeps it as a row with no prediction, asked again after each capture,
+  and a window failed on at least half the weeks asked, over at least the
+  minimum, is over the error budget, so a twin that starts crashing cannot sit
+  behind its last healthy weeks. The series they judge is kept
   after each capture (OMNI-198, `sis/error_series.py`, STRICT): each week
   scored once per predictor version, appended to the episodic store, a later
   vintage of an actual a revision row, never an overwrite; `as_steps` turns it
@@ -88,8 +93,11 @@ touch the code a rule is about. History (what changed when) belongs in
   --model-error-breach-weeks 4 --model-error-window-weeks 2
   --model-error-min-weeks 2`. **Leave it alone** once the model is good: a
   loose budget and a long breach, e.g. `--model-error-mae-budget 0.30
-  --model-error-breach-weeks 12`. A restarted loop acts once more on a
-  firing that still stands, since it cannot know an earlier process did.
+  --model-error-breach-weeks 12`. A firing is acted on once, also across
+  boxes (OMNI-252): each retrain's record names the firings it acted on
+  (`trigger@window end`, `trigger_firings`), and a new process seeds the
+  trigger with those on the same basis since the last futility reset. A new
+  input or a reset makes a firing that still stands worth one more retrain.
   **The real sensor is `EIASensor`** (OMNI-33, `sis/adapters_real.py`): EIA's
   bulk file `PET.zip` (no key), five weekly series (PADD 5 gasoline stocks;
   California, Los Angeles, San Francisco and US retail prices) and, since
@@ -187,6 +195,12 @@ touch the code a rule is about. History (what changed when) belongs in
   host-side file; sandbox containers run with `--log-driver none`, so docker
   keeps no copy either (OMNI-156, H11). The Serve canary's
   replicas serve through it too (OMNI-48).
+  **What a sandbox can write is bounded** (OMNI-245, OMNI-259): every gate
+  and harness keeps at most 4 MiB of each output stream; in docker the exam
+  is read-only and the only writable place is a 256 MiB tmpfs scratch, never
+  the host's disk; a timeout kills the whole process group, grandchildren
+  included. A candidate that floods the SLO gate's stdout fails that gate
+  (`slo_error`), it is not a harness fault.
   **`develop` is a running platform** (OMNI-133, `sis/develop_platform.py`,
   `canary.develop_blue_green`, off by default, `--loop` and Class 1 only).
   Blue is the base branch's head in a sandbox worker; each merge the loop
@@ -218,12 +232,15 @@ touch the code a rule is about. History (what changed when) belongs in
     (alternating order, seeded, never reused — a replayed workload rewarded
     `functools.cache`, not speed), plus each `BENCH_INPUTS` entry timed at most once
     for shape coverage. **The samples are split over five short runs, each
-    on a fresh pair of workers** (OMNI-223, M40 fixed 2026-12-02;
+    on a fresh pair of workers** (OMNI-223, M40;
     `gauntlet._BENCH_RUNS`): a bias that lasts a worker's whole life (code
     and memory layout, hash seed, the core it lands on) moved one run's ratio
     by up to 0.33, and one run's paired bootstrap cannot see it, so a
     candidate 13% slower measured 0.85 in one run in eight and was accepted.
     Odd runs give each side the other's CPU and start with the other side.
+    The pair that checked correctness and sized the batches times nothing:
+    the first run gets a fresh pair too, and no pair starts after the gate's
+    deadline (OMNI-261).
     Each run scores **total cost** — `sum(candidate)/sum(baseline)`
     (`gauntlet.run_score`) — never a per-input median (a candidate fast on
     typical inputs and 4x slower on large ones passed a median rule while ~2x
@@ -236,14 +253,16 @@ touch the code a rule is about. History (what changed when) belongs in
     candidate that *looks* faster, and neutral like a no-op at both the SWE
     and QA stage (`episodic.neutral_status`: no bug, no breaker increment,
     spend recorded). **The candidate never shares a process with the clock,
-    the reference or the verdict** (OMNI-45, H2 fixed 2026-09-29): candidate and
+    the reference or the verdict** (OMNI-45, H2): candidate and
     baseline each run in a `SandboxWorker`, the oracle runs on the host from
     `specs/`, and every exchange is timed on the host and decoded from JSON.
     Exchanges carry a batch of fresh inputs, sized by time so the baseline's
     batch takes ~20 pipe round trips (`_WINDOW_OVER_ROUND_TRIP`; ~20 µs a round
-    trip in the subprocess sandbox, ~350 µs in docker on a Mac). **No input
+    trip in the subprocess sandbox, ~350 µs in docker on a Mac). The round
+    trip is the median of the baseline's empty exchanges only, so the
+    candidate cannot steer the batch size (OMNI-261). **No input
     is timed twice, and none is timed after a worker has met it** (OMNI-152,
-    H7 fixed 2026-10-08; `gauntlet._UnusedInputs`, `gauntlet._timed_work`):
+    H7; `gauntlet._UnusedInputs`, `gauntlet._timed_work`):
     not in another timed batch, a sizing exchange or `BENCH_INPUTS`, and not
     after the candidate met it in the differential phase. Inputs are compared
     with `==`, at least as coarsely as a cache could key them. A fresh draw
@@ -255,8 +274,7 @@ touch the code a rule is about. History (what changed when) belongs in
     reason). A range that cannot give every sample one unused input is the
     exam's fault, a `harness:` verdict that pages a human: with 300
     differential trials, a range under about 300 values.
-    **A timed batch runs no Python per call in the worker** (OMNI-153, H8
-    fixed 2026-10-08). The worker's loop is trusted code in the candidate's
+    **A timed batch runs no Python per call in the worker** (OMNI-153, H8). The worker's loop is trusted code in the candidate's
     interpreter, so whatever it did once per call the candidate could make
     cheaper for its own worker: the same algorithm plus a patched `json.dumps`
     measured 0.78. Now the loop decodes the request, runs the calls through
@@ -266,7 +284,7 @@ touch the code a rule is about. History (what changed when) belongs in
     timed path. The loop's per-call cost is ~0.17 µs (was 1.24). It cannot be
     amortised and dilutes a gain rather than invents one, so differences well
     under a µs are resolved poorly — accepted. **Each benchmark worker has
-    one CPU, and a different one** (OMNI-154, H9 fixed 2026-10-08). The clock
+    one CPU, and a different one** (OMNI-154, H9). The clock
     is a wall clock and a batch is many calls, so a candidate that took over
     its worker's loop spread the batch over several cores: the same algorithm
     measured 0.50, and 0.76 to 0.81 in docker's two CPUs. In docker each
@@ -290,8 +308,8 @@ touch the code a rule is about. History (what changed when) belongs in
     interface → acceptance → invariant gate → backtest gate → SLO gate. No
     no-op (nothing to be identical to) and no differential/benchmark (no
     reference exists, and "faster" isn't what makes a feature correct).
-    **The loop builds one** (OMNI-147; `--contract roman`, the only one
-    shipped). The feature is done at its first step that passes every gate:
+    **The loop builds one** (OMNI-147; `--contract roman`, or a forecasting
+    contract such as `ca_price_wholesale`). The feature is done at its first step that passes every gate:
     that step is committed and the PR (`Build <contract>: 1 step`) opens at
     once. Rejected attempts are notes on the feature even before it has a
     branch, so the next prompt carries every reason. The prompt is built
@@ -301,15 +319,23 @@ touch the code a rule is about. History (what changed when) belongs in
     next cycle, before anything is planned (OMNI-149): passing, it is the
     neutral `no_gain` ("already built"), filing nothing, so the loop's
     convergence stop ends the run; failing (its spec changed), the
-    reason starts a rebuild. No timings anywhere, and `--canary serve` is
+    reason starts a rebuild. A cycle the model-error trigger started is a
+    retrain (OMNI-237): it skips that check, the SWE proposes from the merged
+    module, and a proposal that differs from it at most in trailing whitespace
+    is `noop` ("no change"), judged by no gate, in a review's revision too
+    (OMNI-253). No timings anywhere, and `--canary serve` is
     refused for a Class-2 contract.
   - **SLO gate** (`sis/slo.py`, OMNI-24): an optional latency *budget* from
     the spec (`FeatureContract.slo = DomainSLO(...)`), explicitly **not** a
     correctness gate — it runs last, only on an already-correct candidate, and
     rejects under its own reject gate `slo` ("correct but over budget"). Fixed
     workload (literal `inputs` or a named `workload` function in the
-    contract's oracle), best of up to `max_repeats` per input stopping at the
-    first run under budget, nearest-rank percentile vs the budget. The CEO
+    contract's oracle), best of up to `max_repeats` rounds, stopping once every
+    input has a run under budget, nearest-rank percentile vs the budget. **No
+    input is timed twice in one process** (OMNI-86): each round is a fresh
+    sandbox process with a fresh scratch, times each distinct input once with
+    no warm-up call, and starts the workload at the next input, so a cache the
+    candidate keeps never answers a timed call. The CEO
     counts an `slo` rejection at `brakes.slo_failure_weight` (default 0.5)
     toward the consecutive-failure breaker; a candidate that *raises* on the
     workload is `slo_error` and counts in full. Class 1 has no SLO — its
@@ -328,7 +354,16 @@ touch the code a rule is about. History (what changed when) belongs in
     on its own copy of the arguments, and a rejection shows neither error (M31).
     Nor anything the candidate wrote on a held-out episode: its exception's
     message and class name are replaced by a fixed sentence (OMNI-236, H14).
-    Its first user is `ca_price_wholesale` (OMNI-163): next week's California
+    **A retrain must also beat the model it would replace** (OMNI-237): on a
+    model-error cycle the SWE passes the merged module to `validate` as
+    `incumbent_source`, and the candidate's held-out error must be strictly
+    below the incumbent's on the same episodes. The incumbent runs in a sandbox
+    worker of its own, never in the harness; a worker that will not start, or
+    an episode it answers with no number (raised, timed out, not a number), is
+    scored as the baseline's answer, so a broken incumbent is never the
+    candidate's fault. The rejection shows neither error. The incumbent always
+    runs on a retrain, so a tie loses (OMNI-253), and QA's re-run of the
+    gauntlet passes it too. Its first user is `ca_price_wholesale` (OMNI-163): next week's California
     price from the LA spot price, stocks and the season, judged on every week
     from 2020 (each within 15%, and a mean absolute error at least 10% below
     persistence's). Its fixture is private, so the contract is registered only
@@ -369,7 +404,8 @@ touch the code a rule is about. History (what changed when) belongs in
     the next, or the window's now) is at most `1 - brakes.futility_min_improvement`
     of the error that started it. `brakes.futility_retrains` non-improving ones
     in a row stop the trigger for that contract: a `futile_stopped` record, one
-    WARNING page naming the weeks with the largest errors, and no further
+    WARNING page naming the weeks with the largest errors (the contract's
+    most recently scored predictor's), and no further
     retrain, so no spend. An improving retrain resets the count; so does a new
     basis (a new input) or `sis.admin reset-futility --contract <name> --reason
     "..."`. It is not the breaker: it trips nothing, and the breaker still
@@ -378,7 +414,15 @@ touch the code a rule is about. History (what changed when) belongs in
     The wiring is `loop.RetrainBrake` (OMNI-231): `main.py --loop --loop-trigger
     model-error` asks it before each firing starts a cycle (a refused firing
     starts nothing and sends no error-budget page, since the stop has paged) and
-    records each cycle that ran through `serve(after_cycle=...)`. The basis is
+    records each retrain whose proposal came back through
+    `serve(after_cycle=...)`, under the cycle's own id (OMNI-255); a refused
+    cycle or a proposer error retrained nothing and is not counted (OMNI-237,
+    OMNI-254), so the firing stands for the next box. A retrain a cycle left
+    open (`review_requested`, `rolled_back`, `feature_step`) goes on at the
+    next tick as the same retrain (`RetrainBrake.resume`, OMNI-256): no new
+    record, page or futility check, so a weekly run that stops when idle still
+    revises or tries again within `--loop-max-cycles`. Over budget, the
+    trigger is not asked at all (OMNI-257): it would page that a cycle starts. The basis is
     the contract's training split, its span and series (`loop.futility_basis`),
     so a rotation or a new input series starts a fresh count.
   - **A held-out set is replaced only by weeks no candidate has seen judged**
@@ -455,8 +499,9 @@ touch the code a rule is about. History (what changed when) belongs in
     JSON crosses (a returned tuple becomes a list; an argument JSON cannot carry
     is `NotWireable`, the exam's fault). The acceptance tests' own
     `target.<name>` references are served too (`_names_the_tests_use`). **The
-    SLO gate** still runs its candidate in-process; no shipped contract declares
-    an SLO yet (L42, OMNI-86).
+    SLO gate** still runs its candidate in the timing process, by design: it
+    times one call at a time, and no input is timed twice there (OMNI-86). No
+    shipped contract declares an SLO yet.
   - **No feature PR opens without the agent's own approving review**
     (OMNI-131, `sis/review.py`). Deterministic rules always run (a SOFT
     target; against the base, no new import off an allowlist, I/O call or
@@ -466,6 +511,13 @@ touch the code a rule is about. History (what changed when) belongs in
     head back for a revision judged against the base (neutral
     `review_requested`); after `loop.review_max_rounds` the feature is given
     up as a counted `review:` failure. See `docs/STAGED_DELIVERY.md`.
+    **The rules are hygiene, not the execution boundary** (OMNI-258): they
+    keep the easy routes to I/O (an off-list import, a module re-exported
+    under another name, reflection with a computed, private or splatted name,
+    a module bound to a new name, a `ZoneInfo` key that is a path) out of a
+    human's queue. Python offers more routes than a static check can list;
+    what stops generated code at run time is the docker sandbox. A new bypass
+    is closed when it is cheap to, not chased.
   - Every gate ends in a human PR. Generated code MUST be fully typed. What
     counts as correct/better is per-target — see `sis/contract.py`.
 - **Change-authorization policy (`sis/policy.py`) — what the loop may rewrite:**
@@ -494,7 +546,9 @@ touch the code a rule is about. History (what changed when) belongs in
     itself lives in `sis/roles.py`, which is only STRICT; see KNOWN_ISSUES
     L43), settings/secrets, **the configuration
     (`sis/config.py` + `config.yml`, OMNI-27)**, the adapters,
-    `Dockerfile.gauntlet`, and the policy itself.
+    what a Serve replica runs and with which environment (`sis/serve_cloud.py`,
+    `sis/serving.py`, OMNI-243), `Dockerfile.gauntlet` and its
+    `gauntlet-requirements.txt` (OMNI-83), and the policy itself.
   - STRICT (off-limits unless `policy.allow_strict_changes` /
     `SIS_ALLOW_STRICT_CHANGES=1`, then needs human approval + justification +
     passing checks): all other engine code.
@@ -544,10 +598,13 @@ touch the code a rule is about. History (what changed when) belongs in
   **Spend is reserved and saved before it is spent** (OMNI-157, H12): after
   the budget gate the CEO reserves the cycle's estimate, and the state is
   saved before the cycle goes on; the outcome replaces the reservation with
-  the real cost. The estimate (`org.DEFAULT_ESTIMATE_USD`) must cover a
+  the real cost. The floor (`org.DEFAULT_ESTIMATE_USD`) must cover a
   proposal and its review both run to their token limits
   (`proposer.output_limit`, `review.MAX_TOKENS`) on the default model; a test
-  pins it, so raising a limit means raising the estimate (OMNI-218). A
+  pins it (OMNI-218). A real proposer reserves the larger of the floor and
+  that worst case priced for the configured model and `output_limit`
+  (`org.proposal_estimate_usd`, OMNI-268), so a dearer model or a raised
+  limit reserves what it may spend. A
   workbench cycle reserves more (`org.reserved_usd`); the loop's poll checks
   the same figure, and a refused cycle ends the run with one page (OMNI-240).
   **A cut-off proposal is retried once, reserved like a cycle of its own**
@@ -566,13 +623,19 @@ touch the code a rule is about. History (what changed when) belongs in
   higher version, checking and writing under one lock (jsonl) or transaction
   (DuckDB).
   **An exception inside a cycle is an outcome, and its spend is charged**
-  (OMNI-55, M16 fixed 2026-10-08). The cost of a proposal used to reach the
+  (OMNI-55, M16). The cost of a proposal used to reach the
   driver only in `SWE.implement`'s return value, so a 403 at `open_pr` lost
   it: the cap never saw it and `--loop` died. Now the SWE's step never leaves
   by raising once a proposal was asked for; it returns the cost with the
   error. An error the proposer's own call raised (a rejected key, a rate
   limit) is labelled "in the proposer, while asking for the proposal", not
-  "after the proposal" (OMNI-175). `org.run_cycle` records anything else that raises as status `error`:
+  "after the proposal" (OMNI-175). A model call that fails after it was sent
+  (a lost connection, a timeout, a stream broken midway) may have been billed
+  for tokens nobody saw, so `sis.llm` raises `LLMCallFailed` with the call's
+  worst case (every request byte as an input token at the cache-write rate,
+  plus the whole output limit) and the proposal, workbench turn or review
+  charges it (OMNI-267); a request refused with an HTTP error status cost
+  nothing and is charged nothing. `org.run_cycle` records anything else that raises as status `error`:
   charged, counted toward the breaker in full, a bug filed, a human paged, a
   canary set by that cycle retired. Only the refusals before any spend still
   raise, and a CEO that cannot be told: a loop that cannot reach its brakes
@@ -606,17 +669,20 @@ touch the code a rule is about. History (what changed when) belongs in
   `Co-Authored-By:`; emergency override: `git commit --no-verify`). A trailer, not
   free text like `[no-ticket]` — free text collides with prose *about* the marker
   (this hook's own commit needed to document it, which would otherwise trip the
-  bypass). Merge commits and `fixup!`/`squash!` commits are exempt. The hook is
-  client-side, so the `commit-lint` CI job below is its server-side backstop for
-  when it is bypassed or not enabled in a clone.
+  bypass). Merge commits and `fixup!`/`squash!`/`amend!` commits are exempt
+  locally, so they can be made and then squashed with `git rebase -i
+  --autosquash`. The hook is client-side, so the `commit-lint` CI job below is
+  its server-side backstop for when it is bypassed or not enabled in a clone;
+  it exempts merge commits only and fails a `fixup!`/`squash!`/`amend!` commit
+  that was pushed unsquashed, whatever its message holds.
 - CI (`.github/workflows/ci.yml`): `ruff` + `mypy --strict` + `pytest`. Runs on
-  every push to `main`/`develop` and on **any PR regardless of base** (OMNI-16,
-  fixed 2026-08-09) — the `pull_request` trigger used to filter on `[main,
+  every push to `main`/`develop` and on **any PR regardless of base** (OMNI-16) — the `pull_request` trigger used to filter on `[main,
   develop]`, which matches the PR's *base*, so a PR stacked on a feature branch
   skipped CI entirely and could merge looking green with zero verification
   (what happened to #67/#68). The required status-check context is `test`.
   **Layout (OMNI-60):** `changes` classifies the diff; `lint` (ruff + mypy),
-  `fast` (default pytest) and `serve` (`-m serve -n 0`) then run as parallel
+  `fast` (default pytest, then the `timing` tests serially), `serve` (`-m serve -n 0`) and `sandbox-docker`
+  (below) then run as parallel
   jobs, all skipped on a **docs-only PR** (only `.md`/`.svg`/`.png` —
   an allowlist, so anything else runs everything), which runs `docs`
   (`pytest -m docs`: the tests that read the repo's Markdown) instead. `test`
@@ -625,12 +691,19 @@ touch the code a rule is about. History (what changed when) belongs in
   `main`/`develop` always gets the full run. No `paths-ignore`: a skipped
   workflow never reports `test`, and the PR waits on it forever. Decisions in
   `scripts/ci_gate.py` (pure, `tests/test_ci_gate.py`); shape pinned by
-  `tests/test_test_layout.py`. **A test that reads repo Markdown must be
-  marked `docs`** — the layout test flags an unmarked one. Every job installs
+  `tests/test_test_layout.py`. **A test that reads repo Markdown, or a
+  committed `.svg`/`.png`, must be marked `docs`** — the layout test flags an
+  unmarked one (images since OMNI-268). Every job installs
   the `analytics` and `ui` groups (`.github/actions/setup`, OMNI-84): a test
   that `importorskip`s duckdb or panel would otherwise pass as skipped.
   `tests/test_ci_groups.py` fails when a test skips without a package only an
   uninstalled group brings.
+  **Docker sandbox (OMNI-247):** `sandbox-docker` builds `Dockerfile.gauntlet`
+  and runs `pytest -m docker -n 0 --require-docker`. A test that needs the
+  image is marked `docker` and calls `tests.conftest.skip_without_docker()`: it
+  skips on a laptop without the image and fails in that job, so the sandbox a
+  real proposer requires is exercised on every code PR. The layout test flags
+  an unmarked docker test or a private docker probe.
 - Commit-lint (`.github/workflows/commit-lint.yml`): every non-merge commit newly
   introduced by a PR needs an `OMNI-N` key or a `No-Ticket:` trailer — the
   server-side backstop for the Jira-key convention above, for when
@@ -650,7 +723,7 @@ touch the code a rule is about. History (what changed when) belongs in
 ## Operations in detail
 - Run a cycle: `poetry run python main.py` (in-memory, no creds).
 - Gates: `poetry run pytest` · `poetry run mypy --strict sis/ main.py scripts/` · `poetry run ruff check .`
-- **`pytest` defaults to `-m "not serve" -n auto`** (fast inner loop, ~50s,
+- **`pytest` defaults to `-m "not serve and not timing" -n auto`** (fast inner loop, ~50s,
   parallel): it deselects the Ray Serve integration tests
   (`test_live_canary.py`, `test_serve_cloud.py`, `test_serving.py`,
   `test_loadgen.py`, `test_loop_serve.py`, 63 tests), which stand up a real
@@ -659,11 +732,19 @@ touch the code a rule is about. History (what changed when) belongs in
   cluster and a port) before trusting a change touches Serve, or let CI run
   both halves, which it always does explicitly (`tests/test_test_layout.py`
   pins that it must, so the excluded half can never silently run nowhere).
+- **A test that runs a real benchmark is marked `timing`**
+  (OMNI-141). `-n auto` gives every xdist worker two benchmark workers, about
+  3x the CPUs, and a starved run widens the interval until a clear win or loss
+  reads `inconclusive` (L58, OMNI-274). The default run leaves them out; run
+  `poetry run pytest -m timing -n 0`, as CI's fast job does after its parallel
+  run. That includes a full cycle on a Class 1 contract, whose gauntlet runs
+  in a Ray actor. To find them, record where `benchmark_runs_decision` is
+  reached from the gauntlet (28 tests on 2026-12-09).
 - **Writing a Serve test: `deploy_canary` attaches green at
   `DEFAULT_CANARY_WEIGHT` (5%), not 0.** A test that asserts blue answered
   must `shift_traffic(v, 0.0)` first, or it fails one run in twenty.
   `test_promotion_makes_the_candidate_the_new_baseline` did exactly that
-  (`'green-answer' == [1, 2, 3]`, three CI failures, fixed 2026-09-26). It
+  (`'green-answer' == [1, 2, 3]`, three CI failures). It
   looked like a replica race after a redeploy, but Ray's replica logs show
   the failing request going to green through the router that had just
   attached it — check those logs before adding a wait.
@@ -684,8 +765,10 @@ touch the code a rule is about. History (what changed when) belongs in
   toggle between what was published by then and everything. What to show is
   pure (`sis/twin_view.py`); `sis/viewer.py` only loads and draws. It is
   read-only and never reaches Ray (pinned by `tests/test_viewer.py`), asks
-  the predictor in a sandbox worker, and is served under the console's
-  `frontend.*` rules on the console's port plus one. Reach it as
+  the predictor in a sandbox worker (docker whenever docker and the image
+  are there, unless `SIS_SANDBOX=subprocess` is set; it warns when the
+  predictor runs in the subprocess sandbox, OMNI-269), and is served under
+  the console's `frontend.*` rules on the console's port plus one. Reach it as
   `localhost`, not `127.0.0.1`: Bokeh's websocket refuses the other origin.
 - **Configuration is one file: `config.yml`** (OMNI-27), generated from the
   schema in `sis/config.py` — every key with its default, doc, env var, and CLI
@@ -721,6 +804,13 @@ touch the code a rule is about. History (what changed when) belongs in
   --reason "..."` (OMNI-61) — acts on the live CEO, audited to
   `runtime/operator_audit.jsonl`. `pause` idles the loop without tripping anything.
 - Docker sandbox image: `docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .`
+  It installs the gate tools (mypy, pytest, hypothesis and what they need) from
+  `gauntlet-requirements.txt`, hash-locked from `poetry.lock` (OMNI-83). After
+  `poetry lock` moves one of them, run `poetry run python
+  scripts/gauntlet_requirements.py` (`tests/test_gauntlet_requirements.py` fails
+  until you do) and rebuild the image. The image carries the file's sha256 as
+  a label (`gauntlet.IMAGE_PIN_LABEL`), and `gauntlet.ensure_sandbox_ready`
+  refuses an image built from other pins, or from none.
 - Confluence specs/docs live in the **"Software Development" (SD)** space (Atlassian MCP,
   cloudId `760ca470-0091-4601-9704-a56633b5e9b6`): Architecture, Validation Gauntlet,
   Codebase Guide, Guardrails & Operations, Milestone Roadmap, Risks & Next Steps.
@@ -739,7 +829,8 @@ touch the code a rule is about. History (what changed when) belongs in
 
 **Before trusting a gauntlet verdict:** every gate but SLO judges its candidate
 from outside the candidate's process (H2, M8), and the exam files are protected
-(M9). **The SLO gate still runs its candidate in-process** (L42,
+(M9). **The SLO gate runs its candidate in the timing process** (one fresh
+process per round, no input timed twice there,
 [OMNI-86](https://olafzumpe.atlassian.net/browse/OMNI-86)); no shipped contract
 declares an SLO yet. The Serve canary serves its candidate from a sandbox
 worker (OMNI-48), but `--canary serve` is still refused with any non-stub
@@ -765,17 +856,19 @@ and resolved alike, and `tests/test_known_issues.py` fails on an entry without
 one. File the ticket first, then the entry; when it is fixed, move it to
 "Resolved" and add a line to `CHANGELOG.md`.
 
-**Tests.** `poetry run pytest` runs the fast half, the serve half runs
-separately ("Operations in detail" above), and CI runs both. The suite
+**Tests.** `poetry run pytest` runs the fast half; the serve and timing halves run
+separately ("Operations in detail" above), and CI runs all three. The suite
 ignores your shell's `SIS_*` variables, Anthropic key and AWS credentials
 (OMNI-59, `tests/conftest.py`); a test that needs a real backend asks for the
 `real_env` fixture. No count is kept here: CI's is the one that matters, and a hand-kept one drifted.
 **Known test flakes**: re-run, then file or update the ticket; never call a
 failure environment noise.
-- Open: L58 (`test_fast_on_typical_inputs_but_slower_in_total_is_rejected`,
-  OMNI-141) and L59 (`test_a_feature_is_planned_once_and_carried_on_after_a_restart`,
-  OMNI-174), each seen once under `-n auto`. L69 (OMNI-186) is fixed: those
-  tests build `roman` now, which has no benchmark.
+- Open: L59 (`test_a_feature_is_planned_once_and_carried_on_after_a_restart`,
+  OMNI-174), seen once under `-n auto`; its cycles run real benchmarks, so it
+  is `timing` now too. L69 (OMNI-186) is fixed: those
+  tests build `roman` now, which has no benchmark. L58 (OMNI-141) and
+  OMNI-274 are fixed: benchmark-judged tests are marked `timing` and run
+  serially.
 - `test_correct_but_not_faster_is_rejected` and
   `test_a_candidate_that_breaks_the_clock_breaks_only_its_own` are **not**
   test-only: before the benchmark decided over runs on fresh workers
@@ -803,6 +896,14 @@ in `CHANGELOG.md`):
   Deliberately not in `bootstrap()`, which tools that never start a cycle also
   call. The real GitHub adapter also keeps the pending PR in the episodic
   state, checked at boot (OMNI-126).
+- **It closes a PR it did not verify** (OMNI-70): a cycle that ends
+  `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
+  PR with a comment giving the outcome (`org.close_unverified_pr`,
+  `VersionControl.close_pr`), so the next start does not hold on it. Closing
+  never merges; a person can reopen the PR. The adapters refuse to close a PR
+  outside the loop's `feature/` branches. An `error` outcome leaves its PR
+  open for a person. A failed close is a warning, and the hold above still
+  catches the PR.
 - **A feature is planned once and survives a restart** (OMNI-135): its spec
   page, epic and story are reused until its PR opens (`CTO.open_plan`). Each
   step's commit carries trailers (`feature.step_message`), and a restarted
@@ -816,7 +917,9 @@ in `CHANGELOG.md`):
   benchmark is neutral too but resets that count (OMNI-145).
 - **The run's dataset syncs itself** (OMNI-140, `sis/artifact_sync.py`) every
   `loop.artifact_sync_every` cycles and when the loop stops for any reason;
-  a failed sync warns and never stops the loop. Only `--loop` syncs. On AWS
+  a failed sync warns and never stops the loop. Only `--loop` syncs, and it
+  names its folder before the first cycle, so a hand sync after a killed loop
+  aims at it rather than a new folder (OMNI-143). On AWS
   the loop runs inside tmux and tees `runtime/loop.log` (OMNI-139), and
   SIGHUP is a graceful stop like SIGTERM.
 - **The Serve canary**: Ray Serve has no weighted split, so `CanaryRouter`

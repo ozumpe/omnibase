@@ -63,11 +63,12 @@ committed, so anything in it is public by construction.
 
 from __future__ import annotations
 
+import difflib
 import json
 import math
 import os
 import unicodedata
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -413,6 +414,13 @@ SCHEMA: tuple[Key, ...] = (
         "Cycles between syncs of the run's episodic log, audit and console log to "
         "adapters.artifacts_bucket; a killed process or a replaced box loses at "
         "most this many. 0 syncs only when the loop stops (OMNI-140)."),
+
+    Key("loop", "stop_when_idle", ConfigTier.SOFT, Kind.BOOL, False,
+        "SIS_LOOP_STOP_WHEN_IDLE",
+        "Stop the loop at the first tick that starts no cycle (an operator's "
+        "pause still idles): a batch run, such as the weekly AWS run with the "
+        "model-error trigger, ends instead of polling for a breach that may be "
+        "weeks away (OMNI-242). Off: the loop idles and polls every interval."),
 
     # What starts a cycle in --loop mode (OMNI-197). Strict, unlike the pacing
     # above: the model-error trigger decides when LLM budget is spent.
@@ -762,29 +770,50 @@ def reset_config_cache() -> None:
 _CLI_OVERRIDES: dict[str, Any] = {}
 
 
-def parse_cli(argv: list[str]) -> dict[str, Any]:
-    """Extract ``--section-name value`` overrides from *argv*.
+def parse_cli(argv: list[str], own: Collection[str] | None = None) -> dict[str, Any]:
+    """Extract ``--section-name value`` (or ``--section-name=value``) overrides from *argv*.
 
     Every schema key gets a flag for free, plus the two aliases that predate
-    this module (``--contract``, ``--canary``). Unknown arguments are left
-    alone: the caller owns mode flags like ``--loop``.
+    this module (``--contract``, ``--canary``).
 
-    A flag with nothing after it raises rather than swallowing the next flag as
-    its value, which is how ``main.py``'s hand-rolled parser behaved and is
-    worth keeping.
+    *own* names the caller's mode flags (``--loop``, ``--show-config``). Given
+    it, any other argument is refused with the nearest flag's name: a
+    mistyped ``--brakes-budget-us 0.05`` used to be skipped and the run went
+    on with the default (OMNI-271). Without it, unknown arguments are left for
+    a caller that parses them itself.
+
+    A flag with nothing after it, or another flag after it, raises rather than
+    swallowing the next flag as its value, which is how ``main.py``'s
+    hand-rolled parser behaved and is worth keeping.
     """
     out: dict[str, Any] = {}
     index = 0
     while index < len(argv):
-        key = _BY_FLAG.get(argv[index])
+        arg = argv[index]
+        flag, joined, inline = arg.partition("=") if arg.startswith("--") else (arg, "", "")
+        key = _BY_FLAG.get(flag)
         if key is None:
+            if own is not None and arg not in own:
+                raise SystemExit(_unknown_flag(arg, own))
             index += 1
             continue
-        if index + 1 >= len(argv):
-            raise SystemExit(f"{argv[index]} needs a value")
-        out[key.path] = parse_value(key, argv[index + 1], Source.CLI)
-        index += 2
+        if joined:
+            value, index = inline, index + 1
+        else:
+            if index + 1 >= len(argv) or argv[index + 1].startswith("--"):
+                raise SystemExit(f"{flag} needs a value")
+            value, index = argv[index + 1], index + 2
+        out[key.path] = parse_value(key, value, Source.CLI)
     return out
+
+
+def _unknown_flag(arg: str, own: Collection[str]) -> str:
+    """Why *arg* is refused, naming the flag it was most likely meant to be."""
+    flag = arg.partition("=")[0]
+    near = difflib.get_close_matches(flag, [*_BY_FLAG, *own], n=1, cutoff=0.75)
+    hint = f"; did you mean {near[0]}?" if near else ""
+    what = "unknown flag" if arg.startswith("-") else "unexpected argument"
+    return f"{what} {arg!r}{hint} (every config key's flag: main.py --show-config)"
 
 
 def apply_cli_overrides(overrides: Mapping[str, Any]) -> None:
@@ -945,6 +974,7 @@ class LoopConfig:
     review_max_rounds: int
     converged_after: int
     artifact_sync_every: int
+    stop_when_idle: bool
     trigger: str
 
 

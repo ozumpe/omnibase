@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import pathlib
+import tempfile
 from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
@@ -27,8 +28,17 @@ _BROKEN = _STUB.replace('return "".join(parts)', 'return "".join(parts).lower()'
 
 
 @pytest.fixture(scope="module")
-def workdir(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
-    return tmp_path_factory.mktemp("class2").resolve()
+def workdir() -> Iterator[pathlib.Path]:
+    # Temporary targets live inside PROJECT_ROOT/runtime/ so policy.classify()
+    # can authorise them as SOFT (paths outside the repo are FORBIDDEN, OMNI-262).
+    with tempfile.TemporaryDirectory(
+        dir=PROJECT_ROOT / "runtime", prefix="_test_class2_"
+    ) as tmp:
+        yield pathlib.Path(tmp)
+
+
+def _target_rel(workdir: pathlib.Path, name: str) -> str:
+    return (workdir / f"{name}.py").relative_to(PROJECT_ROOT).as_posix()
 
 
 @pytest.fixture(scope="module")
@@ -37,7 +47,8 @@ def handles(workdir: pathlib.Path) -> Iterator[dict[str, Any]]:
     # actors when they are created.
     before = os.environ.get("SIS_TARGET_PATHS")
     os.environ["SIS_TARGET_PATHS"] = ",".join(
-        [*DEFAULT_TARGET_PATHS, str(workdir / "roman_broken.py")])
+        [*DEFAULT_TARGET_PATHS, _target_rel(workdir, "roman_broken"),
+         _target_rel(workdir, "roman_retrained")])
     ray.shutdown()
     try:
         yield org.bootstrap()
@@ -59,7 +70,8 @@ def _register(handles: dict[str, Any], workdir: pathlib.Path, name: str, *,
     stub = workdir / f"{name}_stub.py"
     stub.write_text(answer, encoding="utf-8")
     ray.get(handles["SelfModel"].register_contract.remote(
-        replace(ROMAN, name=name, entry_module=str(target), stub_candidate_path=str(stub))))
+        replace(ROMAN, name=name, entry_module=_target_rel(workdir, name),
+                stub_candidate_path=str(stub))))
     return name
 
 
@@ -149,8 +161,83 @@ def test_a_built_feature_that_now_fails_its_spec_is_rebuilt(
     result = org.run_cycle(handles, "Roman numerals", "As specified.", contract_name=name)
     assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
     pr = ray.get(handles["Workspace"].get_pr.remote(result["pr_id"],
-                                                    str(workdir / f"{name}.py")))
+                                                    _target_rel(workdir, name)))
     assert pr.title.startswith(f"Build {name}: 1 step") and pr.artifact == _STUB
+
+
+def test_a_retrain_of_a_built_feature_proposes_rather_than_converging(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    # OMNI-237: the model-error trigger asks for a better model. A built one
+    # that passes its gates is where the retrain starts, not "nothing to build".
+    retrained = _STUB + "\n# retrained\n"
+    name = _register(handles, workdir, "roman_retrained", built=_STUB, answer=retrained)
+    plain = org.run_cycle(handles, "Roman numerals", "As specified.", contract_name=name)
+    assert plain["status"] == "no_gain" and plain["proposed"] is False
+    result = org.run_cycle(handles, "Roman numerals", "Retrain.", contract_name=name,
+                           retrain=True)
+    assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
+    assert result["proposed"] is True
+    pr = ray.get(handles["Workspace"].get_pr.remote(result["pr_id"],
+                                                    _target_rel(workdir, name)))
+    assert pr.artifact == retrained
+
+
+def test_a_retrain_that_proposes_the_built_module_again_is_no_change(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    name = _register(handles, workdir, "roman_same", built=_STUB)
+    result = org.run_cycle(handles, "Roman numerals", "Retrain.", contract_name=name,
+                           retrain=True)
+    assert result["proposed"] is True
+    assert result["reason"].startswith("no change: the retrain proposed the merged module"), \
+        result["reason"]
+    assert result["status"] not in ("verified_awaiting_human_merge", "error")
+
+
+def test_a_retrain_that_differs_from_the_built_module_only_in_whitespace_is_no_change(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    # OMNI-253: compared unstripped, one trailing newline more was a "new"
+    # model that went on to the held-out weeks and could open a PR.
+    name = _register(handles, workdir, "roman_newline", built=_STUB, answer=_STUB + "\n\n")
+    result = org.run_cycle(handles, "Roman numerals", "Retrain.", contract_name=name,
+                           retrain=True)
+    assert result["reason"].startswith("no change: the retrain proposed the merged module"), \
+        result["reason"]
+    assert result["status"] not in ("verified_awaiting_human_merge", "error")
+
+
+def test_a_retrain_whose_proposer_failed_proposed_nothing(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    # OMNI-254: a proposer error (a 429, a 5xx, a dropped connection) returned
+    # proposed=True, so it burned a futility strike and marked the firing acted
+    # on, which silenced the breach on every later box.
+    target = workdir / "roman_no_answer.py"
+    target.write_text(_STUB, encoding="utf-8")
+    ray.get(handles["SelfModel"].register_contract.remote(
+        replace(ROMAN, name="roman_no_answer", entry_module=str(target),
+                stub_candidate_path=str(workdir / "never_written.py"))))
+    result = org.run_cycle(handles, "Roman numerals", "Retrain.",
+                           contract_name="roman_no_answer", retrain=True)
+    assert result["status"] == "error", result
+    assert result["proposed"] is False
+
+
+def test_every_cycle_result_carries_the_id_its_record_is_written_under(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    # OMNI-255: the futility stop records a retrain under the cycle's own id;
+    # the spec id it used is shared by every cycle of an open plan.
+    from sis import episodic
+
+    name = _register(handles, workdir, "roman_cycle_id", built=_STUB)
+    first = org.run_cycle(handles, "Roman numerals", "As specified.", contract_name=name)
+    second = org.run_cycle(handles, "Roman numerals", "As specified.", contract_name=name)
+    assert first.get("cycle_id") and second.get("cycle_id"), (first, second)
+    assert first["cycle_id"] != second["cycle_id"]
+    assert episodic.event_from_cycle_result(first).cycle_id == first["cycle_id"]
 
 
 def test_the_serve_canary_is_refused_for_a_feature(handles: dict[str, Any]) -> None:

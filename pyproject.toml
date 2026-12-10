@@ -12,9 +12,9 @@
 
 [project]
 name = "self-improving-server"
-version = "0.10.1"
+version = "0.10.2"
 description = "A self-improving server on a Ray actor hierarchy that generates, validates, and safely deploys its own code."
-authors = [{ name = "Olaf Zumpe", email = "olaf.zumpe@gmail.com" }]
+authors = [{ name = "Olaf Zumpe" }]
 license = "Apache-2.0"
 requires-python = ">=3.14,<3.15"
 dynamic = ["dependencies"]   # runtime deps declared in [tool.poetry.dependencies] below
@@ -34,7 +34,7 @@ mypy = "^1.8"
 pytest = "^8.0"
 hypothesis = "^6.0"     # invariant gate: generation + shrinking (also in Dockerfile.gauntlet)
 pytest-xdist = "^3.6"   # -n auto; the suite is subprocess-heavy, not CPU-bound
-ruff = "^0.6"
+ruff = "^0.17"
 
 # Real-world adapters (Confluence/Jira/GitHub/AWS). Optional: the default
 # in-memory adapters need none of these. Install with:
@@ -116,15 +116,25 @@ testpaths = ["tests"]
 # halves explicitly. That combination is deliberate: this repo has already been
 # bitten once by a green tick that verified nothing (OMNI-16), and a default
 # that silently narrows what "passing" means is exactly that shape.
-addopts = "-q -m 'not serve' -n auto"
+#
+# `timing` (OMNI-141) is excluded for the opposite reason: those tests judge a
+# real benchmark, and `-n auto` oversubscribes the CPUs they are timed on. CI
+# runs them serially, in the fast job after the parallel run.
+addopts = "-q -m 'not serve and not timing' -n auto"
 markers = [
     "serve: stands up a real Ray Serve deployment. Slow, excluded from the default run, always run in CI.",
+    "timing: its verdict rests on a real benchmark's timings. Excluded from the default -n auto run, which oversubscribes the CPUs; run serially with -m timing -n 0 (OMNI-141).",
     "docs: reads the repository's Markdown. The only tests a docs-only PR runs in CI (OMNI-60).",
+    "docker: needs docker and the sis-gauntlet image; skips without them. CI's sandbox-docker job builds the image and runs these with --require-docker (OMNI-247).",
 ]
 
 [tool.ruff]
 line-length = 100
-target-version = "py313"   # ruff 0.6 has no py314 yet; py313 lints are 3.14-safe
+target-version = "py314"
 
 [tool.ruff.lint]
 select = ["E", "F", "I", "UP", "B"]   # errors, pyflakes, import-sort, pyupgrade, bugbear
+# UP042 (str + Enum -> StrEnum) is not a lint fix here: StrEnum changes str()
+# and format() of a member from "Tier.STRICT" to "strict", and these enums are
+# written to logs, verdicts and the episodic store. A change of output, not style.
+ignore = ["UP042"]

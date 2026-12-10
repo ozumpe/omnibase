@@ -13,6 +13,274 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+## v0.10.2 — 2026-12-10
+
+Second batch of the hardening cycle (epic OMNI-233), cut before the
+2026-12-10 Thursday AWS run so it soaks on the box. A retrain the model-error
+trigger starts is judged against the merged model, not just persistence
+(OMNI-237, OMNI-253..257), and the weekly run now starts cycles only on a
+sustained model error and stops when idle (OMNI-242). The gauntlet's
+containment is tighter (OMNI-259), a lost model call is charged its worst
+case (OMNI-267), the AWS run survives a failed log read and verifies its
+downloads (OMNI-266), and the docker sandbox's gate tools are hash-locked
+(OMNI-83: rebuild `sis-gauntlet:latest` after updating). The SLO gate times
+no input twice in one process (OMNI-86), plus the mid-point review's
+follow-ups and Lows.
+
+- OMNI-86 (L42): the SLO gate no longer lets a memoising candidate answer its
+  timed calls from a cache. It made a warm-up call on the first input and
+  re-timed the same input up to `max_repeats` times, so a candidate 20 ms per
+  call passed a 5 ms budget. Each round is now a fresh sandbox process with a
+  fresh scratch that times each distinct input once, with no warm-up, starting
+  the workload at the next input each round; the best over rounds is judged,
+  and a round runs only while some input has no run under budget.
+- OMNI-183 (L68): three cleanups, with no change in behaviour. The fixture
+  builder, the gauntlet and the contract author take their sha256 from one
+  function, `sis.backtest.sha256_hex`, so the digest written into
+  `private.json` and the one the gate checks cannot drift apart.
+  `scripts/build_fixture.py` states a fixture's last week once
+  (`Fixture.last`, None for the trace's last week) and builds its `Question`
+  from it, with no placeholder date. `private_backtests` lost its unused
+  `root=`, and its docstring says how an absolute index path is read.
+- OMNI-143 (L48): the loop prints where its artifacts go (`[sis] artifacts go
+  to s3://…/runs/<start time>/ …`) before its first cycle; only the last sync
+  named the folder, so a killed loop never did. AWS_RUN.md's hand sync after a
+  killed `--loop` now aims at that folder; the dated folder is for a single
+  `main.py` run only, so a hand sync no longer leaves a second copy that reads
+  as a run that never happened.
+- OMNI-85 (L41): the `commit-lint` CI job no longer exempts `fixup!` and
+  `squash!` commits from the key rule. A `fixup!`, `squash!` or `amend!`
+  commit that reaches CI was never squashed, so it fails whatever its message
+  holds; the local hook still lets one be made, for `git rebase --autosquash`.
+- OMNI-273: no AWS account ID and no personal email in the repository. The
+  scheduled runner's IAM policy is now
+  `infra/aws/scheduled_runner_policy.template.json` with `${account_id}`;
+  `scripts/runner_policy.py` writes the filled-in policy to
+  `infra/aws/scheduled_runner_policy.local.json` (gitignored) from
+  `--account-id` or `aws.account_id` in `secrets.local.yml`. For the same ID
+  it is byte for byte the file it replaces. `pyproject.toml`'s author is a
+  name only. The weekly AWS run reads neither: it asks STS for the account,
+  and the pager email stays in the gitignored `terraform.tfvars`.
+- OMNI-271: `main.py` (and the console and the Phase B demo) refuse a
+  mistyped flag, naming the nearest one, where it used to be skipped and the
+  run went on with the default. `--flag=value` works, and a flag followed by
+  another flag has no value instead of taking it.
+  The Atlassian and GitHub adapters retry a read that meets a 429, a 5xx, a
+  dropped connection or a timeout (three tries, the server's `Retry-After`
+  capped at 30 s, else 2 s then 4 s); a write is repeated only on 429, so an
+  issue or page is never opened twice. Confluence `list_pages` follows the
+  v2 cursor, Jira `children` reads every page of `/search/jql`, and the
+  loop's branches are read past the first hundred. A page body is escaped
+  as storage XHTML and read back as written, so an `&` or `<` in an intake
+  proposal no longer breaks the page or turns into markup.
+  The DuckDB episodic store opens the file for each call and closes it, and
+  waits up to 10 s for another process's lock: `sis.admin` beside a running
+  loop no longer fails on the lock, and stores no longer leak connections.
+- OMNI-268: six small follow-ups from the 2026-12-09 mid-point review.
+  `bootstrap()` waits for the role actors at most 300 s and then names the
+  ones not ready (`org.wait_ready`), instead of hanging on a stuck
+  `__init__`. The 2021-22 release calendar lists the PADD 5 utilisation
+  series (OMNI-227) under the weekly report, with no date changed, so
+  `build_fixture.py ca_price_next_week` builds again; the committed fixture
+  is unchanged. `scripts/score_capture.py --predictor` asks each week when
+  its contract does (`ask_after`, OMNI-239). A real proposer's cycle
+  reserves the larger of $0.60 and its model's price at
+  `proposer.output_limit` (`org.proposal_estimate_usd`); a dearer model
+  used to outspend the reservation. A rejection on a held-out episode no
+  longer names the episode (its name is the week's date). The test that
+  checks the committed brand marks is marked `docs`, and the layout test
+  now flags any unmarked test that reads a committed `.svg` or `.png`.
+- OMNI-253..257 (L84-L88), the Phase B retrain seams from the 2026-12-09
+  mid-point review: a retrain is always judged against the merged model (a
+  tie loses; one that differs only in whitespace is `noop` before any gate,
+  in a revision too) and QA checks it again; the incumbent's sandbox worker
+  closes on every exit; `proposed` means a proposal came back, so a proposer
+  error is no futility strike and leaves the firing for the next box; each
+  retrain is recorded under its cycle's own id (`cycle_id` on every cycle
+  result); a retrain left open (`review_requested`, `rolled_back`,
+  `feature_step`) goes on at the next tick as the same retrain
+  (`RetrainBrake.resume`, `Work.continued`); over budget the loop no longer
+  asks the trigger.
+- OMNI-270: four data and reporting fixes. The fixture builder answers each
+  week from its latest vintage, so a value the publisher withdrew after it was
+  captured is no longer a held-out answer: the week is skipped and listed in
+  the README. The landing page's rejection sentences use the gate names the
+  episodic log records (`ast`, `invariant`, `correctness`, and the rest, not
+  `syntax`, `invariants`, `differential`), and its scoreboard shows only rows
+  scored for the page's contract (rows from before OMNI-230 carry no contract
+  and are left out). `feature.earlier_rejections` keeps a candidate judged on
+  a baseline once however many history logs repeat it, so copies no longer
+  push distinct rejections out of the cap. The futility page's worst weeks
+  are one contract's, from its most recently scored predictor, and the page
+  names that predictor.
+- OMNI-272: the docs contradictions OMNI-210 left are fixed. CONTRIBUTING no
+  longer calls the fixed OAuth defect (OMNI-53) open; OPERATOR_FRONTEND no
+  longer calls the fixed YAML defect (OMNI-52) open, nor promises deployment
+  files it later says not to write; the RUNBOOK's Serve note says a replica
+  forwards to a sandbox worker (OMNI-48); OMNITRACK_VISION's capability table,
+  E1 note and Phase B row match what is built; README says domain modelling
+  has started; DESIGN names the rulesets and push guard, not a CODEOWNERS file
+  that does not exist. `tests/test_doc_references.py` now also fails on a
+  plain-word repository file that does not exist and on a resolved
+  KNOWN_ISSUES key called open, and reports true line numbers past fenced
+  blocks.
+- OMNI-83 (L38): the docker sandbox image installs its gate tools (mypy,
+  pytest, hypothesis and their dependencies) from `gauntlet-requirements.txt`,
+  generated from `poetry.lock` by `scripts/gauntlet_requirements.py` and
+  installed with `pip --require-hashes --no-deps`, instead of `>=` ranges. The
+  image is labelled with the file's sha256 and `ensure_sandbox_ready` refuses
+  an image built from other pins: rebuild an older image before the next
+  docker run.
+- OMNI-269: `python -m sis.viewer` asks its predictor (merged, model-written
+  code) in the docker sandbox whenever docker and the image are there, and
+  warns when it runs in the subprocess sandbox instead. A docker-marked test
+  now runs `workbench.run()` in the real sandbox image (training split
+  readable, work directory read-only, no network).
+- OMNI-261: three benchmark follow-ups to OMNI-223. The pipe's round trip,
+  which sizes the timed batches, is the median of the baseline worker's empty
+  exchanges only (over both workers the median was always the candidate's);
+  the first timed run gets a fresh worker pair like the others instead of the
+  pair that checked correctness and sized the batches; and no worker pair
+  starts once the gate's deadline has passed, nor may take longer to start
+  than is left of it.
+- OMNI-141 (L58), OMNI-274: tests whose verdict rests on a real benchmark are
+  marked `timing`. The default `pytest` run leaves them out, since `-n auto`
+  gives every xdist worker two benchmark workers and starves the runs until a
+  clear win or loss reads `inconclusive`; CI's fast job runs them serially
+  after the parallel run (`pytest -m timing -n 0`; 28 tests, about 3 minutes).
+- OMNI-266: the scheduled AWS run survives a failed log read (retried, five in
+  a row end the run) and, on SIGTERM, presses Ctrl-C in the loop's pane, gives
+  it 3 minutes to sync, then takes the box down. The box's bootstrap installs
+  the AWS CLI only with a good signature from AWS's CLI key (committed, its
+  fingerprint pinned) and `uv` pinned and hash-checked
+  (`scripts/uv-requirements.txt`) instead of `curl | sh`.
+- OMNI-259: the gauntlet's containment closes three gaps the mid-point review
+  found. Harness output (acceptance, invariants, backtest) is now bounded like
+  every gate's; a docker sandbox's scratch, the sandbox worker's included, is a
+  256 MiB tmpfs instead of a host directory, so a candidate cannot fill the
+  host's disk file by file; a timeout kills the whole process group, so forked
+  grandchildren no longer survive their gate. A candidate that floods the SLO
+  gate's stdout fails as `slo_error` instead of a neutral `harness:` verdict.
+  The sandbox self-check now reads its token back on stdout.
+- OMNI-265: a predictor that starts crashing now breaches the error budget
+  instead of freezing the model-error trigger on its last healthy weeks. The
+  error series keeps a week the predictor failed as a row with no prediction
+  (`ScoredWeek.predicted` may be None), asks it again after each capture, and
+  writes an answer at last as the next revision, noted `retried`. A window
+  failed on at least half the weeks asked, over at least `min_scored`, is over
+  the budget; the landing page skips failed weeks.
+- OMNI-267: a model call that fails after it was sent (a lost connection, a
+  timeout, a stream broken midway) is charged its worst case against the spend
+  brakes instead of $0.00. `sis.llm` raises `LLMCallFailed` carrying that cost
+  and the provider's error as its cause; the proposal, a workbench turn and the
+  review each charge it. A request refused with an HTTP error status is still
+  charged nothing.
+- OMNI-258: the review rules close the bypasses the 2026-12-09 mid-point
+  review found: a module re-exported under another name (`enum.bltns`),
+  `getattr`/`hasattr` reaching a private or foreign-module member, splatted
+  or keyword arguments to them, `getattr` and friends bound to another name,
+  a module bound to a new name or passed as a value, `attrgetter`/
+  `methodcaller` imported under an alias, and a `ZoneInfo` key that is not a
+  plain zone name (or `from_file`/`reset_tzpath`). ENGINE_RULES now states
+  the rules are hygiene and the docker sandbox is the boundary.
+- OMNI-81 (L36): `scripts/aws_secret.py` refuses to upload secrets whose
+  `spec_space`, `proposal_space` or `charter_space` is the real `SD` docs space,
+  as it already did for the `OMNI` board and the engine repo. The defaults are
+  `SD`, so a run's `secrets.local.yml` now has to name a scratch space.
+- OMNI-252 (L83): a model-error firing is acted on once across boxes. Each
+  `retrain_started` record names the firings it acted on (new episodic field
+  `trigger_firings`), and `main.py` seeds the trigger with those
+  (`RetrainBrake.acted`), on the same basis since the last futility reset. A
+  weekly box with no new breach no longer starts another paid cycle or pages
+  again on last week's evidence.
+- OMNI-80 (L35): on a duplicate title, `ConfluenceDocumentStore.create_page`
+  only refreshes a page whose latest version the engine's own Atlassian account
+  wrote. A page someone else edited last, or whose last editor can't be read,
+  raises `RequiresHumanApproval` and emits `page.overwrite_refused`; an
+  unchanged body is still left alone.
+- OMNI-69 (L20): the operator audit log is always `runtime/operator_audit.jsonl`
+  under the project root, whatever the working directory, and each entry has
+  an `operator` field: `github:<login>` for a console save by a signed-in
+  user, else `local:<account>` (`sis.admin`, `contract_author promote`, a
+  console served without sign-in). Older entries read back with it empty.
+- OMNI-70 (L22): a cycle that ends `qa_rejected`, `canary_rejected` or
+  neutral after its PR opened closes that PR, never merging it, with a
+  comment giving the outcome (`VersionControl.close_pr`, refused for a PR
+  outside the loop's `feature/` branches). The next start no longer holds
+  the loop on its own rejected PR. A failed close is logged as a warning,
+  and the hold still catches the PR. The result carries `pr_closed`.
+- OMNI-251 (L82): the weekly run marks its start before the EIA capture
+  (`python -m sis.artifact_sync mark`, and again for the scored series once
+  it is fetched), and `run.json` counts from that mark. The capture's scored
+  weeks and log lines are now this run's. A mark is used once and ignored
+  after six hours.
+- OMNI-250 (L81): `bootstrap()` waits until every role actor is ready, so the
+  SelfModel's registry holds the whole org when it returns.
+
+- OMNI-248 (L80): `sis.admin pause|resume|reset-breaker|status` work with no
+  loop running: they change or read the saved CEO state, under the run lock,
+  as the CEO would. The viewer shows a forecast note as plain text. The
+  2018-2026 release calendar dates PADD 5 utilisation with the rest of the
+  Weekly Petroleum Status Report, so a fixture rebuild or rotation is no
+  longer refused. The docs no longer name the AWS account or a personal email.
+
+- OMNI-247 (L79): CI has a `sandbox-docker` job. It builds `Dockerfile.gauntlet`
+  and runs the 39 docker-marked tests with `--require-docker`, so a missing
+  image fails the job instead of skipping every docker test as before. The
+  `test` check now waits for it. Ruff moves from 0.6 to 0.17 (target py314;
+  UP042 stays off because StrEnum would change how enum values print).
+
+- OMNI-246 (M50): the box's instance role may write only under `runs/`,
+  `traces/` and `series/` in the artifacts bucket, never `specs/` (the private
+  fixtures) or `tofu/` (the box stack's state). It reads as before. Takes
+  effect when the base stack is applied from your Mac.
+
+- OMNI-244 (M49): the agent review's rules also flag a private or unsafe
+  module member (`dataclasses.sys`, `random._os`, `from random import _os`),
+  `attrgetter`/`methodcaller` with a private or computed name, an I/O builtin
+  named without a call (`g = open`), a relative import, and a dunder named in
+  a string outside a docstring (`"{0.__class__}".format`).
+
+- OMNI-245 (M48): a gate keeps the first 4 MiB of each output stream and
+  drains the rest, so a candidate's output cannot fill the host's memory. A
+  docker sandbox gets `--memory-swap` equal to `--memory` and a 64 MiB
+  file-size limit on its one writable mount.
+
+- OMNI-243 (M47): `sis/serving.py` is FORBIDDEN, like `sis/serve_cloud.py`: it
+  holds the replica's env scrub, its sandbox settings and the CanaryRouter.
+
+- OMNI-241 (M46): the futility stop counts each record once by `cycle_id`,
+  as the holdout tally does, so a retrain in the log twice no longer brings
+  the stop forward.
+
+- OMNI-242: the weekly AWS run starts cycles only on a sustained model error
+  (`--loop-trigger model-error`), and ends at the first tick that starts
+  nothing (new `loop.stop_when_idle`, off by default) instead of polling
+  until its time limit. A week without a breach runs capture and scoring
+  only.
+
+- OMNI-210 (L78): a docs drift pass. The docs no longer contradict the code
+  or each other on the loop's trigger, the first gated contract, Phase A/B
+  status or the benchmark rule; `docs/SERVE_CANARY.md` and
+  `docs/AWS_RUN.md` are cut to their current state.
+  `tests/test_doc_references.py` fails when a doc names a repo file, a `sis`
+  module attribute or a config key that does not exist.
+
+- OMNI-172: the scheduled runner's policy launches only the box's size
+  (`ec2:InstanceType` `m7i.xlarge`), and `docs/AWS_RUN.md` and the runner's
+  docstring say what its keys can still reach through SSM. The rest of L57
+  (a custom SSM document) is OMNI-249. The policy is applied by hand.
+
+- OMNI-237 (H15): a cycle the model-error trigger starts is a retrain. It
+  skips the "already built" shortcut, and the SWE proposes from the merged
+  twin; a proposal identical to it is "no change" and spends no held-out
+  judgement. The futility stop counts only retrains that asked for a
+  proposal, not refused or short-cut cycles. A retrain must also beat the
+  merged model it would replace on the same held-out weeks, not only
+  persistence (chosen 2026-12-02): the backtest gate runs the
+  incumbent in a sandbox worker of its own and scores whatever it cannot
+  answer as the baseline's answer.
+
 ## v0.10.1 — 2026-12-02
 
 First batch of the hardening cycle (epic OMNI-233): the benchmark decides over
@@ -584,7 +852,7 @@ end: a real Claude proposer in the docker sandbox, real Confluence, Jira and
 GitHub artifacts (`TES-43`…`TES-53`), three cycles all rejected by the
 benchmark gate with tight intervals (ratios 1.34 / 0.93 / 1.04), the breaker
 tripping on the third, $0.107 of a $1.00 budget. Artifacts in
-`s3://sis-first-run-artifacts-696644743351/runs/20260927-0007/`.
+`s3://sis-first-run-artifacts-<account-id>/runs/20260927-0007/`.
 
 - OMNI-121 (H5): the run optimised the default contract, not `sort`.
 - OMNI-122 (H6): the pager preflight passed with 0 confirmed SNS

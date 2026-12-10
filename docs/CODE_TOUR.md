@@ -210,11 +210,12 @@ argument mutation and represents candidate exceptions as builtin exceptions;
 ### Benchmarking without rewarding the wrong thing
 
 Optimization correctness uses a trusted reference on randomized inputs.
-Performance uses total candidate cost divided by total baseline cost, with a
-paired-bootstrap interval. Candidate and baseline run back-to-back on the same
-unused inputs, alternating order. The verdict is accept, reject, or neutral
-**inconclusive** when the estimated gain clears the margin but its interval does
-not. A byte-identical no-op is also neutral; both record spend.
+Performance uses total candidate cost divided by total baseline cost, measured
+over five short runs, each on a fresh pair of workers, so a bias that lasts a
+worker's life cannot decide (OMNI-223). Within a run, candidate and baseline run
+back-to-back on the same unused inputs, alternating order. The median run score
+and a t-interval over the run scores decide: accept, reject, or neutral
+**inconclusive** when the gain clears the margin but its interval does not. A byte-identical no-op is also neutral; both record spend.
 
 `_UnusedInputs` keeps timed inputs distinct from all prior worker inputs,
 including differential and batch-sizing calls. Batches shrink when the oracle
@@ -609,6 +610,7 @@ poetry run python main.py        # one full org cycle (in-memory, no creds)
 poetry run python main.py --show-config          # every setting + where it came from
 poetry run pytest                # fast suite; excludes Serve
 poetry run pytest -m serve -n 0   # Serve integration; serial
+poetry run pytest -m timing -n 0  # benchmark timing tests; serial
 poetry run mypy --strict sis/ main.py scripts/   # the type gate
 ```
 

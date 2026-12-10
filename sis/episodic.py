@@ -20,10 +20,13 @@ retrieval) is a new backend implementing the same port — the loop doesn't chan
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
+import time
 import uuid
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Protocol
@@ -147,6 +150,10 @@ class EpisodicEvent:
     # True or False on every cycle row since; None on older rows and on
     # records that are not cycles, where sis.holdout falls back to the reason.
     resubmitted: bool | None = None
+    # The model-error firings a retrain acted on, comma-separated
+    # ``trigger@counted-through date`` keys (OMNI-252): what lets a new box
+    # skip a firing an earlier box already acted on. None for every other record.
+    trigger_firings: str | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -189,7 +196,7 @@ class ScoredWeek:
     week: str                        # ISO: the last week the predictor was shown
     at: str                          # ISO: when it was asked (that week's first known_at)
     next_week: str                   # ISO: the week it forecast
-    predicted: float
+    predicted: float | None          # None: the predictor failed this week (see note)
     actual: float | None             # the next week's value, the vintage this row saw
     actual_known_at: str | None      # when that vintage became known
     error: float | None              # predicted - actual
@@ -419,7 +426,7 @@ _DUCK_TYPES: dict[str, str] = {
     "holdout_digest": "VARCHAR",
     "baseline_sha": "VARCHAR",
     "trigger": "VARCHAR", "trigger_mae": "DOUBLE", "trigger_basis": "VARCHAR",
-    "resubmitted": "BOOLEAN",
+    "resubmitted": "BOOLEAN", "trigger_firings": "VARCHAR",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 
@@ -433,116 +440,155 @@ _DUCK_SCORED_TYPES: dict[str, str] = {
 assert tuple(_DUCK_SCORED_TYPES) == _SCORED_FIELDS, "DuckDB schema drifted from ScoredWeek"
 
 
+# How long a DuckDB call waits for another process to let go of the file.
+_LOCK_WAIT_S = 10.0
+
+
 class DuckDBEpisodicStore:
-    """Embedded analytical store. Single-writer — use from the loop driver only.
+    """Embedded analytical store.
 
     Exposes the same port as the JSONL store, plus ``sql()`` for ad-hoc analytics
     (e.g. reject-rate by gate over time). ``duckdb`` is an optional dependency.
+
+    Each call opens the file and closes it again (OMNI-271). DuckDB lets one
+    process at a time hold a database file, and a store used to keep its
+    connection for life: ``sis.admin`` beside a running loop failed on the
+    lock, and every store the loop made leaked one. A call that finds the file
+    held waits up to ``_LOCK_WAIT_S`` for it.
     """
 
     def __init__(self, path: Path = EPISODIC_DUCKDB) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._path = path
+        with self._connect() as con:
+            self._create(con)
+
+    @contextlib.contextmanager
+    def _connect(self) -> Iterator[Any]:
         import duckdb
 
-        path.parent.mkdir(parents=True, exist_ok=True)
-        self._con = duckdb.connect(str(path))
+        deadline, delay = time.monotonic() + _LOCK_WAIT_S, 0.05
+        while True:
+            try:
+                con = duckdb.connect(str(self._path))
+                break
+            except duckdb.IOException as exc:
+                if "lock" not in str(exc).lower() or time.monotonic() >= deadline:
+                    raise
+                time.sleep(delay)
+                delay = min(delay * 2, 1.0)
+        try:
+            yield con
+        finally:
+            con.close()
+
+    @staticmethod
+    def _create(con: Any) -> None:
         cols = ", ".join(f"{name} {dtype}" for name, dtype in _DUCK_TYPES.items())
-        self._con.execute(f"CREATE TABLE IF NOT EXISTS episodes ({cols})")
+        con.execute(f"CREATE TABLE IF NOT EXISTS episodes ({cols})")
         # Schema evolution: a database created before a field existed gets the
         # column, instead of every later insert failing (OMNI-121 added
         # `contract`). No-op for columns already there.
         for name, dtype in _DUCK_TYPES.items():
-            self._con.execute(f"ALTER TABLE episodes ADD COLUMN IF NOT EXISTS {name} {dtype}")
+            con.execute(f"ALTER TABLE episodes ADD COLUMN IF NOT EXISTS {name} {dtype}")
         # Latest-wins key/value state (e.g. persisted CEO brake state, L9).
-        self._con.execute(
+        con.execute(
             "CREATE TABLE IF NOT EXISTS kv_state (key VARCHAR PRIMARY KEY, value VARCHAR)")
         # The prediction-error series (OMNI-198). ``seq`` keeps the order rows
         # were scored in, which ``ts`` alone cannot when a batch shares it.
         # Quoted: ``at`` is an SQL keyword.
         scored = ", ".join(f'"{name}" {dtype}' for name, dtype in _DUCK_SCORED_TYPES.items())
-        self._con.execute(f"CREATE TABLE IF NOT EXISTS scored_weeks (seq BIGINT, {scored})")
+        con.execute(f"CREATE TABLE IF NOT EXISTS scored_weeks (seq BIGINT, {scored})")
         # A table from before `contract` was kept: its rows name no contract.
-        self._con.execute(
+        con.execute(
             "ALTER TABLE scored_weeks ADD COLUMN IF NOT EXISTS \"contract\" VARCHAR DEFAULT ''")
 
     def append(self, event: EpisodicEvent) -> None:
-        cols = ", ".join(_FIELD_NAMES)
-        placeholders = ", ".join("?" for _ in _FIELD_NAMES)
-        self._con.execute(
-            f"INSERT INTO episodes ({cols}) VALUES ({placeholders})",
-            [getattr(event, name) for name in _FIELD_NAMES],
-        )
+        with self._connect() as con:
+            cols = ", ".join(_FIELD_NAMES)
+            placeholders = ", ".join("?" for _ in _FIELD_NAMES)
+            con.execute(
+                f"INSERT INTO episodes ({cols}) VALUES ({placeholders})",
+                [getattr(event, name) for name in _FIELD_NAMES],
+            )
 
     def events(self) -> list[EpisodicEvent]:
-        cols = ", ".join(_FIELD_NAMES)
-        rows = self._con.execute(f"SELECT {cols} FROM episodes ORDER BY ts").fetchall()
-        return [EpisodicEvent(*row) for row in rows]
+        with self._connect() as con:
+            cols = ", ".join(_FIELD_NAMES)
+            rows = con.execute(f"SELECT {cols} FROM episodes ORDER BY ts").fetchall()
+            return [EpisodicEvent(*row) for row in rows]
 
     def summary(self) -> dict[str, Any]:
         return summarize(self.events())
 
     def save_state(self, key: str, value: dict[str, Any]) -> bool:
-        # One transaction: the version check and the upsert (OMNI-158), with
-        # the all-or-nothing write the jsonl backend needed sis.atomic for
-        # (OMNI-61). DuckDB lets one process write a database file, so the
-        # transaction is all the serialising there is to do.
-        self._con.execute("BEGIN TRANSACTION")
-        try:
-            row = self._con.execute(
-                "SELECT value FROM kv_state WHERE key = ?", [key]).fetchone()
-            if row is not None and superseded(json.loads(row[0]), value):
-                self._con.execute("ROLLBACK")
-                return False
-            self._con.execute(
-                "INSERT INTO kv_state (key, value) VALUES (?, ?) "
-                "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-                [key, json.dumps(value)],
-            )
-            self._con.execute("COMMIT")
-        except BaseException:
+        with self._connect() as con:
+            # One transaction: the version check and the upsert (OMNI-158), with
+            # the all-or-nothing write the jsonl backend needed sis.atomic for
+            # (OMNI-61). DuckDB lets one process write a database file, so the
+            # transaction is all the serialising there is to do.
+            con.execute("BEGIN TRANSACTION")
             try:
-                self._con.execute("ROLLBACK")
-            except Exception:  # noqa: BLE001 - no transaction left; the first error counts
-                pass
-            raise
-        return True
+                row = con.execute(
+                    "SELECT value FROM kv_state WHERE key = ?", [key]).fetchone()
+                if row is not None and superseded(json.loads(row[0]), value):
+                    con.execute("ROLLBACK")
+                    return False
+                con.execute(
+                    "INSERT INTO kv_state (key, value) VALUES (?, ?) "
+                    "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                    [key, json.dumps(value)],
+                )
+                con.execute("COMMIT")
+            except BaseException:
+                try:
+                    con.execute("ROLLBACK")
+                except Exception:  # noqa: BLE001 - no transaction left; the first error counts
+                    pass
+                raise
+            return True
 
     def load_state(self, key: str) -> dict[str, Any] | None:
-        row = self._con.execute(
-            "SELECT value FROM kv_state WHERE key = ?", [key]).fetchone()
-        if row is None:
-            return None
-        try:
-            parsed: Any = json.loads(row[0])
-        except (json.JSONDecodeError, TypeError) as exc:
-            raise StateUnreadable(f"duckdb kv_state[{key!r}]: {exc}") from exc
-        if not isinstance(parsed, dict):
-            raise StateUnreadable(f"duckdb kv_state[{key!r}]: not an object")
-        return parsed
+        with self._connect() as con:
+            row = con.execute(
+                "SELECT value FROM kv_state WHERE key = ?", [key]).fetchone()
+            if row is None:
+                return None
+            try:
+                parsed: Any = json.loads(row[0])
+            except (json.JSONDecodeError, TypeError) as exc:
+                raise StateUnreadable(f"duckdb kv_state[{key!r}]: {exc}") from exc
+            if not isinstance(parsed, dict):
+                raise StateUnreadable(f"duckdb kv_state[{key!r}]: not an object")
+            return parsed
 
     def append_scored(self, rows: list[ScoredWeek]) -> None:
         if not rows:
             return
-        row = self._con.execute("SELECT COALESCE(MAX(seq), -1) FROM scored_weeks").fetchone()
-        first = int(row[0]) + 1 if row is not None else 0
-        cols = ", ".join(f'"{name}"' for name in ("seq", *_SCORED_FIELDS))
-        placeholders = ", ".join("?" for _ in range(len(_SCORED_FIELDS) + 1))
-        self._con.executemany(
-            f"INSERT INTO scored_weeks ({cols}) VALUES ({placeholders})",
-            [[first + i, *(getattr(item, name) for name in _SCORED_FIELDS)]
-             for i, item in enumerate(rows)])
+        with self._connect() as con:
+            row = con.execute("SELECT COALESCE(MAX(seq), -1) FROM scored_weeks").fetchone()
+            first = int(row[0]) + 1 if row is not None else 0
+            cols = ", ".join(f'"{name}"' for name in ("seq", *_SCORED_FIELDS))
+            placeholders = ", ".join("?" for _ in range(len(_SCORED_FIELDS) + 1))
+            con.executemany(
+                f"INSERT INTO scored_weeks ({cols}) VALUES ({placeholders})",
+                [[first + i, *(getattr(item, name) for name in _SCORED_FIELDS)]
+                 for i, item in enumerate(rows)])
 
     def scored(self) -> list[ScoredWeek]:
-        cols = ", ".join(f'"{name}"' for name in _SCORED_FIELDS)
-        rows = self._con.execute(f"SELECT {cols} FROM scored_weeks ORDER BY seq").fetchall()
-        return [ScoredWeek(*row) for row in rows]
+        with self._connect() as con:
+            cols = ", ".join(f'"{name}"' for name in _SCORED_FIELDS)
+            rows = con.execute(f"SELECT {cols} FROM scored_weeks ORDER BY seq").fetchall()
+            return [ScoredWeek(*row) for row in rows]
 
     def sql(self, query: str) -> list[tuple[Any, ...]]:
         """Run an ad-hoc analytical query against the `episodes` table."""
-        # Annotated local (not cast): duckdb is an optional dep, so its return
-        # type is `Any` when the extra isn't installed (CI) but concrete when it
-        # is (local) — a cast would be "redundant" in one and required in the other.
-        rows: list[tuple[Any, ...]] = self._con.execute(query).fetchall()
-        return rows
+        with self._connect() as con:
+            # Annotated local (not cast): duckdb is an optional dep, so its return
+            # type is `Any` when the extra isn't installed (CI) but concrete when it
+            # is (local) — a cast would be "redundant" in one and required in the other.
+            rows: list[tuple[Any, ...]] = con.execute(query).fetchall()
+            return rows
 
 
 def get_episodic_store(kind: str | None = None) -> EpisodicStore:
@@ -614,7 +660,9 @@ def event_from_cycle_result(
     raw_usage = result.get("usage")
     usage: dict[str, Any] = raw_usage if isinstance(raw_usage, dict) else {}
     return EpisodicEvent(
-        cycle_id=EpisodicEvent.new_cycle_id(),
+        # The cycle's own id when the driver gave it one, so a record made
+        # about the same cycle (a retrain's start) carries it too (OMNI-255).
+        cycle_id=_opt_str(result.get("cycle_id")) or EpisodicEvent.new_cycle_id(),
         ts=_now(clock),
         outcome=status,
         proposer=proposer,

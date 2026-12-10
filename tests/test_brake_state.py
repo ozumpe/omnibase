@@ -317,3 +317,75 @@ def test_reset_breaker_only_when_open_and_warns_after_unreadable_state() -> None
 
 def test_an_unknown_action_is_refused() -> None:
     assert admin.plan("delete-budget", _RUNNING, _REASON).refused
+
+
+# --- sis.admin with no loop running (OMNI-248) ------------------------------------
+
+_SAVED: dict[str, Any] = {**_RUNNING, "tripped": True,
+                          "trip_reason": "consecutive failure threshold",
+                          "consecutive_failures": 3.0, "version": 7, "lineage": "abc"}
+
+
+def test_an_offline_reset_makes_the_change_a_live_ceo_makes() -> None:
+    after = admin.offline_state("reset_breaker", _SAVED, _REASON)
+    assert (after["tripped"], after["trip_reason"], after["consecutive_failures"]) == (
+        False, None, 0.0)
+    assert after["spent_usd"] == _SAVED["spent_usd"]   # spend is a guardrail, never reset
+    assert after["version"] == 8 and after["lineage"] == "abc"
+    assert admin.offline_state("pause", _SAVED, _REASON)["paused"] == _REASON
+    assert admin.offline_state("resume", {**_SAVED, "paused": "x"}, _REASON)["paused"] is None
+    with pytest.raises(ValueError):
+        admin.offline_state("delete_budget", _SAVED, _REASON)
+
+
+@pytest.fixture
+def no_loop(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> JsonlEpisodicStore:
+    """No cluster to reach, a free run lock and a saved CEO state on a tmp path."""
+    import ray
+
+    from sis import episodic, run_lock
+
+    def unreachable(*_a: object, **_k: object) -> None:
+        raise ConnectionError("no cluster at address auto")
+
+    monkeypatch.setattr(ray, "init", unreachable)
+    monkeypatch.setattr(run_lock, "LOCK_FILE", tmp_path / "loop.lock")
+    store = JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    monkeypatch.setattr(episodic, "get_episodic_store", lambda *_a: store)
+    monkeypatch.setattr(admin, "OPERATOR_AUDIT_JSONL", tmp_path / "audit.jsonl")
+    monkeypatch.setattr(admin, "holdout_lines", lambda: [])
+    assert store.save_state("ceo", dict(_SAVED))
+    return store
+
+
+def test_with_no_loop_running_reset_breaker_changes_the_saved_state(
+    no_loop: JsonlEpisodicStore, tmp_path: Path,
+) -> None:
+    assert admin.main(["reset-breaker", "--reason", _REASON]) == 0
+    saved = no_loop.load_state("ceo")
+    assert saved is not None
+    assert saved["tripped"] is False and saved["version"] == 8
+    assert saved["spent_usd"] == _SAVED["spent_usd"]
+    entry = json.loads((tmp_path / "audit.jsonl").read_text(encoding="utf-8"))
+    assert entry["path"] == "ceo.reset-breaker" and "offline" in entry["note"]
+    assert entry["before"]["tripped"] is True and entry["justification"] == _REASON
+
+
+def test_offline_status_reads_and_a_short_reason_changes_nothing(
+    no_loop: JsonlEpisodicStore, capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert admin.main(["status"]) == 0
+    assert "OPEN (consecutive failure threshold)" in capsys.readouterr().out
+    assert admin.main(["reset-breaker", "--reason", "short"]) == 1
+    assert no_loop.load_state("ceo") == _SAVED
+
+
+def test_a_running_loop_that_cannot_be_reached_is_not_edited_around(
+    no_loop: JsonlEpisodicStore, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from sis import run_lock
+
+    with run_lock.acquire():   # a loop on this box holds the lock
+        assert admin.main(["reset-breaker", "--reason", _REASON]) == 2
+    assert "another loop is running" in capsys.readouterr().err
+    assert no_loop.load_state("ceo") == _SAVED

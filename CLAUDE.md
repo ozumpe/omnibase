@@ -45,13 +45,13 @@ gauntlet → canary → human merge → promote/rollback → log → circuit bre
 ## Hard rules
 Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **Generated code never runs in the main process.** Every gate is sandboxed (`SIS_SANDBOX=subprocess|docker`). A real proposer requires docker.
-- **No gate shares a process with the candidate it judges, except SLO** (L42, OMNI-86). Harnesses run on the host and call a `SandboxWorker` over JSON.
+- **No gate shares a process with the candidate it judges, except SLO** (which times no input twice in one process, OMNI-86). Harnesses run on the host and call a `SandboxWorker` over JSON.
 - **A Serve replica never runs its candidate.** It forwards to a sandbox worker. `--canary serve` stays refused with any non-stub proposer until a human lifts it (OMNI-49).
 - **The contract picks the gates** (`Contract.gate_profile()`):
   - Class 1 (make it faster): syntax → no-op → mypy → interface → acceptance → invariants → backtest → differential + paired benchmark.
   - Class 2 (build a feature): syntax → mypy → interface → acceptance → invariants → backtest → optional SLO.
-- **The benchmark decides on total cost with a paired-bootstrap interval.** No input is timed twice. Timed batches run no per-call Python. Each worker gets its own CPU. Before touching it, read the benchmark section of `docs/ENGINE_RULES.md`.
-- **A forecast must beat its baseline on held-out history** (`BacktestSkill`). A rejection shows neither error.
+- **The benchmark decides on total cost over five short runs on fresh workers** (OMNI-223). No input is timed twice. Timed batches run no per-call Python. Each worker gets its own CPU. Before touching it, read the benchmark section of `docs/ENGINE_RULES.md`.
+- **A forecast must beat its baseline on held-out history** (`BacktestSkill`), and a retrain must also beat the merged model it replaces (OMNI-237). A rejection shows neither error.
 - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`, D5). Spent: the next cycle is refused before spend, as a neutral stop that pages.
 - **Rotation takes only fresh weeks** (`build_fixture.py --rotate`, OMNI-225): weeks after the held-out set become the new one, the old set joins the training split, one human promotion.
 - **A forecasting proposer may run code on its training split only** (`sis/workbench.py`, OMNI-206): docker only, never the held-out fixture, bounded by `proposer.workbench_*`.
@@ -60,7 +60,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, `Dockerfile.gauntlet` and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pinned `gauntlet-requirements.txt`, and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.
@@ -80,11 +80,11 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **Never push to `develop`/`main` directly.** `git config core.hooksPath hooks` installs the guard; server rulesets enforce it too.
 - **Every commit needs an `OMNI-N` key or a `No-Ticket: <reason>` trailer.** `hooks/commit-msg` checks it locally; the `commit-lint` CI job is the backstop. The release PR is exempt.
 - CI (`ci.yml`) runs on every PR, whatever its base:
-  - `lint`, `fast` and `serve` run in parallel;
+  - `lint`, `fast`, `serve` and `sandbox-docker` run in parallel;
   - a docs-only PR (only `.md`/`.svg`/`.png`) runs just `docs`;
   - `test` aggregates them and is the required check.
-- **A test that reads repo Markdown must be marked `docs`.**
-- After any `pyproject.toml` change, run `poetry lock`.
+- **A test that reads repo Markdown or docs images must be marked `docs`.** A test that needs the sandbox image is marked `docker` and calls `skip_without_docker()`.
+- After any `pyproject.toml` change, run `poetry lock`, then `scripts/gauntlet_requirements.py` (the docker sandbox's pins).
 - Cutting a release:
   - bump `pyproject.toml`'s version and the infra `repo_ref` defaults (`tests/test_release_ref.py` pins them);
   - add the CHANGELOG section;
@@ -100,9 +100,9 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 
 ## Operational quick reference
 - One cycle, in-memory: `poetry run python main.py`.
-- Gates: `poetry run pytest` (fast half, `-n auto`), `poetry run pytest -m serve -n 0` (Serve half, serial), `poetry run mypy --strict sis/ main.py scripts/`, `poetry run ruff check .`.
+- Gates: `poetry run pytest` (fast half, `-n auto`), `poetry run pytest -m serve -n 0` (Serve half, serial), `poetry run pytest -m timing -n 0` (benchmark timing tests, serial), `poetry run mypy --strict sis/ main.py scripts/`, `poetry run ruff check .`.
 - The suite ignores your shell's `SIS_*` variables and credentials. A test that needs a real backend asks for `real_env`.
-- Known flakes (L58, L59): re-run, then file or update the ticket. Never call a failure noise.
+- Known flake (L59): re-run, then file or update the ticket. Never call a failure noise.
 - Optional deps: `poetry install --with llm|real|analytics|ui`.
 - **Configuration is one file, `config.yml`, generated from `sis/config.py`.**
   - Precedence: CLI > env > file > default.
@@ -116,7 +116,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - Planning lives in Jira project `OMNI` (cloudId `760ca470-0091-4601-9704-a56633b5e9b6`), the source of truth for what to work on next. `TES` is the loop's own scratch project. Confluence space SD mirrors the docs.
 
 ## Current status
-Latest release: **v0.10.1** (2026-12-02). The AWS box runs the latest release
+Latest release: **v0.10.2** (2026-12-10). The AWS box runs the latest release
 tag, not `develop`. What to work on next is in Jira, not here; defects are in
 `docs/KNOWN_ISSUES.md`.
 - omnitrack Phase A is done.

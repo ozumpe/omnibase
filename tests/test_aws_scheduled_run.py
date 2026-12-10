@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -65,6 +66,9 @@ def test_the_runner_follows_step_5_with_the_docker_sandbox_and_the_cap() -> None
     assert ("main.py --contract roman --brakes-breaker-threshold 5 --loop --loop-max-cycles 7"
             in script)
     assert "tee -i -a" in script
+    # Phase B on the box (OMNI-242): only a sustained model error starts a
+    # cycle, and the run ends at the first tick that starts nothing.
+    assert "--loop-trigger model-error --loop-stop-when-idle true" in script
     # check_connections comes before the loop, and its failure ends the run.
     assert script.index("check_connections.py --deep") < script.index("main.py --contract")
     # Its lines reach the report, so a failed preflight says which check failed.
@@ -72,6 +76,18 @@ def test_the_runner_follows_step_5_with_the_docker_sandbox_and_the_cap() -> None
     assert sr.summary_lines("  noise\n[check]   ✗ Pager  no confirmed subscription\n") == [
         "[check]   ✗ Pager  no confirmed subscription"]
     assert "SIS_ALLOW_UNSANDBOXED_LLM" not in script and "canary" not in script
+
+
+def test_the_run_is_marked_started_before_anything_appends_to_the_box() -> None:
+    # OMNI-251: the capture appends scored weeks and log lines before the loop
+    # starts. The mark comes first, the fetched series is re-marked before the
+    # capture, and neither failing ends the run.
+    script = sr.runner_script(_cfg())
+    mark = script.index("python -m sis.artifact_sync mark >")
+    assert mark < script.index(sr.start_marker(_cfg().run_id))
+    series = script.index("python -m sis.artifact_sync mark episodic_scored.jsonl")
+    assert script.index("  fetch_series\n") < series < script.index("  capture_trace\n")
+    assert "run.json counts from the loop's start" in script
 
 
 def test_the_runner_reads_the_key_on_the_box_and_never_prints_it() -> None:
@@ -259,7 +275,8 @@ def test_private_fixtures_that_cannot_be_fetched_or_differ_end_the_run_before_an
     assert code == 1
     assert says in log and "nothing was spent" in log
     assert f"[scheduled] {RUN} exit 1" in log
-    assert "poetry" not in calls       # no preflight, no loop
+    # No preflight, no loop: only the run-start mark (OMNI-251) ran.
+    assert "check_connections" not in calls and "main.py" not in calls
     # What reaches the log names files, never their contents.
     assert '"args"' not in log
 
@@ -291,7 +308,7 @@ def test_earlier_runs_logs_that_cannot_be_fetched_end_the_run_before_any_spend(
     code, log, calls = _run_box(tmp_path, home, contract="roman")
     assert code == 1
     assert "could not fetch earlier runs' episodic logs" in log and "nothing was spent" in log
-    assert "poetry" not in calls
+    assert "check_connections" not in calls and "main.py" not in calls
 
 
 def test_without_a_bucket_no_earlier_logs_are_fetched(tmp_path: pathlib.Path) -> None:
@@ -686,7 +703,7 @@ def test_summary_keeps_the_lines_worth_reporting() -> None:
 # --- one run, against fakes ---------------------------------------------------
 
 class _Waiter:
-    def __init__(self, ec2: "_FakeEC2", state: str) -> None:
+    def __init__(self, ec2: _FakeEC2, state: str) -> None:
         self.ec2, self.target = ec2, state
 
     def wait(self, **_: Any) -> None:
@@ -778,6 +795,71 @@ def test_a_loop_that_never_stops_is_abandoned_and_the_box_still_stops() -> None:
     assert out.interrupted and out.abandoned and out.instance_stopped
 
 
+class _FlakySSM(_FakeSSM):
+    """Its log polls fail *failures* times in a row (OMNI-266), then answer."""
+
+    def __init__(self, logs: list[str], failures: int) -> None:
+        super().__init__(logs)
+        self.failures = failures
+
+    def get_command_invocation(self, **kw: Any) -> dict[str, Any]:
+        polling = "awk" in "\n".join(self.sent[-1])
+        if polling and self.failures:
+            self.failures -= 1
+            raise ConnectionError("Could not connect to the endpoint URL")
+        return super().get_command_invocation(**kw)
+
+
+def test_a_transient_poll_error_does_not_end_the_watch() -> None:
+    # OMNI-266: one failed SSM poll ended the watch and stopped the box mid-run.
+    ec2 = _FakeEC2("stopped")
+    ssm = _FlakySSM([_log("[cycle] 1"), _log("[cycle] 1", "[sis] artifacts synced to s3://b/r",
+                                            f"[scheduled] {RUN} exit 0")], failures=2)
+    out = _run(ec2, ssm)
+    assert out.error is None and out.state.phase is sr.Phase.EXITED and out.state.synced
+    assert out.instance_stopped
+
+
+def test_a_poll_that_keeps_failing_ends_the_run_and_still_stops_the_box() -> None:
+    ec2 = _FakeEC2("stopped")
+    out = _run(ec2, _FlakySSM([_log("[cycle] 1")], failures=10**6))
+    assert out.error and "ConnectionError" in out.error and "poll" in out.error
+    assert out.instance_stopped and ec2.calls == ["start", "stop"]
+
+
+def test_sigterm_stops_the_loop_waits_for_its_sync_and_stops_the_box() -> None:
+    # OMNI-266: a task killed mid-run left the box up and its logs unsynced.
+    ec2 = _FakeEC2("stopped")
+    ssm = _FakeSSM([_log("[cycle] 1"), _log("[cycle] 1", "[sis] artifacts synced to s3://b/r",
+                                           f"[scheduled] {RUN} exit 130")])
+    naps: list[float] = []
+
+    def sleep(seconds: float) -> None:
+        naps.append(seconds)
+        if len(naps) == 2:
+            raise sr.Terminated("SIGTERM")
+
+    box = sr.Box(ec2, ssm, sleep=sleep)
+    ticks = iter(range(0, 10**6, 60))
+    out = sr.run_once(box, _cfg(), clock=lambda: float(next(ticks)), say=lambda m: None)
+    assert out.error and "SIGTERM" in out.error
+    assert out.interrupted and any("C-c" in " ".join(c) for c in ssm.sent)
+    assert out.state.synced and out.instance_stopped and ec2.calls == ["start", "stop"]
+
+
+def test_the_sigterm_handler_raises_once_then_ignores_the_rest() -> None:
+    import signal
+
+    before = signal.getsignal(signal.SIGTERM)
+    try:
+        sr.trap_sigterm()
+        with pytest.raises(sr.Terminated):
+            os.kill(os.getpid(), signal.SIGTERM)
+        assert signal.getsignal(signal.SIGTERM) is signal.SIG_IGN, "a second one is ignored"
+    finally:
+        signal.signal(signal.SIGTERM, before)
+
+
 def test_the_report_says_when_the_box_was_not_stopped() -> None:
     out = sr.Outcome(started=True, instance_stopped=False)
     assert "instance stopped: NO, take it down by hand" in sr.report(_cfg(), out)
@@ -835,6 +917,59 @@ def test_tofu_is_installed_only_with_the_pinned_checksum(tmp_path: pathlib.Path,
     assert urls == [f"https://github.com/opentofu/opentofu/releases/download/"
                     f"v{sr.TOFU_VERSION}/tofu_{sr.TOFU_VERSION}_linux_{arch}.zip"]
     assert sr.install_tofu(tmp_path / "cache", fetch=lambda url: b"never") == path  # cached
+
+
+_BOOTSTRAP = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "aws_bootstrap.sh"
+_AWS_CLI_KEY = _BOOTSTRAP.parent / "aws_cli_key.asc"
+_UV_PINS = _BOOTSTRAP.parent / "uv-requirements.txt"
+
+
+def _fingerprint(armored: str) -> str:
+    """The v4 fingerprint of an armored key's primary key (RFC 4880 12.2)."""
+    import base64
+
+    body = armored.split("\n\n", 1)[1].split("\n=", 1)[0]
+    data = base64.b64decode("".join(body.split()))
+    tag = data[0]
+    if tag & 0x40:   # new format
+        length, start = (data[1], 2) if data[1] < 192 else (
+            ((data[1] - 192) << 8) + data[2] + 192, 3)
+    else:            # old format
+        size = {0: 1, 1: 2, 2: 4}[tag & 0x03]
+        length, start = int.from_bytes(data[1:1 + size], "big"), 1 + size
+    packet = data[start:start + length]
+    return hashlib.sha1(b"\x99" + len(packet).to_bytes(2, "big") + packet).hexdigest().upper()
+
+
+def test_the_bootstrap_pipes_nothing_from_the_network_into_a_shell() -> None:
+    # OMNI-266: uv came from `curl | sh` and the AWS CLI zip was installed unchecked.
+    script = _BOOTSTRAP.read_text(encoding="utf-8")
+    assert not re.search(r"curl[^\n]*\|\s*(ba)?sh", script)
+    assert "astral.sh/uv/install.sh" not in script
+
+
+def test_the_aws_cli_is_installed_only_with_a_good_signature_from_its_pinned_key() -> None:
+    script = _BOOTSTRAP.read_text(encoding="utf-8")
+    fingerprint = re.search(r'AWS_CLI_KEY_FPR=([0-9A-F]{40})', script)
+    assert fingerprint, "the key's fingerprint is pinned in the script"
+    assert _fingerprint(_AWS_CLI_KEY.read_text(encoding="utf-8")) == fingerprint.group(1)
+    verify, install = script.index("gpgv"), script.index("/tmp/aws/install")
+    assert verify < install and ".zip.sig" in script and "aws_cli_key.asc" in script
+
+
+def test_uv_is_installed_from_pinned_hashes() -> None:
+    script = _BOOTSTRAP.read_text(encoding="utf-8")
+    assert "--require-hashes" in script and "uv-requirements.txt" in script
+    pins = [ln for ln in _UV_PINS.read_text(encoding="utf-8").splitlines()
+            if ln.strip() and not ln.startswith("#")]
+    joined = " ".join(pins)
+    assert re.match(r"uv==\d+\.\d+\.\d+ ", joined.replace("\\", " "))
+    assert len(re.findall(r"--hash=sha256:[0-9a-f]{64}", joined)) >= 2   # x86_64 and arm64
+
+
+def test_the_bootstrap_is_valid_shell() -> None:
+    result = subprocess.run(["bash", "-n", str(_BOOTSTRAP)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
 
 
 def test_the_bootstrap_check_is_valid_shell_and_reads_three_states(tmp_path: pathlib.Path) -> None:
@@ -974,6 +1109,20 @@ def test_both_stacks_build_the_box_from_one_module() -> None:
         'variable "create_instance"')[1]
 
 
+def test_the_box_writes_only_where_a_run_writes() -> None:
+    # OMNI-246: never the private fixtures (specs/) or the box stack's state (tofu/).
+    import re
+
+    base = (_INFRA / "main.tf").read_text()
+    write = base.split('Sid    = "WriteRunArtifacts"')[1].split("Sid")[0]
+    assert re.search(r'Action = "s3:PutObject"', write)
+    keys = set(re.findall(r'artifacts\.arn\}/([^"]*)"', write))
+    assert keys == {"runs/*", "traces/*", "series/*"}
+    assert sr.TRACE_KEY.startswith("traces/") and sr.SERIES_KEY.startswith("series/")
+    read = base.split('Sid      = "ReadArtifacts"')[1].split("Sid")[0]
+    assert "PutObject" not in read
+
+
 def test_the_box_stack_keeps_locked_state_in_s3() -> None:
     versions = (_INFRA / "box" / "versions.tf").read_text()
     assert 'backend "s3"' in versions and "use_lockfile = true" in versions
@@ -983,7 +1132,7 @@ def test_the_box_stack_keeps_locked_state_in_s3() -> None:
 def test_the_runner_policy_can_build_the_box_but_grants_no_iam_or_secret() -> None:
     import json
 
-    policy = json.loads((_INFRA / "scheduled_runner_policy.json").read_text())
+    policy = json.loads(_policy())
     actions = [a for st in policy["Statement"] for a in
                ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])]
     assert "ec2:RunInstances" in actions and "ec2:TerminateInstances" in actions
@@ -997,8 +1146,74 @@ def test_the_runner_policy_can_build_the_box_but_grants_no_iam_or_secret() -> No
         if set(st["Action"]) & {"ec2:TerminateInstances", "ec2:RunInstances"} and \
                 "instance/*" in str(st["Resource"]):
             assert "sis-first-run" in json.dumps(st["Condition"])   # only the tagged box
+            if "ec2:RunInstances" in st["Action"]:
+                # Only the box's own size (OMNI-172): the launch can't grow.
+                size = re.search(r'variable "instance_type" \{[^}]*default\s*=\s*"([^"]+)"',
+                                 (_INFRA / "box" / "variables.tf").read_text())
+                assert size is not None
+                assert st["Condition"]["StringEquals"]["ec2:InstanceType"] == size.group(1)
         if "s3:PutObject" in st["Action"]:
             assert st["Resource"].endswith("/tofu/*")              # state, never the runs
         if "image/*" in str(st["Resource"]):
             # Canonical's AMIs are aliased `amazon`, which is what ec2:Owner sees.
             assert "amazon" in st["Condition"]["StringEquals"]["ec2:Owner"]
+
+
+# --- the runner policy is a template, filled in locally (OMNI-273) ----------------
+
+_POLICY_SCRIPT = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "runner_policy.py"
+
+
+def _policy_script() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("runner_policy", _POLICY_SCRIPT)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _policy(account: str = "012345678901") -> str:
+    script = _policy_script()
+    return str(script.render(script.TEMPLATE.read_text(encoding="utf-8"), account))
+
+
+def test_the_committed_policy_names_no_account_but_canonicals() -> None:
+    # OMNI-273: the account ID sat on 14 lines of a committed file.
+    template = (_INFRA / "scheduled_runner_policy.template.json").read_text()
+    canonical = "099720109477"   # Canonical's AMI owner, public
+    assert set(re.findall(r"\d{12}", template)) == {canonical}
+    assert not (_INFRA / "scheduled_runner_policy.json").exists()
+    rendered = _policy("012345678901")
+    assert rendered.count("012345678901") == template.count("${account_id}") >= 10
+    assert "${" not in rendered
+
+
+@pytest.mark.parametrize("account", ["", "12345678901", "1234567890123", "12345678901a"])
+def test_an_account_id_that_is_not_twelve_digits_is_refused(account: str) -> None:
+    with pytest.raises(ValueError, match="twelve digits"):
+        _policy(account)
+
+
+def test_the_account_comes_from_the_local_secrets_file(tmp_path: pathlib.Path) -> None:
+    script = _policy_script()
+    secrets, out = tmp_path / "secrets.local.yml", tmp_path / "policy.local.json"
+    assert script.main(["--secrets", str(secrets), "--out", str(out)]) == 1, "no file, no ID"
+    secrets.write_text("aws:\n  region: us-east-1\n  account_id: ''\n")
+    assert script.main(["--secrets", str(secrets), "--out", str(out)]) == 1, "empty, no ID"
+    secrets.write_text("aws:\n  account_id: '012345678901'\n")
+    assert script.main(["--secrets", str(secrets), "--out", str(out)]) == 0
+    assert "arn:aws:iam::012345678901:role/sis-first-run-instance" in out.read_text()
+    assert script.main(["--account-id", "210987654321", "--secrets", str(secrets),
+                        "--out", str(out)]) == 0
+    assert "210987654321" in out.read_text() and "012345678901" not in out.read_text()
+
+
+@pytest.mark.parametrize("unquoted", ["012345670123", "123456789012"])
+def test_an_unquoted_account_id_is_refused(tmp_path: pathlib.Path, unquoted: str) -> None:
+    # YAML reads 012345670123 as an octal number: the ID would come out wrong.
+    secrets = tmp_path / "secrets.local.yml"
+    secrets.write_text(f"aws:\n  account_id: {unquoted}\n")
+    with pytest.raises(ValueError, match="quote aws.account_id"):
+        _policy_script().account_from(secrets)
+    assert _policy_script().main(["--secrets", str(secrets),
+                                  "--out", str(tmp_path / "p.json")]) == 1

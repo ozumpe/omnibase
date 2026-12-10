@@ -17,7 +17,9 @@
 # Emergency override:      git commit --no-verify
 #
 # Skipped for merge commits (git merge's own generated message, not
-# hand-authored) and for fixup!/squash! commits (rebased away before review).
+# hand-authored) and for fixup!/squash!/amend! commits, which exist to be
+# squashed by `git rebase --autosquash`. CI's commit-lint fails one that is
+# pushed unsquashed.
 
 set -euo pipefail
 
@@ -31,7 +33,7 @@ if git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; then
 fi
 
 first_line="$(head -n1 "$msg_file")"
-if [[ "$first_line" =~ ^(fixup|squash)! ]]; then
+if [[ "$first_line" =~ ^(fixup|squash|amend)! ]]; then
   exit 0
 fi
 

@@ -4,8 +4,8 @@
 in PR #93 — the schema keys, the tier-gated write path and the Panel app. The
 second slice (2026-08-28) closed the three parts of the ticket the first left
 out: the CEO brake panel, the episodic-history panel, and the justification a
-`strict_` edit now has to carry. Deployment artifacts (`Dockerfile.frontend`,
-`Caddyfile`) follow separately.
+`strict_` edit now has to carry. The deployment artifacts (`Dockerfile.frontend`,
+`Caddyfile`) are deliberately not written: see the deployment notes below.
 See [OMNI-28](https://olafzumpe.atlassian.net/browse/OMNI-28). **Depends on OMNI-27**
 (PR #92, merged 2026-08-16): `sis/config.py`'s schema, the committed `config.yml`, and
 `sis.config.effective()` (already exercised by `main.py --show-config`) are what
@@ -34,8 +34,10 @@ editable freely.
 a `forbidden_` edit, and an unjustified `strict_` edit, no matter what the
 browser sends — a widget that is merely disabled is not a gate, it is a
 suggestion. The Panel layer renders that same tier information, but nothing
-depends on it doing so. This direct check does not contain the YAML-rendering
-defect above: a permitted string value can alter other keys in the rendered file.
+depends on it doing so. The rendering is guarded too (OMNI-52): every string
+is escaped, a control character is refused, and a save that would not read
+back exactly as approved is refused, so a permitted string value cannot alter
+other keys in the rendered file.
 
 ## What the read side shows
 
@@ -94,7 +96,9 @@ where it does matter.
 ## Every committed change is recorded
 
 `save_edits()` appends to `runtime/operator_audit.jsonl` (gitignored, local
-operational state): timestamp, key, tier, before/after, and the justification.
+operational state, always under the project root): timestamp, who saved
+(`github:<login>` when signed in, else `local:<account>`), key, tier,
+before/after, and the justification.
 Three choices worth noting:
 
 - **The write path does the recording, not the UI** — so the record is a
@@ -318,6 +322,12 @@ never reaches Ray or the actors (`tests/test_viewer.py`). It is served through
 refusal applies: no authentication on a non-loopback bind. Its port is
 `frontend.port` plus one, or `--port`. Open it as `http://localhost:<port>`.
 Bokeh's websocket refuses a page loaded from `127.0.0.1`.
+
+The predictor it asks is merged, model-written code, so the viewer asks it in
+the docker sandbox whenever docker and the `sandbox.image` image are present
+(OMNI-269). It stays in the subprocess sandbox only when docker or the image is
+missing, or when `SIS_SANDBOX=subprocess` was set, and it prints a warning when
+that happens: in that sandbox the predictor can read this machine's files.
 
 Not built: the static snapshot export the ticket names for sharing a demo, and
 the geo heat map (slice 3).

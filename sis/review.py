@@ -13,8 +13,9 @@ Two parts, and both must approve:
   already have: no import outside :data:`SAFE_MODULES`, no call to ``open``,
   ``exec``, ``eval`` and the like, and no indirect way to a builtin
   (``__builtins__``, an unusual dunder attribute, ``getattr`` with a computed
-  or dunder name, ``setattr``). The sandbox stops such code at run time; this stops it
-  reaching a human's review queue, and no model's answer can override it.
+  or dunder name, ``setattr``). The rules are hygiene, not the boundary: the
+  docker sandbox is what stops such code at run time. This stops the easy
+  routes reaching a human's review queue, and no model's answer can override it.
 - **The reviewer model** (:func:`model_review`), a real LLM when
   ``proposer.backend`` is not ``stub``. It gets its own interface (D3): a
   schema-constrained reply (:func:`parse_reply`) treated as untrusted input,
@@ -30,8 +31,11 @@ from __future__ import annotations
 
 import ast
 import difflib
+import importlib
 import json
 import re
+import sys
+import types
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
@@ -115,9 +119,89 @@ def _top_imports(tree: ast.AST) -> set[str]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             names.update(alias.name.split(".")[0] for alias in node.names)
-        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+        elif isinstance(node, ast.ImportFrom) and node.level:
+            # A relative import reaches a sibling module, which no allowlist
+            # can vouch for (OMNI-244).
+            names.add("." * node.level + (node.module or ""))
+        elif isinstance(node, ast.ImportFrom) and node.module:
             names.add(node.module.split(".")[0])
     return names
+
+
+def _module_aliases(tree: ast.AST) -> dict[str, str]:
+    """Name an ``import`` binds -> the module (``import random as r`` binds ``r``)."""
+    found: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    found[alias.asname] = alias.name
+                else:
+                    top = alias.name.split(".")[0]
+                    found[top] = top
+    return found
+
+
+def _from_imports(tree: ast.AST, module: str, names: Iterable[str]) -> dict[str, str]:
+    """Name bound by ``from <module> import <name> [as alias]`` -> the original name."""
+    wanted = set(names)
+    return {alias.asname or alias.name: alias.name
+            for node in ast.walk(tree)
+            if isinstance(node, ast.ImportFrom) and not node.level and node.module == module
+            for alias in node.names if alias.name in wanted}
+
+
+def _member_is_foreign_module(module: str, name: str) -> bool:
+    """Is ``module.name`` itself a module that is not on the allowlist?
+
+    Asked only of an allowlisted module, which is safe to import here. It
+    catches a module re-exported under another name (``enum.bltns`` is
+    ``builtins``, OMNI-258), which no list of module names would.
+    """
+    if module.split(".")[0] not in SAFE_MODULES:
+        return False
+    try:
+        member = getattr(importlib.import_module(module), name, None)
+    except ImportError:
+        return False
+    return isinstance(member, types.ModuleType) \
+        and member.__name__.split(".")[0] not in SAFE_MODULES
+
+
+def _unsafe_member(name: str, module: str | None = None) -> bool:
+    """A module member that is a way out: private, or another module not on the allowlist.
+
+    ``dataclasses.sys`` and ``random._os`` reach ``sys`` and ``os`` through a
+    module that is itself safe to import (OMNI-244); ``enum.bltns`` reaches
+    ``builtins`` under a name that is not a module's (OMNI-258).
+    """
+    if _is_dunder(name):
+        return name not in PLAIN_DUNDERS
+    if name.startswith("_") or (name in sys.stdlib_module_names and name not in SAFE_MODULES):
+        return True
+    return module is not None and _member_is_foreign_module(module, name)
+
+
+def _docstrings(tree: ast.AST) -> set[int]:
+    """``id()`` of each docstring constant: prose, not a name the code uses."""
+    found: set[int] = set()
+    for node in ast.walk(tree):
+        body = getattr(node, "body", None)
+        if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
+                and isinstance(body[0].value, ast.Constant):
+            found.add(id(body[0].value))
+    return found
+
+
+_DUNDER_IN_TEXT = re.compile(r"__[A-Za-z0-9_]+__")
+_NAME_GETTERS = frozenset({"attrgetter", "methodcaller"})
+# Builtins that read or write an attribute by a name given at run time. Each
+# call is checked below; bound to another name (``g = getattr``) it is not.
+_REFLECTION = frozenset({"delattr", "getattr", "hasattr", "setattr"})
+# A zone key names a zone; anything else is a path ``ZoneInfo`` would read.
+_ZONE_KEY = re.compile(r"[A-Za-z][A-Za-z0-9_+-]*(?:/[A-Za-z0-9_+-]+)*")
+# ``zoneinfo`` members that read a file or change where zones are read from.
+_ZONEINFO_FILE_ACCESS = frozenset({"from_file", "reset_tzpath"})
 
 
 def _called_names(tree: ast.AST) -> set[str]:
@@ -132,7 +216,63 @@ def _is_dunder(name: str) -> bool:
 def _indirect_reaches(tree: ast.AST) -> set[str]:
     """Ways to a builtin that name no import and call no I/O builtin by name."""
     found: set[str] = set()
+    modules = _module_aliases(tree)
+    getters = _from_imports(tree, "operator", _NAME_GETTERS)
+    zones = set(_from_imports(tree, "zoneinfo", {"ZoneInfo"}))
+    zones |= {alias for alias, module in modules.items() if module == "zoneinfo"}
+    docstrings = _docstrings(tree)
+    called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
+    # A module name may appear as ``module.member`` or as getattr's first
+    # argument, where the member is checked. Anywhere else (``d = dataclasses``,
+    # ``f(dataclasses)``) it leaves the name the rules know it by (OMNI-258).
+    module_uses = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Attribute)}
+    module_uses |= {id(node.args[0]) for node in ast.walk(tree)
+                    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                    and node.func.id in ("getattr", "hasattr") and node.args}
     for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and id(node) not in called \
+                and (node.id in IO_CALLS or node.id in _REFLECTION or node.id in getters):
+            found.add(f"names {getters.get(node.id, node.id)} without calling it")
+        elif isinstance(node, ast.Name) and node.id in modules \
+                and isinstance(node.ctx, ast.Load) and id(node) not in module_uses:
+            found.add(f"uses module {node.id} as a value")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                and node.value.id in modules and not _is_dunder(node.attr) \
+                and _unsafe_member(node.attr, modules[node.value.id]):
+            found.add(f"reaches {node.value.id}.{node.attr}")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                and node.value.id in modules and node.attr in _NAME_GETTERS \
+                and modules[node.value.id] == "operator" and id(node) not in called:
+            found.add(f"names {node.value.id}.{node.attr} without calling it")
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            for alias in node.names:
+                if node.module != "__future__" and _unsafe_member(alias.name, node.module):
+                    found.add(f"imports {node.module}.{alias.name}")
+        elif isinstance(node, ast.Constant) and isinstance(node.value, str) \
+                and id(node) not in docstrings:
+            for dunder in sorted(set(_DUNDER_IN_TEXT.findall(node.value)) - PLAIN_DUNDERS):
+                found.add(f"names {dunder} in a string")  # "{0.__class__}".format
+        if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                and node.value.id in zones and node.attr in _ZONEINFO_FILE_ACCESS:
+            found.add(f"reaches {node.value.id}.{node.attr}")
+        if isinstance(node, ast.Call):
+            getter = (getters.get(node.func.id, node.func.id) if isinstance(node.func, ast.Name)
+                      else node.func.attr if isinstance(node.func, ast.Attribute) else None)
+            if getter in _NAME_GETTERS:
+                for arg in node.args[:1] if getter == "methodcaller" else node.args:
+                    if not (isinstance(arg, ast.Constant) and isinstance(arg.value, str)):
+                        found.add(f"{getter}() with a computed name")
+                    elif any(part.startswith("_") for part in arg.value.split(".")):
+                        found.add(f"{getter}() with a private name")
+            zone_call = (isinstance(node.func, ast.Name) and node.func.id in zones) or (
+                isinstance(node.func, ast.Attribute) and node.func.attr == "ZoneInfo"
+                and isinstance(node.func.value, ast.Name) and node.func.value.id in zones)
+            if zone_call:
+                key = node.args[0] if node.args else None
+                if node.keywords or not (isinstance(key, ast.Constant)
+                                         and isinstance(key.value, str)
+                                         and _ZONE_KEY.fullmatch(key.value)):
+                    found.add("ZoneInfo() with a key that is not a plain zone name")
         if isinstance(node, ast.Name) and node.id == "__builtins__":
             found.add("reads __builtins__")
         elif isinstance(node, ast.Attribute) and _is_dunder(node.attr) \
@@ -142,13 +282,28 @@ def _indirect_reaches(tree: ast.AST) -> set[str]:
             func = node.func.id
             if func in ("setattr", "delattr"):
                 found.add(f"{func}()")
-            elif func in ("getattr", "hasattr") and len(node.args) >= 2:
-                name = node.args[1]
-                if not (isinstance(name, ast.Constant) and isinstance(name.value, str)):
-                    found.add(f"{func}() with a computed name")
-                elif _is_dunder(name.value) and name.value not in PLAIN_DUNDERS:
-                    found.add(f"{func}() with a dunder name")
+            elif func in ("getattr", "hasattr"):
+                found.update(_reflection_findings(func, node, modules))
     return found
+
+
+def _reflection_findings(func: str, node: ast.Call, modules: dict[str, str]) -> set[str]:
+    """What a ``getattr``/``hasattr`` call reaches, judged by its arguments."""
+    if any(isinstance(arg, ast.Starred) for arg in node.args) or node.keywords:
+        return {f"{func}() with splatted arguments"}
+    if len(node.args) < 2:
+        return set()
+    target, name = node.args[0], node.args[1]
+    if not (isinstance(name, ast.Constant) and isinstance(name.value, str)):
+        return {f"{func}() with a computed name"}
+    if _is_dunder(name.value):
+        return set() if name.value in PLAIN_DUNDERS else {f"{func}() with a dunder name"}
+    if isinstance(target, ast.Name) and target.id in modules \
+            and _unsafe_member(name.value, modules[target.id]):
+        return {f"{func}() reaches {target.id}.{name.value}"}
+    if name.value.startswith("_"):
+        return {f"{func}() with a private name"}
+    return set()
 
 
 def _parse(source: str) -> ast.AST | None:

@@ -24,7 +24,7 @@ from typing import Any, Literal
 
 import ray
 
-from sis import config, contract, contract_author, episodic, gauntlet, policy, proposer
+from sis import config, contract, contract_author, episodic, gauntlet, llm, policy, proposer
 from sis import feature as feature_mod
 from sis import review as review_mod
 from sis import verdict as verdict_mod
@@ -254,6 +254,17 @@ def _version_for(pr: PullRequest) -> str:
 def _sha(source: str) -> str:
     """The short hash a candidate is recorded under."""
     return hashlib.sha256(source.encode("utf-8")).hexdigest()[:12]
+
+
+def _same_code(a: str, b: str) -> bool:
+    """Whether *a* and *b* differ at most in trailing whitespace (OMNI-253).
+
+    A retrain that only adds or drops a newline is the merged model again,
+    not a new one, and must not reach the held-out weeks as one.
+    """
+    def norm(source: str) -> list[str]:
+        return [line.rstrip() for line in source.strip().splitlines()]
+    return norm(a) == norm(b)
 
 
 def _built(spec: contract.Contract, source: str) -> dict[str, Any]:
@@ -806,6 +817,7 @@ class SWE(Role):
         self, story_id: str, contract_name: str | None = None,
         output_limit: int | None = None,
         earlier: Sequence[Mapping[str, Any]] = (),
+        retrain: bool = False,
     ) -> dict[str, Any]:
         """One step of the story: propose, judge, commit, and open the PR when due.
 
@@ -814,6 +826,10 @@ class SWE(Role):
         *earlier* is what earlier runs' logs say was rejected
         (:func:`sis.feature.earlier_rejections`): a new box remembers it as if
         it had judged it itself (OMNI-189).
+        *retrain* is a cycle the model-error trigger started (OMNI-237): a
+        built feature that still passes its gates is not "nothing to build",
+        since lowering its error is the point; the result's ``proposed`` says
+        whether a proposal came back (OMNI-254).
 
         **What the proposal cost is never lost** (OMNI-55, M16). The cost is
         known only here, and the driver learns it from the return value. So
@@ -826,11 +842,16 @@ class SWE(Role):
         paid: dict[str, Any] = {}
         proposer.reset_last_usage()  # a step that asks for no proposal reports none
         try:
-            result = self._implement(story_id, contract_name, paid, output_limit, earlier)
+            result = self._implement(story_id, contract_name, paid, output_limit, earlier,
+                                     retrain)
         except Exception as exc:  # noqa: BLE001 - reported with its cost, never lost
             if not paid:
                 raise
             result = self._failed_after_proposal(story_id, exc, paid)
+        # A proposal that came back, cut off or whole: an error before one
+        # (a 429, a 5xx, a dropped connection) retrained nothing, so it is no
+        # futility strike and acts on no firing (OMNI-254).
+        result.setdefault("proposed", bool(paid.get("proposed")))
         if (usage := proposer.last_usage()) is not None:
             result["usage"] = usage  # token counts only, never text (OMNI-220)
         return result
@@ -873,6 +894,7 @@ class SWE(Role):
     def _implement(
         self, story_id: str, contract_name: str | None, paid: dict[str, Any],
         output_limit: int | None = None, earlier: Sequence[Mapping[str, Any]] = (),
+        retrain: bool = False,
     ) -> dict[str, Any]:
         # What this target is judged by — reference, inputs, margin. Resolved
         # FIRST, before any artifact is touched: a bad contract name is a
@@ -937,7 +959,15 @@ class SWE(Role):
             # changed. Passing, there is nothing to build, which is the target
             # converging (OMNI-138); failing, its reason starts the rebuild.
             standing = gauntlet.validate(current_source, contract=spec)
-            if standing.passed:
+            if standing.passed and retrain:
+                # The model-error trigger asks for a lower error, not a build
+                # (OMNI-237): the next step starts from the merged module.
+                feature = {**feature_mod.with_note(
+                    feature_mod.new_feature(feature_mod.feature_branch(story_id), story_id),
+                    "retrain: the merged module passes its gates, but its live error "
+                    "breached; propose one with a lower error on held-out history"),
+                    "retrain": True}
+            elif standing.passed:
                 # Usually caught before planning (already_built); a plan made
                 # anyway is closed, not left In Progress (OMNI-149).
                 built = _built(spec, current_source)
@@ -945,9 +975,10 @@ class SWE(Role):
                     story_id, IssueStatus.DONE, f"Nothing to build: {built['reason']}"))
                 ray.get(self._sm.set_plan.remote(spec.name, None))
                 return built
-            feature = feature_mod.with_note(
-                feature_mod.new_feature(feature_mod.feature_branch(story_id), story_id),
-                f"the current module fails: {standing.reason}")
+            else:
+                feature = feature_mod.with_note(
+                    feature_mod.new_feature(feature_mod.feature_branch(story_id), story_id),
+                    f"the current module fails: {standing.reason}")
         baseline_sha = _sha(judged_against)
         if not revising and (feature is None or not feature["steps"]):
             # A step from the base: what earlier runs rejected against this
@@ -973,7 +1004,7 @@ class SWE(Role):
                 output_limit=output_limit)
         except proposer.ProposalCutOff as exc:
             # The proposer answered: what fails from here on is the step's.
-            paid.update(proposing=False, cost=proposer.last_cost_usd())
+            paid.update(proposing=False, proposed=True, cost=proposer.last_cost_usd())
             # Nothing to judge, and not the candidate's doing: a failed cycle
             # the log names as the proposer's, its spend kept (L33, OMNI-78).
             reason = f"proposer: {exc}"
@@ -985,7 +1016,7 @@ class SWE(Role):
                     "cost_usd": proposer.last_cost_usd(), "candidate_sha": None,
                     "contract": spec.name, "model": proposer.last_model(),
                     "cut_off": True}
-        paid.update(proposing=False, cost=proposer.last_cost_usd())
+        paid.update(proposing=False, proposed=True, cost=proposer.last_cost_usd())
         # The model this cycle called, None for the stub: what the episodic log
         # records, rather than whatever is configured (L53, OMNI-150).
         model = proposer.last_model()
@@ -1000,6 +1031,15 @@ class SWE(Role):
             unchanged = verdict_mod.Verdict.of(
                 "noop", "no change: the revision is identical to the head the review sent back")
             report = gauntlet.Result(passed=False, reason=unchanged.detail, verdict=unchanged)
+        elif (building and (retrain or bool(feature and feature.get("retrain")))
+              and judged_against and _same_code(candidate, judged_against)):
+            # The merged module, proposed back: no retrain, and no held-out
+            # judgement spent on it (OMNI-237). Up to trailing whitespace, and
+            # in a revision too, where the head is not the merged module
+            # (OMNI-253).
+            unchanged = verdict_mod.Verdict.of(
+                "noop", "no change: the retrain proposed the merged module unchanged")
+            report = gauntlet.Result(passed=False, reason=unchanged.detail, verdict=unchanged)
         elif judged_before is not None:
             ray.get(self._ws.emit.remote("candidate.resubmitted", story_id=story_id,
                                          candidate_sha=candidate_sha,
@@ -1009,8 +1049,13 @@ class SWE(Role):
         else:
             # Benchmark the candidate against the source the cycle is based on (the
             # merged target), not the stale local file — see KNOWN_ISSUES.md H1.
+            # A retrain must also beat the merged model it would replace, on
+            # the same held-out weeks (OMNI-237, Olaf's choice 2026-12-02).
+            replaces = (judged_against or None) if building and (
+                retrain or bool(feature and feature.get("retrain"))) else None
             report = gauntlet.validate(
-                candidate, baseline, baseline_source=judged_against or None, contract=spec)
+                candidate, baseline, baseline_source=judged_against or None, contract=spec,
+                incumbent_source=replaces)
 
         if not report.passed:
             judged = verdict_mod.failure_of(report)
@@ -1124,8 +1169,13 @@ class SWE(Role):
         branch), so a human merges exactly the steps the PR shows.
         """
         building = isinstance(spec, contract.FeatureContract)
-        verdict = review_mod.review(review_mod.Subject(
-            spec, self._base_source(spec)[0], head, tuple(feature["attempts"])))
+        try:
+            verdict = review_mod.review(review_mod.Subject(
+                spec, self._base_source(spec)[0], head, tuple(feature["attempts"])))
+        except llm.LLMCallFailed as exc:
+            # Lost after it was sent: charged with the step (OMNI-267).
+            paid["cost"] = float(paid.get("cost", 0.0)) + exc.cost_usd
+            raise
         paid["cost"] = float(paid.get("cost", 0.0)) + verdict.cost_usd
         cost_usd = paid["cost"]
         feature = feature_mod.with_review(feature, approved=verdict.approved,
@@ -1209,7 +1259,8 @@ class QA(Role):
         super().__init__("QA", "QA", parent="CTO")
 
     def review(
-        self, story_id: str, pr_id: str, contract_name: str | None = None
+        self, story_id: str, pr_id: str, contract_name: str | None = None,
+        retrain: bool = False,
     ) -> tuple[bool, str | None, dict[str, str] | None]:
         """Verify the PR against its story: ``(approved, gauntlet_reason, verdict)``.
 
@@ -1218,6 +1269,9 @@ class QA(Role):
         rejection from a neutral one — an *inconclusive* benchmark (OMNI-41) is
         the same fact at QA as at the SWE stage and must not become a bug and a
         breaker count just because QA re-measured.
+
+        A *retrain* (OMNI-237) must beat the merged model at QA too, as it had
+        to at the SWE's step (OMNI-253).
         """
         issue = ray.get(self._ws.get_issue.remote(story_id))
         # Resolved before the PR is read: which file holds the candidate is a
@@ -1242,7 +1296,8 @@ class QA(Role):
             baseline_source = merged or (
                 local.read_text(encoding="utf-8") if local.exists() else None)
             report = gauntlet.validate(
-                pr.artifact, 0.0, baseline_source=baseline_source, contract=spec)
+                pr.artifact, 0.0, baseline_source=baseline_source, contract=spec,
+                incumbent_source=merged if (retrain and merged) else None)
             ok = report.passed
             reason = report.reason
             judged = verdict_mod.of_result(report)
@@ -1672,8 +1727,9 @@ class DevOps(Role):
         The version-control system is the source of truth for what awaits a
         human. OMNI-126's record of the pending PR is a file on the box, and a
         rebuilt box started without it: ``testrun`` #14 opened next to #13,
-        from the same base, on 2026-09-29. A feature PR that QA did not approve
-        is open with no hold at all. Both end here, before the next cycle.
+        from the same base, on 2026-09-29. Such a PR ends here, before the next
+        cycle. A PR its own cycle did not verify is closed by that cycle
+        (``org.close_unverified_pr``); one whose close failed ends here too.
 
         None when something is already held, or nothing of the loop's is open.
         Otherwise :meth:`adopt_pending`'s outcome, plus ``open``: every such PR,

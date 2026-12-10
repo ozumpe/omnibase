@@ -25,8 +25,8 @@ from __future__ import annotations
 import signal
 import sys
 import threading
-from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -53,7 +53,8 @@ class Work:
     """One unit of intake for a cycle — a proposal to refine and build.
 
     ``trigger`` names what started it (empty for a canned proposal) and
-    ``evidence`` the numbers behind it. The body says the same in words, so
+    ``evidence`` the numbers behind it. Only the model-error trigger names
+    itself, so a named trigger is a retrain (:attr:`retrain`). The body says the same in words, so
     the spec the cycle writes records why it ran.
     """
 
@@ -61,6 +62,14 @@ class Work:
     body: str
     trigger: str = ""
     evidence: Mapping[str, Any] = field(default_factory=dict)
+    # A later cycle of a retrain already started and recorded: a review's
+    # revision or another attempt (OMNI-256). It is not a new retrain.
+    continued: bool = False
+
+    @property
+    def retrain(self) -> bool:
+        """A model-error cycle: improve a built model, not build one (OMNI-237)."""
+        return bool(self.trigger)
 
 
 @dataclass(frozen=True)
@@ -196,11 +205,17 @@ def run_loop(
     stop_event: threading.Event | None = None,
     sleep: Callable[[float], None] | None = None,
     on_stop: Callable[[Tick, int], None] | None = None,
+    stop_when_idle: bool = False,
 ) -> list[dict[str, Any]]:
     """Drive cycles until a stop condition. Returns the results of cycles run.
 
     Everything time/Ray-shaped is injected, so this is fully unit-testable and
     always terminates: pass ``max_cycles`` and/or a pre-set ``stop_event``.
+
+    ``stop_when_idle`` ends the loop at the first tick that starts no work and
+    is not an operator's pause: a batch run (the weekly AWS run with the
+    model-error trigger, OMNI-242) ends instead of polling for a breach that
+    may be weeks away. A pause still idles, since a resume is expected.
 
     ``on_stop`` is called with the tick that made :func:`decide` return STOP
     and the number of cycles run — not on ``max_cycles`` or a stop event, which
@@ -224,6 +239,8 @@ def run_loop(
             assert tick.work is not None  # decide() guarantees this
             results.append(run_cycle(tick.work))
             cycles += 1
+        elif stop_when_idle and not tick.paused:
+            break
         do_sleep(interval_s)
     return results
 
@@ -377,6 +394,18 @@ def model_error_work(decisions: Sequence[Decision], *, title: str,
                 trigger="+".join(d.trigger.value for d in fired), evidence=evidence)
 
 
+def firing_key(decision: Decision) -> str:
+    """The key a model-error firing is acted on once by: trigger and window end. Pure."""
+    through = decision.counted_through.date().isoformat() if decision.counted_through else None
+    return f"{decision.trigger.value}@{through}"
+
+
+def work_firings(work: Work) -> tuple[str, ...]:
+    """The :func:`firing_key` of each firing behind *work*, from its evidence. Pure."""
+    return tuple(f"{name}@{window.get('through')}" for name, window in work.evidence.items()
+                 if isinstance(window, Mapping))
+
+
 def model_error_page(decisions: Sequence[Decision]) -> tuple[str, str] | None:
     """The page an error-budget breach needs, as (title, body), or None. Pure.
 
@@ -402,6 +431,8 @@ def model_error_trigger(
     body: str,
     page: Callable[[str, str], None] | None = None,
     may_start: Callable[[float | None], bool] | None = None,
+    acted: Iterable[str] = (),
+    resume: Callable[[], Work | None] | None = None,
 ) -> Callable[[], Work | None]:
     """The model-error monitor, in the shape ``serve()``'s ``trigger`` expects.
 
@@ -409,28 +440,35 @@ def model_error_trigger(
     :func:`sis.model_error.replay`, so the streak is the series', not this
     process's, and acts on each firing that still stands
     (:func:`sis.model_error.standing`). A firing is acted on once: the window
-    that fired is remembered, and the same evidence read again starts
-    nothing. A restarted process acts once more on a firing that still
-    stands, since it cannot know an earlier process did. An error-budget
+    that fired is remembered (:func:`firing_key`), and the same evidence read
+    again starts nothing. *acted* seeds that memory with the firings earlier
+    processes acted on (:meth:`RetrainBrake.acted`); without it, a restarted
+    process acts once more on a firing that still stands. An error-budget
     firing pages through *page* before the cycle starts.
 
     *may_start* is asked, with the firing window's MAE, before any cycle
     starts (the futility stop, :class:`RetrainBrake`). When it refuses, the
     firing is spent and neither a cycle nor the error-budget page follows:
     the stop has paged already.
+
+    *resume* is asked first, each tick: a retrain an earlier cycle left open
+    (:meth:`RetrainBrake.resume`) goes on before any new firing is read, with
+    no page and no futility check, since it is the same retrain (OMNI-256).
     """
     from sis import model_error
 
-    acted: set[str] = set()
+    done: set[str] = set(acted)
 
     def _trigger() -> Work | None:
+        if resume is not None and (again := resume()) is not None:
+            return again
         fired = [d for d in model_error.standing(model_error.replay(
             read_steps(), budget, floor, window_weeks=window_weeks))
-            if f"{d.trigger.value}@{d.counted_through}" not in acted]
+            if firing_key(d) not in done]
         work = model_error_work(fired, title=title, body=body)
         if work is None:
             return None
-        acted.update(f"{d.trigger.value}@{d.counted_through}" for d in fired)
+        done.update(firing_key(d) for d in fired)
         if may_start is not None and not may_start(evidence_mae(work.evidence)):
             return None
         if page is not None and (alert := model_error_page(fired)) is not None:
@@ -469,19 +507,29 @@ def futility_basis(contract: FeatureContract) -> str:
             f"series={','.join(split.series())}")
 
 
+# A retrain cycle that ended in one of these is not over: a review sent its
+# head back, a gate rejected the attempt, or a step was committed. The next
+# tick carries it on (OMNI-256) rather than letting a batch run stop as idle.
+RETRAIN_CONTINUES = frozenset({"feature_step", "rolled_back", "review_requested"})
+
+
 @dataclass(frozen=True)
 class RetrainBrake:
     """The futility stop (:mod:`sis.futility`) around the model-error trigger (OMNI-231).
 
     :meth:`may_start` is the trigger's *may_start*; :meth:`started` is
-    :func:`serve`'s *after_cycle*, and records each model-error cycle that ran
-    with the window MAE that started it.
+    :func:`serve`'s *after_cycle*, and records each model-error retrain that
+    got a proposal with the window MAE that started it and the firings it
+    acted on; :meth:`acted` reads those back as the trigger's *acted*.
+    :meth:`resume` is the trigger's *resume*: the retrain a cycle left open,
+    carried on as the same retrain, not a new one (OMNI-256).
     """
 
     guard: Guard
     contract: str
     basis: str
     target: str | None = None
+    _open: dict[str, Work] = field(default_factory=dict, compare=False, repr=False)
 
     def may_start(self, mae: float | None) -> bool:
         verdict = self.guard.may_start(self.contract, basis=self.basis, current_mae=mae,
@@ -491,14 +539,33 @@ class RetrainBrake:
         return not verdict.stop
 
     def started(self, work: Work, result: Mapping[str, Any]) -> None:
-        if not work.trigger:
+        self._open.pop("work", None)
+        if not work.retrain:
+            return
+        if str(result.get("status")) in RETRAIN_CONTINUES:
+            self._open["work"] = replace(work, continued=True)
+        # Only a retrain that got a proposal counts: a refused cycle (budget,
+        # holdout, pause) or a proposer error retrained nothing (OMNI-237,
+        # OMNI-254). A later cycle of the same retrain is not another one.
+        if work.continued or not result.get("proposed"):
             return
         from sis.episodic import EpisodicEvent
 
+        # Under the cycle's own id: a plan's spec id is shared by every cycle
+        # of the plan, and the second retrain would be read as a copy of the
+        # first (OMNI-255).
         self.guard.started(self.contract,
-                           cycle_id=str(result.get("spec_id") or EpisodicEvent.new_cycle_id()),
+                           cycle_id=str(result.get("cycle_id") or EpisodicEvent.new_cycle_id()),
                            trigger=work.trigger, basis=self.basis,
-                           mae=evidence_mae(work.evidence))
+                           mae=evidence_mae(work.evidence), firings=work_firings(work))
+
+    def resume(self) -> Work | None:
+        """The retrain the last cycle left open, once; None when there is none."""
+        return self._open.pop("work", None)
+
+    def acted(self) -> frozenset[str]:
+        """The firings a recorded retrain on this basis acted on, this box's or earlier."""
+        return self.guard.acted(self.contract, basis=self.basis)
 
 
 def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
@@ -622,6 +689,7 @@ def serve(
     artifacts: Callable[[], ArtifactSync | None] | None = None,
     artifact_sync_every: int | None = None,
     after_cycle: Callable[[Work, Mapping[str, Any]], None] | None = None,
+    stop_when_idle: bool | None = None,
 ) -> list[dict[str, Any]]:
     """Run the loop against a live actor org, with graceful SIGINT/SIGTERM stop.
 
@@ -659,6 +727,8 @@ def serve(
 
     ``after_cycle`` is told each cycle that ran and its result, before the
     next poll: the model-error trigger's futility record (:class:`RetrainBrake`).
+
+    ``stop_when_idle`` (default ``loop.stop_when_idle``): see :func:`run_loop`.
     """
     import ray
 
@@ -669,7 +739,14 @@ def serve(
              else int(config.config().loop.converged_after))
     sync_every = (artifact_sync_every if artifact_sync_every is not None
                   else int(config.config().loop.artifact_sync_every))
+    idle_stops = (stop_when_idle if stop_when_idle is not None
+                  else bool(config.config().loop.stop_when_idle))
     sync = (artifacts or artifact_sync.from_config)()
+    if sync is not None:
+        # Named before the first cycle, so a hand sync after a killed loop can
+        # aim at this run's folder rather than start another (OMNI-143).
+        print(f"[sis] artifacts go to {sync.destination} every {sync_every} cycle(s) and "
+              "when the loop stops", flush=True)
     ceo = handles["CEO"]
     self_model = handles["SelfModel"]
     workspace = handles["Workspace"]
@@ -736,7 +813,9 @@ def serve(
                     ray.get(workspace.emit.remote("loop.held_for_open_pr", detail=line))
         # Don't pull new work while frozen or while a canary is still being
         # evaluated — decide() will SKIP/STOP on a None work item.
-        work = None if (breaker_open or held_by or paused) else trigger()
+        # Nor over budget: decide() stops anyway, and a trigger asked now
+        # could page that a cycle starts and spend a firing on none (OMNI-257).
+        work = None if (breaker_open or held_by or paused or not budget_ok) else trigger()
         return Tick(breaker_open=breaker_open, budget_ok=budget_ok, work=work,
                     paused=paused)
 
@@ -746,7 +825,7 @@ def serve(
 
     def run_cycle(work: Work) -> dict[str, Any]:
         result = org.run_cycle(handles, work.title, work.body, estimate_usd=estimate,
-                               canary_backend=canary_backend)
+                               canary_backend=canary_backend, retrain=work.retrain)
         print(org.cycle_summary(result), flush=True)  # OMNI-123: every cycle says why
         if after_cycle is not None:
             after_cycle(work, result)
@@ -776,7 +855,8 @@ def serve(
 
     try:
         results = run_loop(poll, run_cycle, interval_s=interval_s,
-                           max_cycles=max_cycles, stop_event=stop, on_stop=on_stop)
+                           max_cycles=max_cycles, stop_event=stop, on_stop=on_stop,
+                           stop_when_idle=idle_stops)
         econ = ray.get(ceo.economics.remote())
         if converged_note[0] is not None:
             # A human decides what to optimise next; the loop is not broken, so

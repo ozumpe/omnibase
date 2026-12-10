@@ -20,14 +20,6 @@ None open.
 
 ## Low
 
-- [OMNI-69] **L20** — The operator audit log (`runtime/operator_audit.jsonl`) path
-  depends on the process's working directory, and entries don't record which
-  operator made the edit. Fix: resolve the path against a fixed root; add the
-  OAuth-authenticated login to each record.
-- [OMNI-70] **L22** — PRs from QA-rejected, QA-inconclusive and canary-rejected cycles
-  stay open with nothing tracking them; merging one later promotes nothing
-  but leaves a merged-looking PR with no effect. Fix: close (not merge) the
-  PR as part of recording the rejected outcome.
 - [OMNI-72] **L26** — A live-canary rejection files two bugs for the same event. Fix:
   file one.
 - [OMNI-74] **L28** — Candidate return values are unpickled by value inside the
@@ -49,18 +41,6 @@ None open.
   DevOps restart — leaving Serve's green attached, or "promoting" only in
   bookkeeping with nothing changing online. Fix: make the fallback loud.
 
-- [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrites any existing
-  page with the same title, including a human-authored one, without
-  approval. Fix: require the destructive-Confluence-action approval gate
-  here too.
-- [OMNI-81] **L36** — `scripts/aws_secret.py`'s routing guard checks the Jira project
-  and GitHub repo but not the Confluence space, which defaults to the real
-  `SD` space. Fix: add the same allowlist check for the Confluence space key.
-- [OMNI-83] **L38** — `Dockerfile.gauntlet` installs `mypy`/`pytest`/`hypothesis`
-  unpinned, so the docker sandbox's gate toolchain can drift from
-  `poetry.lock` (and thus from what CI and the subprocess sandbox actually
-  run) whenever the image is rebuilt. Fix: pin from an exported, hash-locked
-  requirements file; check the pin at `ensure_sandbox_ready()` time.
 - [OMNI-85] **L41** — `commit-lint` exempts any commit whose subject starts with
   `fixup!`/`squash!` from needing an OMNI key or `No-Ticket:` trailer, on the
   assumption they're rebased away before merge — nothing enforces that
@@ -82,38 +62,16 @@ None open.
   pure brake-decision functions into their own FORBIDDEN module so
   safety-critical logic doesn't share a STRICT file with ordinary actor code.
 
-- [OMNI-143] **L48** — The runbook's manual sync copies a `--loop` run a
-  second time, under a folder named for the wrong time *(found 2026-09-29
-  reviewing AWS run #5's artifacts)*. Since OMNI-140 the loop syncs itself to
-  `runs/<start time>/`, yet the runbook still has the operator run
-  `aws s3 sync runtime/ ".../runs/$(date +%Y%m%d-%H%M)/"` afterwards. Run #5
-  left `runs/20260929-2230/` beside `-2218/` and `-2238/` beside `-2233/`,
-  each identical but for one log line; `-2238` reads as a third run that never
-  happened. Fix: keep the manual sync for a single `main.py` run only, or aim
-  it at the folder the loop printed.
-- [OMNI-172] **L57** — The scheduled-run principal can reach every run
-  secret and launch any instance size *(found 2026-10-26 by the weekly code
-  review)*. `infra/aws/scheduled_runner_policy.json` grants
+- [OMNI-249] **L57** — The scheduled-run keys can read every run secret
+  through the box *(found 2026-10-26 by the weekly code review; narrowed
+  2026-12-02)*. The runner policy (`infra/aws/scheduled_runner_policy.template.json`) grants
   `ssm:SendCommand` with `AWS-RunShellScript` (root) on the tagged box, and
   `ec2:RunInstances` plus `iam:PassRole` for the instance role, which reads
-  the run secret. So whoever holds the principal can start the box and read
+  the run secret. So whoever holds those keys can start the box and read
   the Atlassian, GitHub and Anthropic credentials as root, although
-  `scripts/aws_scheduled_run.py` never does and its docstring says the caller
-  never handles them. `LaunchOnlyTheTaggedRunBox` also caps neither
-  `ec2:InstanceType` nor the count; only the AWS Budget alarm would notice,
-  afterwards. Fix: a custom SSM document that accepts only the runner's
-  commands, an `ec2:InstanceType` condition matching `infra/aws`, and a check
-  that `ec2:Owner` `"amazon"` cannot boot any Amazon-owned image.
-- [OMNI-141] **L58** — `tests/test_adversarial.py::
-  test_fast_on_typical_inputs_but_slower_in_total_is_rejected` once came out
-  `benchmark inconclusive` instead of `no improvement` under `-n auto`
-  *(seen 2026-09-29; passed 5/5 alone)*. Not a false accept, but inconclusive
-  needs a point estimate that clears the margin, so under that load a
-  candidate about 2x slower in total measured as looking faster. Find out
-  whether oversubscription can move the total-cost ratio that far or the
-  pairing broke, before deciding to accept inconclusive (as its sibling
-  `test_memoised_naive_impl_cannot_game_a_replayed_workload` does) or to run
-  it serially.
+  `scripts/aws_scheduled_run.py` never does. Fix: a custom SSM document that
+  accepts only the runner's named steps, and the policy restricted to it.
+  The launch is capped to the box's size since OMNI-172.
 - [OMNI-174] **L59** — `tests/test_feature_cycles.py::
   test_a_feature_is_planned_once_and_carried_on_after_a_restart` failed once
   in a full `pytest -n auto` run *(seen 2026-10-26; the output was not
@@ -123,15 +81,9 @@ None open.
   lists branches in insertion order, each xdist worker starts its own Ray
   cluster, and the suite runs with `episodic.store=none`. The suspect, not
   proven, is a sandboxed gate timing out under heavy load in the first cycle.
+  Its cycles run real benchmarks, so since OMNI-141 it is marked `timing`
+  and runs serially, which should remove that cause if it is the one.
   Next time it fails, keep the assertion's `reason` before changing anything.
-- [OMNI-183] **L68** — Three small cleanups from OMNI-163 *(found 2026-10-31
-  by code review; nothing wrong today)*: three sha256 helpers for one
-  integrity check (`gauntlet.py` hashes inline beside its own `_digest`;
-  `fixture_builder._digest`, `contract_author._sha256`); `last` stated in both
-  `Question` and `Fixture` in `scripts/build_fixture.py`, with a placeholder
-  `2020-01-06` that is always overwritten; and `private_backtests(root=)`,
-  which no caller passes and the gate ignores, while its docstring says
-  *index* is repo-relative and a test passes an absolute path.
 
 ## Won't fix
 
@@ -185,6 +137,16 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-86] **L42** — The SLO gate's warm-up call and repeated runs of the same input let a memoising candidate answer its timed calls from a cache; each round is now a fresh process and scratch that times each distinct input once
+- [OMNI-183] **L68** — three small cleanups from OMNI-163: one sha256 helper (`backtest.sha256_hex`) for the private index and its check, `build_fixture.py` states a fixture's last week once, and `private_backtests` lost its unused `root=`
+- [OMNI-143] **L48** — the runbook's hand sync after a `--loop` copied the run again under a folder named for the time of the copy; the loop now names its folder before its first cycle, and the runbook aims at it
+- [OMNI-85] **L41** — `commit-lint` exempted `fixup!`/`squash!` commits from the key rule on the assumption they are squashed before merge; it now fails any `fixup!`/`squash!`/`amend!` commit that reaches CI
+- [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `gauntlet-requirements.txt`, hash-locked from `poetry.lock`, and the gauntlet refuses an image built from other pins
+- [OMNI-141] **L58** — `test_fast_on_typical_inputs_but_slower_in_total_is_rejected` (and OMNI-274's full cycle) came out `inconclusive` under `-n auto`, which oversubscribes the benchmark's CPUs; such tests are now marked `timing` and run serially
+- [OMNI-81] **L36** — `scripts/aws_secret.py` uploaded a run's secrets whose Confluence spaces pointed at the real `SD` docs space
+- [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrote a same-title page without approval, even one a person had edited
+- [OMNI-69] **L20** — the operator audit log's path depended on the working directory, and entries did not say who made the change
+- [OMNI-70] **L22** — PRs from QA-rejected, inconclusive and canary-rejected cycles stayed open, and the next start held the loop on them
 - [OMNI-84] **L40** — CI never installed the `analytics` (duckdb) or `ui` (panel) groups, so their tests skipped without a word
 - [OMNI-144] **L49** — a run's S3 folder carried every earlier run on the box, with nothing to say which part was its own
 - [OMNI-222] **L77** — climatology averaged up to five years of seasons while the predictor is shown 52 weeks, so its skill counted history no code change could use
@@ -226,6 +188,23 @@ None open.
 
 ## Resolved
 
+- [OMNI-257] **L88 — Over budget, the loop still asked the model-error trigger, which paged "an improvement cycle starts" and spent the firing before the loop stopped**
+- [OMNI-256] **L87 — A weekly retrain run stopped as idle after one cycle, so a review's revision or a second attempt never ran**
+- [OMNI-255] **L86 — A retrain was recorded under its plan's spec id, so a second retrain on the same open plan read as a copy and was dropped**
+- [OMNI-254] **L85 — A proposer error counted as a retrain: a futility strike, and the firing marked acted on for every later box**
+- [OMNI-253] **L84 — A retrain equal to the merged model up to whitespace skipped the "must beat the incumbent" check, and QA never made it**
+- [OMNI-252] **L83 — Each weekly AWS box acted again on the same standing model-error firing, because the firings acted on lived only in memory**
+- [OMNI-251] **L82 — `run.json` counted this run's part of each file from the loop's start, so the capture's scored weeks and log lines read as an earlier run's**
+- [OMNI-250] **L81 — `bootstrap()` returned before every role actor had registered, so a registry read straight after it saw half the org**
+- [OMNI-248] **L80 — Four small gaps: `sis.admin` could not reset a tripped breaker with no loop running; a forecast note reached the viewer as Markdown; the release calendar left out PADD 5 utilisation, so a fixture rebuild was refused; the docs named the AWS account and a personal email**
+- [OMNI-247] **L79 — CI never built the sandbox image, so every docker test skipped**
+- [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
+- [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
+- [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
+- [OMNI-243] **M47 — `sis/serving.py` (the replica env scrub, sandbox settings and CanaryRouter) was only STRICT, while `sis/serve_cloud.py` was FORBIDDEN**
+- [OMNI-241] **M46 — The futility stop counted a retrain in the log twice, so a box that fetched its own uploaded log could stop retraining early**
+- [OMNI-210] **L78 — The docs contradicted the code: the vision doc's status and first-contract section, the loop's trigger in README/DESIGN/RUNBOOK, two stale comments in `sis/gauntlet.py`**
+- [OMNI-237] **H15 — A model-error retrain of a built twin ended as "already built" and still counted toward the futility stop**
 - [OMNI-223] **M40 — The benchmark accepted a candidate no faster than the baseline; one run's interval missed a bias that differs from run to run**
 - [OMNI-236] **H14 — A candidate's exception text on a held-out episode reached the log, Jira and the next prompt, and could keep it out of the holdout count**
 - [OMNI-240] **M43 — Once a workbench cycle no longer fit the budget, the loop polled on and paged CRITICAL on every tick**
@@ -436,6 +415,11 @@ None open.
 [OMNI-170]: https://olafzumpe.atlassian.net/browse/OMNI-170
 [OMNI-171]: https://olafzumpe.atlassian.net/browse/OMNI-171
 [OMNI-172]: https://olafzumpe.atlassian.net/browse/OMNI-172
+[OMNI-249]: https://olafzumpe.atlassian.net/browse/OMNI-249
+[OMNI-247]: https://olafzumpe.atlassian.net/browse/OMNI-247
+[OMNI-248]: https://olafzumpe.atlassian.net/browse/OMNI-248
+[OMNI-250]: https://olafzumpe.atlassian.net/browse/OMNI-250
+[OMNI-251]: https://olafzumpe.atlassian.net/browse/OMNI-251
 [OMNI-173]: https://olafzumpe.atlassian.net/browse/OMNI-173
 [OMNI-174]: https://olafzumpe.atlassian.net/browse/OMNI-174
 [OMNI-176]: https://olafzumpe.atlassian.net/browse/OMNI-176
@@ -463,5 +447,18 @@ None open.
 [OMNI-231]: https://olafzumpe.atlassian.net/browse/OMNI-231
 [OMNI-236]: https://olafzumpe.atlassian.net/browse/OMNI-236
 [OMNI-240]: https://olafzumpe.atlassian.net/browse/OMNI-240
+[OMNI-237]: https://olafzumpe.atlassian.net/browse/OMNI-237
+[OMNI-210]: https://olafzumpe.atlassian.net/browse/OMNI-210
+[OMNI-241]: https://olafzumpe.atlassian.net/browse/OMNI-241
+[OMNI-243]: https://olafzumpe.atlassian.net/browse/OMNI-243
+[OMNI-245]: https://olafzumpe.atlassian.net/browse/OMNI-245
+[OMNI-244]: https://olafzumpe.atlassian.net/browse/OMNI-244
+[OMNI-246]: https://olafzumpe.atlassian.net/browse/OMNI-246
 [OMNI-238]: https://olafzumpe.atlassian.net/browse/OMNI-238
 [OMNI-239]: https://olafzumpe.atlassian.net/browse/OMNI-239
+[OMNI-252]: https://olafzumpe.atlassian.net/browse/OMNI-252
+[OMNI-253]: https://olafzumpe.atlassian.net/browse/OMNI-253
+[OMNI-254]: https://olafzumpe.atlassian.net/browse/OMNI-254
+[OMNI-255]: https://olafzumpe.atlassian.net/browse/OMNI-255
+[OMNI-256]: https://olafzumpe.atlassian.net/browse/OMNI-256
+[OMNI-257]: https://olafzumpe.atlassian.net/browse/OMNI-257

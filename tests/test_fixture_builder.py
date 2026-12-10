@@ -42,6 +42,7 @@ from sis.fixture_builder import CALENDAR_FILE, FixtureRefused, Question, Release
 from sis.sensor_trace import Fetched, capture_lines
 
 STOCKS = "PET.WGTSTP51.W"
+UTILISATION = "PET.W_NA_YUP_R50_PER.W"   # PADD 5, the refinery-outage input (OMNI-227)
 CA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
 US = "PET.EMM_EPMRR_PTE_NUS_DPG.W"
 FETCHED = datetime.datetime(2026, 10, 15, 2, 0, tzinfo=datetime.UTC)
@@ -293,7 +294,7 @@ def test_the_gate_accepts_a_model_that_reproduces_the_episode_and_rejects_persis
     result = _gate(tmp_path / "persistence", files, persistence)
     assert result is not None and not result.passed
     assert "holdout" in result.reason
-    # Held out: the reason names the episode, never the recorded price (OMNI-162).
+    # Held out: the reason names neither the recorded price (OMNI-162) nor the week (OMNI-268).
     assert "6.213" not in result.reason and "expected" not in result.reason
 
 
@@ -323,6 +324,25 @@ def test_the_committed_calendar_covers_every_week_a_fixture_can_show() -> None:
     # The one irregular delay in the window, as EIA's archive records it.
     released = calendar.released(STOCKS, eia_period("20220617"))
     assert released is not None and released.date() == datetime.date(2022, 6, 29)
+
+
+def test_each_fixtures_calendar_covers_every_series_it_shows() -> None:
+    # OMNI-268: the 2021-22 calendar never gained the PADD 5 utilisation series
+    # (OMNI-227), so ca_price_next_week could no longer be built.
+    for name, fixture in _script().FIXTURES.items():
+        calendar = ReleaseCalendar.parse(fixture.calendar.read_text(encoding="utf-8"))
+        shown = set(fixture.question.inputs or ()) | {fixture.question.target}
+        assert shown <= set(calendar.releases), (name, sorted(shown - set(calendar.releases)))
+
+
+def test_the_two_calendars_agree_where_both_cover_the_stocks_report() -> None:
+    # The 2021-22 calendar was checked by hand, the 2018-26 one is re-drafted
+    # from saved sources in CI: on the weekly report they must say the same.
+    old, new = (json.loads((CALENDAR_DRAFT.parent / f"eia_release_calendar_{years}.json")
+                           .read_text(encoding="utf-8"))["reports"]["wpsr"]
+                for years in ("2021_2022", "2018_2026"))
+    assert old["series"] == new["series"]
+    assert old["releases"].items() <= new["releases"].items()
 
 
 def _script() -> Any:
@@ -518,7 +538,7 @@ def test_by_default_the_build_stops_where_the_release_calendar_ends(
     monkeypatch.setattr(script, "SPECS", tmp_path / "specs")   # nothing promoted yet
     shipped = script.FIXTURES["ca_price_wholesale"]
     monkeypatch.setitem(script.FIXTURES, "ca_price_wholesale",
-                        replace(shipped, question=replace(WHOLESALE, last=WHOLESALE.first)))
+                        replace(shipped, first=WHOLESALE.first))
     trace = tmp_path / "eia.jsonl"
     trace.write_text("".join(json.dumps(line, sort_keys=True) + "\n" for line in _spot_trace()),
                      encoding="utf-8")
@@ -693,14 +713,96 @@ def test_the_drafted_calendar_covers_every_day_the_wholesale_fixture_can_show() 
     while day <= last:
         series = [SPOT] if day.weekday() < 5 else []
         series += [CA, LA, SF, US] if day.weekday() == 0 else []
-        series += [STOCKS] if day.weekday() == 4 else []
+        series += [STOCKS, UTILISATION] if day.weekday() == 4 else []
         for name in series:
             released = calendar.released(name, eia_period(day.strftime("%Y%m%d")))
             assert released is not None, (name, day)
             assert 0 <= (released.date() - day).days <= 40, (name, day, released)
         day += datetime.timedelta(days=1)
     # The irregular delays the 2021-2022 calendar's checker confirmed, again.
+    # PADD 5 utilisation is in the same report, so it has the same delay (OMNI-248).
     for series, period, on in ((STOCKS, "20220617", "2022-06-29"),
+                               (UTILISATION, "20220617", "2022-06-29"),
                                (SPOT, "20220617", "2022-06-29")):
         released = calendar.released(series, eia_period(period))
         assert released is not None and released.date().isoformat() == on
+
+
+def _withdrawn_trace(week: str) -> list[dict[str, Any]]:
+    """The trace plus a later capture in which EIA withdrew the CA price for *week*."""
+    first = _trace()
+    withdrawn: dict[str, object] = dict(CA_PRICES, **{week: "NA"})
+    second = capture_lines(
+        first, [Fetched(STOCKS, "Thousand Barrels", _series(FRIDAYS, STOCK_LEVELS, 27000.0)),
+                Fetched(CA, "Dollars per Gallon",
+                        [(eia_period(day.strftime("%Y%m%d")), withdrawn.get(day.isoformat(), 4.60))
+                         for day in MONDAYS]),
+                Fetched(US, "Dollars per Gallon", _series(MONDAYS, US_PRICES, 3.90))],
+        EIA_RULES, capture="eia-20261016T020000.000000Z-abcdef02",
+        fetched_at=FETCHED + datetime.timedelta(days=1), published=eia_published,
+        provenance={"url": "https://www.eia.gov/opendata/bulk/PET.zip", "sha256": "cd" * 32,
+                    "attribution": "Source: U.S. Energy Information Administration (Oct 2026)"})
+    return [*first, *second]
+
+
+def test_a_withdrawn_answer_is_skipped_and_listed_not_kept() -> None:
+    # OMNI-270: the answer is the week's value as the trace holds it now. The
+    # publisher withdrew the 3 Oct price after it was captured, so the trace
+    # now holds no value for that week; the builder took the withdrawn 6.213
+    # as the held-out answer, which a candidate would then be judged against.
+    files = build(_withdrawn_trace("2022-10-03"), EIA_RULES, _calendar(), QUESTION,
+                  name="ca_price_next_week", spec_ref="OMNI-35").files
+    assert "backtests/2022-10-03_expect.json" not in files
+    readme = files["README.md"]
+    assert "16 episodes**" in readme and "1 week(s) skipped" in readme
+    skipped = readme.split("## Skipped", 1)[1]
+    assert "- 2022-10-03 (withdrawn" in skipped
+    # The week after is still asked: what was known in October 2022 included
+    # 6.213, and the as-of view shows it, as it was shown then.
+    state, _ = _episode(files, "2022-10-10")
+    assert _latest(state, CA)["value"] == 6.213
+
+
+
+# --- OMNI-183 (L68): one digest, one last week, one way to name an index ----------------
+
+
+def test_the_index_writer_and_the_gate_share_one_sha256() -> None:
+    # Three helpers computed the digest the builder writes into private.json
+    # and the gate checks: a change to one would refuse every private fixture.
+    import sis.backtest as backtest_mod
+
+    for module in ("gauntlet", "fixture_builder", "contract_author"):
+        source = (pathlib.Path(backtest_mod.__file__).parent / f"{module}.py").read_text(
+            encoding="utf-8")
+        assert "hashlib.sha256(" not in source, f"sis/{module}.py hashes on its own"
+    assert backtest_mod.sha256_hex(b"x") == hashlib.sha256(b"x").hexdigest()
+    assert backtest_mod.sha256_hex("é") == hashlib.sha256("é".encode()).hexdigest()
+
+
+def test_a_fixtures_last_week_is_stated_once() -> None:
+    from dataclasses import fields
+
+    script = _script()
+    assert "question" not in {f.name for f in fields(script.Fixture)}
+    public = script.FIXTURES["ca_price_next_week"]
+    assert public.last == public.question.last == datetime.date(2022, 11, 28)
+    wholesale = script.FIXTURES["ca_price_wholesale"]
+    assert wholesale.last is None, "the trace's last week, found by the build"
+    asked = wholesale.ask(datetime.date(2022, 10, 10))
+    assert (asked.first, asked.last) == (wholesale.first, datetime.date(2022, 10, 10))
+    assert asked.ask_after == wholesale.ask_after and asked.inputs == wholesale.inputs
+
+
+def test_a_private_index_is_named_by_its_path_alone(tmp_path: pathlib.Path) -> None:
+    import inspect
+
+    assert "root" not in inspect.signature(private_backtests).parameters
+    sha = "0" * 64
+    index = tmp_path / "specs" / "x" / PRIVATE_INDEX
+    index.parent.mkdir(parents=True)
+    index.write_text(json.dumps({"schema": 1, "episodes": [
+        {"name": "w", "fixture": "private/a.json", "expect": "private/b.json",
+         "fixture_sha256": sha, "expect_sha256": sha}]}), encoding="utf-8")
+    absolute = private_backtests(str(index))
+    assert absolute[0].fixture == (index.parent / "private/a.json").as_posix()

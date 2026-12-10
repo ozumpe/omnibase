@@ -2,11 +2,13 @@
 
 How to capture EIA data, build fixtures from it, and measure prediction error.
 Run every command from the repository root. Bucket used below:
-`sis-first-run-artifacts-696644743351` (the artifacts bucket).
+`sis-first-run-artifacts-<account-id>` (the artifacts bucket). Put your AWS
+account ID in its place; `tofu -chdir=infra/aws output -raw artifacts_bucket`
+prints the whole name.
 
 ## Weekly: nothing to do
 
-The Friday AWS run captures EIA's Wednesday release into the bucket's
+The weekly AWS run (Thursdays) captures EIA's Wednesday release into the bucket's
 `traces/eia.jsonl` (OMNI-214). That file is the canonical trace. A failed
 capture leaves it unchanged, pages you over SNS, and the run carries on. A
 missed week is not lost: the next capture records it.
@@ -25,8 +27,8 @@ Every run's own rows are also in `runs/<run>/episodic_scored.jsonl`.
 To get a copy, or restore an earlier version (the bucket is versioned):
 
 ```bash
-aws s3 cp s3://sis-first-run-artifacts-696644743351/series/episodic_scored.jsonl runtime/episodic_scored.jsonl
-aws s3api list-object-versions --bucket sis-first-run-artifacts-696644743351 --prefix series/episodic_scored.jsonl
+aws s3 cp s3://sis-first-run-artifacts-<account-id>/series/episodic_scored.jsonl runtime/episodic_scored.jsonl
+aws s3api list-object-versions --bucket sis-first-run-artifacts-<account-id> --prefix series/episodic_scored.jsonl
 ```
 
 ## Once: seed the bucket
@@ -34,8 +36,8 @@ aws s3api list-object-versions --bucket sis-first-run-artifacts-696644743351 --p
 Do this once, from the machine that held the trace until now (your Mac):
 
 ```bash
-aws s3api put-object --bucket sis-first-run-artifacts-696644743351 --key traces/eia.jsonl --body runtime/sensor_traces/eia.jsonl --if-none-match '*'
-aws s3 ls s3://sis-first-run-artifacts-696644743351/traces/
+aws s3api put-object --bucket sis-first-run-artifacts-<account-id> --key traces/eia.jsonl --body runtime/sensor_traces/eia.jsonl --if-none-match '*'
+aws s3 ls s3://sis-first-run-artifacts-<account-id>/traces/
 ```
 
 `--if-none-match '*'` refuses if a trace is already there. From then on, never
@@ -44,7 +46,7 @@ capture into a local copy by hand, or the two drift apart.
 ## Get a local copy of the trace
 
 ```bash
-aws s3 cp s3://sis-first-run-artifacts-696644743351/traces/eia.jsonl runtime/sensor_traces/eia.jsonl
+aws s3 cp s3://sis-first-run-artifacts-<account-id>/traces/eia.jsonl runtime/sensor_traces/eia.jsonl
 ```
 
 ## Capture by hand (only if you must)
@@ -52,11 +54,11 @@ aws s3 cp s3://sis-first-run-artifacts-696644743351/traces/eia.jsonl runtime/sen
 Go through the bucket, so nothing is overwritten:
 
 ```bash
-aws s3api get-object --bucket sis-first-run-artifacts-696644743351 --key traces/eia.jsonl runtime/sensor_traces/eia.jsonl
+aws s3api get-object --bucket sis-first-run-artifacts-<account-id> --key traces/eia.jsonl runtime/sensor_traces/eia.jsonl
 # note the "ETag" it prints, e.g. "\"abc123...\""
 poetry install --with real
 poetry run python scripts/capture_sensor.py
-aws s3api put-object --bucket sis-first-run-artifacts-696644743351 --key traces/eia.jsonl --body runtime/sensor_traces/eia.jsonl --if-match '"abc123..."'
+aws s3api put-object --bucket sis-first-run-artifacts-<account-id> --key traces/eia.jsonl --body runtime/sensor_traces/eia.jsonl --if-match '"abc123..."'
 ```
 
 If `put-object` refuses, someone else wrote first: start again from `get-object`.
@@ -64,7 +66,7 @@ If `put-object` refuses, someone else wrote first: start again from `get-object`
 A hand capture also scores into `runtime/episodic_scored.jsonl`. Those rows
 reach the bucket's series only if you fetch it first and write it back the
 same way (`--key series/episodic_scored.jsonl`, `--if-match`); otherwise the
-next Friday run scores those weeks again, which does no harm.
+next weekly run scores those weeks again, which does no harm.
 
 ### What a capture does
 
@@ -130,7 +132,7 @@ Commit the new `specs/` directory through a pull request.
 poetry run python scripts/build_fixture.py --fixture ca_price_wholesale
 poetry run python -m sis.contract_author review ca_price_wholesale
 poetry run python -m sis.contract_author promote ca_price_wholesale --digest <digest from review> --reason "..."
-aws s3 sync specs/ca_price_wholesale/private s3://sis-first-run-artifacts-696644743351/specs/ca_price_wholesale/private/
+aws s3 sync specs/ca_price_wholesale/private s3://sis-first-run-artifacts-<account-id>/specs/ca_price_wholesale/private/
 ```
 
 - Commit only `private.json`, `README.md` and the calendar. `private/` is gitignored.
@@ -138,6 +140,9 @@ aws s3 sync specs/ca_price_wholesale/private s3://sis-first-run-artifacts-696644
   New weeks come only by rotation.
 - The build stops at the last week the release calendar covers and prints it.
   `--last YYYY-MM-DD` picks an earlier end.
+- A week whose answer EIA has since withdrawn is skipped and listed in the
+  README, like a week known before its question. A promoted private fixture
+  then rebuilds with a different digest, so it needs a review and a promotion.
 - On another machine, sync the private files back (AWS_RUN.md step 5a). The
   scheduled AWS run fetches and checks them itself. The backtest gate refuses
   a missing or changed file as a `harness:` fault.
@@ -297,8 +302,8 @@ readings = sensor.read(datetime(2026, 10, 1, tzinfo=timezone.utc),
   1. Stop captures and keep a byte-for-byte copy.
   2. Restore the previous version from the bucket (S3 versioning keeps every write):
      ```bash
-     aws s3api list-object-versions --bucket sis-first-run-artifacts-696644743351 --prefix traces/eia.jsonl
-     aws s3api get-object --bucket sis-first-run-artifacts-696644743351 --key traces/eia.jsonl --version-id <VersionId> eia-restored.jsonl
+     aws s3api list-object-versions --bucket sis-first-run-artifacts-<account-id> --prefix traces/eia.jsonl
+     aws s3api get-object --bucket sis-first-run-artifacts-<account-id> --key traces/eia.jsonl --version-id <VersionId> eia-restored.jsonl
      ```
   3. Check it reads back through `sis.sensor_trace.read_back()` before using it.
   4. A fresh backfill is the last resort: it loses every revision seen so far.

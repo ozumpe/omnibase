@@ -41,9 +41,11 @@ run untrusted code" decision in one file.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import textwrap
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time
 from enum import Enum
@@ -79,6 +81,7 @@ EXIT_NO_COMPARATOR = 5  # the named comparator does not exist (harness fault)
 EXIT_BAD_FIXTURE = 6    # fixture/expect file malformed or wrong schema
 EXIT_NO_SKILL = 7       # candidate did not beat the baseline on average (BacktestSkill)
 EXIT_NO_BASELINE = 8    # the named baseline does not exist (harness fault)
+EXIT_NO_GAIN = 9        # candidate did not beat the incumbent it would replace (OMNI-237)
 
 # A private fixture (OMNI-163) lives in ``specs/<name>/private/``, which is
 # gitignored, and is listed with its digest in ``specs/<name>/private.json``,
@@ -190,19 +193,31 @@ def check_skill(
                          "backtests, and it declares none")
 
 
+def sha256_hex(data: bytes | str) -> str:
+    """The digest a private index records and the gate checks: sha256, hex. Pure.
+
+    One function for both sides, so the builder that writes ``private.json``
+    and the gate that checks it cannot disagree. A str is hashed as UTF-8.
+    """
+    raw = data.encode("utf-8") if isinstance(data, str) else data
+    return hashlib.sha256(raw).hexdigest()
+
+
 def private_backtests(
     index: str, *, compare: str = DEFAULT_COMPARATOR, tolerance: float = DEFAULT_TOLERANCE,
-    root: Path | None = None,
 ) -> tuple[Backtest, ...]:
     """The held-out backtests a committed private index lists, with their digests.
 
-    *index* is repo-relative (``specs/<name>/private.json``); each episode's
-    files are relative to its directory and must lie in its ``private/``
-    directory, so an index cannot point the gate at a file outside the exam.
+    *index* is the index's path, relative to the repository root
+    (``specs/<name>/private.json``) unless absolute; the episodes' paths come
+    out in the same form, which the gate resolves against the repository root
+    (an absolute path stays as it is). Each episode's files are relative to
+    the index's directory and must lie in its ``private/`` directory, so an
+    index cannot point the gate at a file outside the exam.
     The index is written by :func:`sis.fixture_builder.build` and reaches
     ``specs/`` by the same human promotion as the fixtures it lists.
     """
-    path = (root or PROJECT_ROOT) / index
+    path = PROJECT_ROOT / index
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, ValueError) as exc:
@@ -448,6 +463,7 @@ def build_script(
     plan: list[dict[str, Any]],
     nonce: str = "",
     skill: BacktestSkill | None = None,
+    incumbent: Mapping[str, Any] | None = None,
 ) -> str:
     """Build the backtest script, which the gate runs in its harness process.
 
@@ -477,6 +493,18 @@ def build_script(
     candidate must beat it on average (:class:`BacktestSkill`). The baseline
     gets its own copy of the arguments (M10), and a rejection says neither
     error: both are measured on held-out answers (M31).
+
+    With *incumbent* as well, the merged model a retrain would replace
+    (OMNI-237), the candidate must also have a lower error than that model on
+    the same held-out episodes. Its keys: ``source`` (the sandbox copy of its
+    module), ``root`` (where :mod:`sis` is), ``worker`` (its worker's name) and
+    ``timeout`` (seconds per call, well under the gate's own). It runs in a
+    sandbox worker of its own, never in the harness, and gets its own copy of
+    the arguments. Whatever
+    goes wrong with it is never the candidate's fault: a worker that will not
+    start, or an episode it answers with no number (it raised, timed out, or
+    returned something else), is scored as the baseline's answer. A rejection
+    says neither error.
     """
     verdict = f"OK {nonce}" if nonce else "OK"
     skill_plan = None if skill is None else {"baseline": skill.baseline,
@@ -496,6 +524,21 @@ def build_script(
         shared = _load({comparators_path!r}, "comparators")
         oracle_path = {oracle_path!r}
         oracle = _load(oracle_path, "oracle") if oracle_path else None
+        incumbent = {dict(incumbent) if incumbent is not None else None!r}
+        inc = None
+        if incumbent is not None:
+            sys.path.append(incumbent["root"])
+            from sis import sandbox_worker as _sw
+            try:
+                with open(incumbent["source"], encoding="utf-8") as fh:
+                    inc = _sw.SandboxWorker(
+                        fh.read(), {entry!r}, name=incumbent["worker"],
+                        call_timeout_s=incumbent["timeout"]).start()
+                # Every early exit below closes it too (OMNI-253).
+                import atexit
+                atexit.register(inc.close)
+            except Exception:
+                inc = False  # judged as the baseline: never the candidate's fault
 
         entry_fn = getattr(cand, {entry!r}, None)
         if not callable(entry_fn):
@@ -512,7 +555,7 @@ def build_script(
             if not callable(baseline_fn):
                 print("NOBASELINE", skill["baseline"])
                 sys.exit({EXIT_NO_BASELINE})
-        cand_error = base_error = 0.0
+        cand_error = base_error = inc_error = 0.0
         scored = 0
 
         def _number(value):
@@ -548,6 +591,7 @@ def build_script(
             # The baseline's own copy, taken before the candidate is called: a
             # changed argument list is mirrored back from the worker (M10).
             base_args = copy.deepcopy(args) if scoring else None
+            inc_args = copy.deepcopy(args) if scoring and inc is not None else None
             try:
                 actual = canon.canonical(entry_fn(*args))
             except canon.NotPlainError as exc:
@@ -569,9 +613,13 @@ def build_script(
                     # rejection reason reaches the next proposer prompt through
                     # the feature's notes: a held-out answer must not (M31).
                     detail = "outside the comparator's tolerance (held out: no values shown)"
+            # A held-out episode's name is its date: which held-out week broke
+            # reaches the log, Jira and the next prompt like the rest, so it is
+            # not said either (OMNI-268). Replay it locally to find it.
+            shown = bt["name"] if bt["split"] != "holdout" else "a held-out episode"
             if not ok:
                 print("MISMATCH", json.dumps({{
-                    "backtest": bt["name"],
+                    "backtest": shown,
                     "split": bt["split"],
                     "comparator": bt["compare"],
                     "detail": str(detail),
@@ -581,7 +629,7 @@ def build_script(
                 continue
             if not (_number(actual) and _number(expected)):
                 print("MISMATCH", json.dumps({{
-                    "backtest": bt["name"],
+                    "backtest": shown,
                     "split": bt["split"],
                     "comparator": "skill",
                     "detail": "the skill check scores numbers, and this output or the "
@@ -594,6 +642,23 @@ def build_script(
                 sys.exit({EXIT_NO_BASELINE})
             cand_error += abs(actual - expected)
             base_error += abs(base - expected)
+            if inc is not None:
+                inc_answer = None
+                if inc:
+                    try:
+                        reply = inc.call([inc_args]).results[0]
+                        inc_answer = canon.canonical(reply.value) if reply.ok else None
+                    except Exception:
+                        # Timed out or died: the rest is judged as the baseline,
+                        # so a stuck incumbent cannot run the gate out of time.
+                        try:
+                            inc.close()
+                        except Exception:
+                            pass
+                        inc = False
+                if not _number(inc_answer):
+                    inc_answer = base
+                inc_error += abs(inc_answer - expected)
             scored += 1
 
         if scored and cand_error > (1.0 - skill["margin"]) * base_error:
@@ -604,6 +669,14 @@ def build_script(
                 "episodes": scored,
             }}))
             sys.exit({EXIT_NO_SKILL})
+
+        if inc:
+            inc.close()
+        if inc is not None and scored and not cand_error < inc_error:
+            # The model it would replace does as well or better on the same
+            # held-out weeks; neither error is said (M31).
+            print("NOGAIN", json.dumps({{"episodes": scored}}))
+            sys.exit({EXIT_NO_GAIN})
 
         print({verdict!r})
         """

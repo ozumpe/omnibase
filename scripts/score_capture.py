@@ -70,7 +70,8 @@ def _given(path: pathlib.Path, contract: str | None) -> error_series.Predictor:
     """*path* scored as the predictor of *contract*'s forecaster."""
     chosen = error_series.forecast_contract(contract or config.get("contracts.default"))
     return error_series.Predictor(contract=chosen.name, entry=chosen.entry,
-                                  source=path.read_text(encoding="utf-8"), origin=str(path))
+                                  source=path.read_text(encoding="utf-8"), origin=str(path),
+                                  ask_after=chosen.ask_after)
 
 
 if __name__ == "__main__":

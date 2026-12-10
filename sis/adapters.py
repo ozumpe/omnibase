@@ -24,6 +24,7 @@ from typing import Any
 
 from sis import config
 from sis.clock import ReplayClock
+from sis.feature import BRANCH_PREFIX
 from sis.metrics import summarise
 from sis.ports import (
     Branch,
@@ -151,28 +152,50 @@ class InMemoryWorkTracker:
         raise RequiresHumanApproval(f"deleting issue {issue_id} requires human approval")
 
 
-class InMemoryVersionControl:
-    """GitHub stand-in. Refuses to commit to main and to merge PRs (human gate)."""
+PROTECTED_BRANCHES: frozenset[str] = frozenset({"main", "develop"})
 
-    def __init__(self, telemetry: InMemoryTelemetry) -> None:
+
+def require_writable_branch(branch: str, *, base: str = "") -> None:
+    """Refuse direct agent work on main, develop, or the configured default base (OMNI-263)."""
+    protected = PROTECTED_BRANCHES | ({base} if base else set())
+    if branch in protected:
+        raise RequiresHumanApproval(
+            f"the agent must not work directly on {branch!r} (protected base branch)")
+
+
+def require_loop_pr(pr: PullRequest) -> None:
+    """Raise unless *pr* comes from the loop's own branch namespace (OMNI-70).
+
+    The loop may close a PR its own cycle turned down. Any other PR is a
+    person's to decide, whatever a cycle concluded about it.
+    """
+    if not pr.branch.startswith(BRANCH_PREFIX):
+        raise RequiresHumanApproval(
+            f"PR {pr.id} is from {pr.branch!r}, not the loop's {BRANCH_PREFIX}: "
+            "closing it is a human's decision")
+
+
+class InMemoryVersionControl:
+    """GitHub stand-in. Refuses commits to protected base branches and PR merges (human gate)."""
+
+    def __init__(self, telemetry: InMemoryTelemetry, *, default_base: str = "develop") -> None:
         self._branches: dict[str, Branch] = {}
         self._prs: dict[str, PullRequest] = {}
         self._files: dict[tuple[str, str], str] = {}  # (branch, path) -> content
         self._messages: dict[str, list[str]] = {}  # branch -> its commit messages
         self._ids = itertools.count(1)
         self._tel = telemetry
+        self._default_base = default_base
 
     def create_branch(self, name: str, *, base: str = "main") -> Branch:
-        if name == "main":
-            raise RequiresHumanApproval("the agent must not work directly on main")
+        require_writable_branch(name, base=self._default_base)
         branch = Branch(name=name, base=base)
         self._branches[name] = branch
         self._tel.emit("branch.created", name=name, base=base)
         return branch
 
     def commit(self, branch: str, message: str) -> str:
-        if branch == "main":
-            raise RequiresHumanApproval("the agent must never commit to main")
+        require_writable_branch(branch, base=self._default_base)
         sha = f"sha-{next(self._ids):06d}"
         self._tel.emit("commit", branch=branch, sha=sha, message=message)
         return sha
@@ -187,8 +210,7 @@ class InMemoryVersionControl:
         return pr
 
     def write_file(self, branch: str, path: str, content: str, message: str) -> None:
-        if branch == "main":
-            raise RequiresHumanApproval("the agent must never commit to main")
+        require_writable_branch(branch, base=self._default_base)
         self._files[(branch, path)] = content
         self._messages.setdefault(branch, []).append(message)
         self._tel.emit("commit", branch=branch, path=path, message=message)
@@ -213,6 +235,15 @@ class InMemoryVersionControl:
         # Insertion order is creation order. Status only, like get_pr(path=None).
         return [dataclasses.replace(pr, artifact="", path="")
                 for pr in self._prs.values() if not pr.closed]
+
+    def close_pr(self, pr_id: str, *, comment: str) -> PullRequest:
+        if (pr := self._prs.get(pr_id)) is None:
+            raise PullRequestNotFound(f"no PR {pr_id!r} in this in-memory adapter")
+        require_loop_pr(pr)
+        if not pr.closed:
+            pr.closed = True
+            self._tel.emit("pr.closed", pr_id=pr_id, by="loop", comment=comment)
+        return dataclasses.replace(pr, artifact="", path="")
 
     def unproposed_branches(self, prefix: str) -> list[BranchState]:
         # No base branch history in memory, so nothing is ever behind it.

@@ -105,11 +105,14 @@ class _Steps:
     def __init__(self, store: episodic.JsonlEpisodicStore, *results: dict[str, Any]) -> None:
         self._results, self._store = list(results), store
         self.limits: list[int | None] = []
+        self.retrains: list[bool] = []
         self.saved_reservations: list[float] = []
 
     def remote(self, story_id: str, contract_name: str | None = None,
-               output_limit: int | None = None, earlier: Any = ()) -> Any:
+               output_limit: int | None = None, earlier: Any = (),
+               retrain: bool = False) -> Any:
         self.limits.append(output_limit)
+        self.retrains.append(retrain)
         self.saved_reservations.append(
             float((self._store.load_state("ceo") or {}).get("reserved_usd") or 0.0))
         return ray.put(self._results.pop(0))
@@ -195,7 +198,8 @@ class _DiesOnRetry:
         return None
 
     def implement(self, story_id: str, contract_name: str | None = None,
-                  output_limit: int | None = None, earlier: Any = ()) -> dict[str, Any]:
+                  output_limit: int | None = None, earlier: Any = (),
+                  retrain: bool = False) -> dict[str, Any]:
         if output_limit is None:
             return _CUT
         import os

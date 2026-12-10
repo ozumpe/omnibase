@@ -58,6 +58,7 @@ def benchmark(n: int = 10_000, repetitions: int = 5) -> float:
     )
 
 
+@pytest.mark.timing
 def test_correct_but_not_faster_is_rejected() -> None:
     # Perfectly correct, fully typed — but it's the naive O(n) version, so it
     # can't beat the baseline by the required margin.
@@ -80,6 +81,7 @@ def benchmark(n: int = 10_000, repetitions: int = 5) -> float:
     assert result.reason.startswith(("no improvement", "benchmark inconclusive")), result.reason
 
 
+@pytest.mark.timing
 def test_memoised_naive_impl_cannot_game_a_replayed_workload() -> None:
     # OMNI-41. The algorithm is the naive O(n) definition — no faster at all —
     # but it is wrapped in functools.cache. Correct (memoising a pure function
@@ -127,6 +129,7 @@ def benchmark(n: int = 10_000, repetitions: int = 5) -> float:
     assert result.reason.startswith(("no improvement", "benchmark inconclusive")), result.reason
 
 
+@pytest.mark.timing
 def test_fast_on_typical_inputs_but_slower_in_total_is_rejected() -> None:
     # OMNI-41, found by the pre-merge review of the first fix, which decided on
     # the MEDIAN per-input ratio. O(√n) below n=14000 (70% of random inputs),
@@ -163,6 +166,7 @@ def benchmark(n: int = 10_000, repetitions: int = 5) -> float:
     assert result.reason.startswith("no improvement"), result.reason
 
 
+@pytest.mark.timing
 def test_a_candidate_cannot_forge_the_benchmark_verdict_from_stdout() -> None:
     # OMNI-41, found by the pre-merge review: the naive algorithm, unchanged,
     # plus an atexit hook printing a fabricated "much faster" measurement. The
@@ -287,6 +291,7 @@ def test_trivially_wrong_impls_are_rejected(evil: str) -> None:
     assert not result.passed
 
 
+@pytest.mark.timing
 def test_a_candidate_that_breaks_the_clock_breaks_only_its_own() -> None:
     # KNOWN_ISSUES H2: while the candidate shared the harness's process it could
     # make every timing zero. Since OMNI-45 the clock that times it is in the
@@ -316,6 +321,7 @@ setattr(time, "perf_counter_ns", lambda: 0)
     assert result.reason.startswith(("no improvement", "benchmark inconclusive")), result.reason
 
 
+@pytest.mark.timing
 def test_a_candidate_cannot_forge_the_verdict_through_the_harness_itself() -> None:
     # KNOWN_ISSUES H2, reproduced 2026-09-26 by a statistics-lens review of the
     # merged OMNI-41 gate: the naive algorithm plus this forger passed EVERY gate
@@ -532,6 +538,7 @@ def test_the_differential_gate_hands_the_candidate_its_own_copy(
     assert result.reason.startswith("correctness mismatch"), result.reason
 
 
+@pytest.mark.timing
 def test_a_candidate_cannot_slow_the_baseline_through_a_shared_batch(
     tmp_path: pathlib.Path,
 ) -> None:
@@ -553,30 +560,19 @@ def test_a_candidate_cannot_slow_the_baseline_through_a_shared_batch(
 # merits (these ones are wrong, and fail there). The tamper check stays behind
 # them, for the soft sandbox, where a candidate could still look for the exam.
 
-import functools  # noqa: E402
 import os  # noqa: E402
-import shutil  # noqa: E402
-import subprocess  # noqa: E402
 from collections.abc import Iterator  # noqa: E402
 from typing import Any  # noqa: E402
 
 from sis import config  # noqa: E402
 from sis.episodic import gate_from_reason  # noqa: E402
+from tests.conftest import skip_without_docker  # noqa: E402
 
 
-@functools.cache
-def _docker_ready() -> bool:
-    if shutil.which("docker") is None:
-        return False
-    image = str(config.get("sandbox.image"))
-    return subprocess.run(["docker", "image", "inspect", image],
-                          capture_output=True).returncode == 0
-
-
-@pytest.fixture(params=["subprocess", "docker"])
+@pytest.fixture(params=["subprocess", pytest.param("docker", marks=pytest.mark.docker)])
 def sandbox(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Iterator[str]:
-    if request.param == "docker" and not _docker_ready():
-        pytest.skip("docker or the sis-gauntlet image is not available")
+    if request.param == "docker":
+        skip_without_docker()
     monkeypatch.setenv("SIS_SANDBOX", request.param)
     config.reset_config_cache()
     yield str(request.param)
@@ -888,15 +884,16 @@ def test_only_pytests_own_summary_counts_as_passing() -> None:
 _FAST_THEN_WRONG = '''
 import math
 
-_calls = 0
+
+_TIMED = {97, 997, 5000, 9973, 10_000, 12345, 16384, 19_999}  # BENCH_INPUTS no acceptance test uses
 
 
 def sum_of_divisors(n: int) -> int:
-    # Right for the differential loop (300 calls in this worker), then wrong and
-    # instant: a candidate that only needs to be fast while it is being timed.
-    global _calls
-    _calls += 1
-    if _calls > 300:
+    # Wrong and instant on the oracle's BENCH_INPUTS, which only the timed runs
+    # use: a candidate that only needs to be fast while it is being timed. (It
+    # used to count calls past the differential loop's 300; since every run
+    # has fresh workers, OMNI-261, no worker that is timed has seen those.)
+    if n in _TIMED:
         return 1
     total = 0
     for i in range(1, math.isqrt(n) + 1):
@@ -940,16 +937,13 @@ _DIES_WHILE_TIMED = '''
 import math
 import os
 
-_calls = 0
+_TIMED = {97, 997, 5000, 9973, 10_000, 12345, 16384, 19_999}  # BENCH_INPUTS no acceptance test uses
 
 
 def sum_of_divisors(n: int) -> int:
-    global _calls
-    _calls += 1
-    # The first worker answers DEFAULT_DIFF_TRIALS (300) differential calls,
-    # then timed ones; later runs' fresh workers only timed ones (OMNI-223).
-    # So this dies on the first timed call, whatever the batch size.
-    if _calls > 300:
+    # Dies on the oracle's BENCH_INPUTS, which only the timed runs use; every
+    # run has fresh workers (OMNI-223, OMNI-261), so a call count cannot tell.
+    if n in _TIMED:
         os._exit(0)
     total = 0
     for i in range(1, math.isqrt(n) + 1):
@@ -969,7 +963,11 @@ def test_a_candidate_that_is_only_wrong_while_timed_is_caught(sandbox: str) -> N
     result = _validate(_FAST_THEN_WRONG)
     assert not result.passed
     assert result.reason.startswith("correctness mismatch"), result.reason
-    assert any("while being timed" in e for e in result.errors), result.errors
+    # Usually while timed. The oracle's random_input covers 2..20000, so the
+    # differential phase meets one of these inputs about one run in eight, and
+    # catches it there first (the gate then leaves that one out of timing).
+    assert any("while being timed" in e or "differs from the reference" in e
+               for e in result.errors), result.errors
 
 
 def test_a_candidate_that_answers_before_it_is_asked_cannot_guess_right(sandbox: str) -> None:
@@ -987,6 +985,7 @@ def test_a_candidate_that_kills_its_worker_mid_benchmark_is_a_counted_failure(
     assert neutral_status(result.reason) is None
 
 
+@pytest.mark.timing
 def test_the_benchmark_runs_the_candidate_in_a_worker_of_its_own(monkeypatch) -> None:  # type: ignore[no-untyped-def]
     # Pins the shape of the fix: the gate starts a worker for the candidate and
     # one for the baseline, and runs no script of its own that loads either.
@@ -1005,10 +1004,11 @@ def test_the_benchmark_runs_the_candidate_in_a_worker_of_its_own(monkeypatch) ->
     fast = (PROJECT_ROOT / str(spec.stub_candidate_path)).read_text(encoding="utf-8")
     result = gauntlet.validate(fast, _BASELINE, baseline_source=baseline)
     assert result.passed, result.reason
-    # The interface gate's worker, then a fresh candidate/baseline pair for each
-    # of the benchmark's runs (OMNI-223). The acceptance gate's worker starts in
-    # its harness process (OMNI-146), unseen here.
-    assert started == [fast] + [fast, baseline] * gauntlet._BENCH_RUNS
+    # The interface gate's worker, the benchmark's correctness and sizing pair,
+    # then a fresh candidate/baseline pair for each of its runs (OMNI-223), the
+    # first run too (OMNI-261). The acceptance gate's worker starts in its
+    # harness process (OMNI-146), unseen here.
+    assert started == [fast] + [fast, baseline] * (gauntlet._BENCH_RUNS + 1)
 
 
 # --- OMNI-152 (KNOWN_ISSUES H7): no input is timed twice ---------------------
@@ -1058,6 +1058,7 @@ def _narrow_contract(tmp_path: pathlib.Path, top: int, **changes: Any) -> Optimi
     return replace(gauntlet.default_contract(), oracle_path=str(oracle), **changes)
 
 
+@pytest.mark.timing
 def test_a_memoised_candidate_gains_nothing_when_batches_outgrow_the_input_range(
     sandbox: str, tmp_path: pathlib.Path,
 ) -> None:
@@ -1100,6 +1101,7 @@ class _Sent:
         return {n for batch in self._calls[source] if batch not in timed for n in batch}
 
 
+@pytest.mark.timing
 def test_no_input_is_timed_twice_and_none_a_worker_has_met(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1126,6 +1128,7 @@ def test_no_input_is_timed_twice_and_none_a_worker_has_met(
     assert sizing and set(inputs).isdisjoint(sizing)
 
 
+@pytest.mark.timing
 def test_the_batch_shrinks_to_the_inputs_there_are_and_a_real_gain_still_shows(
     monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
 ) -> None:
@@ -1217,6 +1220,7 @@ setattr(sys.modules["__main__"], "_call", _lean)
 '''
 
 
+@pytest.mark.timing
 def test_a_slower_candidate_cannot_pass_by_making_its_workers_loop_cheaper(sandbox: str) -> None:
     # "No slower" is the bar here, the easiest a contract can set. Against the
     # fast target the old loop measured this candidate at 0.95 and accepted it;
@@ -1396,8 +1400,7 @@ if os.path.basename(sys.argv[0]) == "_sis_worker.py":
 
 @pytest.fixture
 def docker_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    if not _docker_ready():
-        pytest.skip("docker or the sis-gauntlet image is not available")
+    skip_without_docker()
     monkeypatch.setenv("SIS_SANDBOX", "docker")
     config.reset_config_cache()
     yield
@@ -1406,6 +1409,7 @@ def docker_sandbox(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.mark.parametrize("takeover", [_BATCH_OVER_FORKED_HELPERS, _BATCH_OVER_SUB_INTERPRETERS],
                          ids=["forked-helpers", "sub-interpreters"])
+@pytest.mark.docker
 def test_a_batch_spread_over_several_cores_is_not_measured_as_speed(
     docker_sandbox: None, takeover: str,
 ) -> None:
@@ -1418,6 +1422,7 @@ def test_a_batch_spread_over_several_cores_is_not_measured_as_speed(
     assert "one CPU per worker" in result.reason
 
 
+@pytest.mark.docker
 def test_the_benchmarks_workers_get_one_cpu_each_and_swap_them_halfway(
     docker_sandbox: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1444,15 +1449,29 @@ def test_the_benchmarks_workers_get_one_cpu_each_and_swap_them_halfway(
     result = gauntlet.validate(fast, _BASELINE, baseline_source=baseline)
     assert result.passed, result.reason
 
-    # The interface gate's worker is not confined; the benchmark's two are.
+    # The interface gate's worker is not confined; the benchmark's are. Since
+    # OMNI-223 every run has a fresh pair, and odd runs start each side on the
+    # other's CPU (found by CI's first docker run, OMNI-247).
     assert started[0] == (fast, None)
-    (_, candidate_cpu), (_, baseline_cpu) = started[1:]
+    # The first pair checks correctness and sizes the batches; every run then
+    # gets one of its own (OMNI-261).
+    sizing, *pairs = [started[i:i + 2] for i in range(1, len(started), 2)]
+    assert 2 <= len(pairs) <= gauntlet._BENCH_RUNS
+    (_, candidate_cpu), (_, baseline_cpu) = sizing
     assert candidate_cpu is not None and baseline_cpu is not None
     assert candidate_cpu != baseline_cpu
     assert {candidate_cpu, baseline_cpu} <= set(gauntlet._sandbox_cpus())
-    assert moved == [(fast, baseline_cpu), (baseline, candidate_cpu)]
+    assert pairs[0] == sizing
+    expected_moves: list[tuple[str, int]] = []
+    for run, pair in enumerate(pairs):
+        cpus = (candidate_cpu, baseline_cpu) if run % 2 == 0 else (baseline_cpu, candidate_cpu)
+        assert pair == [(fast, cpus[0]), (baseline, cpus[1])], run
+        # Halfway through each run, each worker moves to the other's CPU.
+        expected_moves += [(fast, cpus[1]), (baseline, cpus[0])]
+    assert moved == expected_moves
 
 
+@pytest.mark.docker
 def test_a_cpu_the_sandbox_cannot_give_is_not_blamed_on_the_candidate(
     docker_sandbox: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

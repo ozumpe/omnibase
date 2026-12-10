@@ -68,6 +68,8 @@ terraform.tfvars
 .env
 secrets.local.yml
 *.local.yml
+# Rendered for your account from a committed template (OMNI-273).
+*.local.json
 secrets/
 !secrets.example.yml
 

@@ -78,6 +78,8 @@ def test_controls_are_at_least_44_px_tall() -> None:
     assert brand.MIN_TARGET_PX >= 44
 
 
+# Reads the committed marks, which a docs-only PR may change (OMNI-268).
+@pytest.mark.docs
 def test_the_committed_marks_are_the_ones_sis_brand_draws() -> None:
     spec = importlib.util.spec_from_file_location(
         "brand_assets", PROJECT_ROOT / "scripts" / "brand_assets.py")

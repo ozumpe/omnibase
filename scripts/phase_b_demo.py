@@ -179,7 +179,7 @@ def _org_cycle() -> Callable[[loop.Work], dict[str, Any]]:
         if not handles:
             handles.append(org.bootstrap())
         result = org.run_cycle(handles[0], work.title, work.body,
-                               contract_name=CA_PRICE_PERSISTENCE.name)
+                               contract_name=CA_PRICE_PERSISTENCE.name, retrain=work.retrain)
         print(org.cycle_summary(result), flush=True)
         return result
 
@@ -200,8 +200,10 @@ def main(argv: list[str] | None = None) -> int:
                         help="run each started cycle in-memory with the stub proposer")
     parser.add_argument("--timeout", type=float, default=120.0)
     args, unknown = parser.parse_known_args(args_in)
-    if len(unknown) != 2 * len(config.parse_cli(unknown)):
-        parser.error(f"unrecognised arguments: {' '.join(unknown)}")
+    try:
+        config.parse_cli(unknown, own=())   # only config flags are left over
+    except SystemExit as exc:
+        parser.error(str(exc))
     settings = config.config().model_error
     if config.config().proposer.backend != "stub":
         print("refused: the demo runs only with the stub proposer (proposer.backend stub)",
