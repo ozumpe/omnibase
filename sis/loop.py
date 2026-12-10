@@ -827,6 +827,13 @@ def serve(
         result = org.run_cycle(handles, work.title, work.body, estimate_usd=estimate,
                                canary_backend=canary_backend, retrain=work.retrain)
         print(org.cycle_summary(result), flush=True)  # OMNI-123: every cycle says why
+        # Merged into develop by the agent (OMNI-132): judged on develop as a
+        # human's merge is when the poll observes it (OMNI-133).
+        merge = result.get("agent_merge") or {}
+        if develop is not None and merge.get("promoted") and (
+                judged := org.apply_develop_judgment(
+                    handles, episodic.get_episodic_store(), develop, merge)):
+            print(judged, flush=True)
         if after_cycle is not None:
             after_cycle(work, result)
         statuses.append(str(result.get("status")))

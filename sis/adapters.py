@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
-from sis import config
+from sis import config, promotion
 from sis.clock import ReplayClock
 from sis.feature import BRANCH_PREFIX
 from sis.metrics import summarise
@@ -261,6 +261,22 @@ class InMemoryVersionControl:
         raise RequiresHumanApproval(
             f"merging {pr_id} to main is the mandatory human-review gate (gauntlet step 6)"
         )
+
+    def merge_feature_pr(self, pr_id: str, *, path: str, sha256: str) -> PullRequest:
+        if (pr := self._prs.get(pr_id)) is None:
+            raise PullRequestNotFound(f"no PR {pr_id!r} in this in-memory adapter")
+        branch = self._branches.get(pr.branch)
+        promotion.require_ai_merge(
+            pr, base=branch.base if branch else "", configured_base=self._default_base,
+            head_source=self._files.get((pr.branch, path), pr.artifact if pr.path == path
+                                        else ""),
+            path=path, sha256=sha256, changed=sorted(
+                {p for (b, p) in self._files if b == pr.branch} | ({pr.path} if pr.path
+                                                                   else set())))
+        pr.merged = True
+        pr.closed = True
+        self._tel.emit("pr.merged", pr_id=pr_id, by="ai")
+        return dataclasses.replace(pr, artifact="", path="")
 
     def simulate_human_merge(self, pr_id: str) -> PullRequest:
         """Model a human merging out of band. **Not** on the ``VersionControl``

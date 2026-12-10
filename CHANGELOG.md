@@ -13,6 +13,18 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-132: optional AI approval of a feature into `develop`, off by default.
+  `policy.feature_promotion` (FORBIDDEN, `human` by default) can be set to
+  `ai` only by `SIS_FEATURE_PROMOTION` or `--policy-feature-promotion`;
+  `config.yml` may hold only `human` (new host-only keys) and the operator UI
+  cannot edit it. With `ai`, the driver merges a PR whose cycle ended
+  `verified_awaiting_human_merge` after an approving review, through the new
+  `VersionControl.merge_feature_pr`, and promotes it as it does a human's
+  merge (episodic `agent_merged`). The adapters refuse `main`/`master`, any
+  base but the configured one, other branches, forks, a PR that changes more
+  than the target, and a head that is not the reviewed version; the GitHub
+  merge is pinned to the reviewed head commit. A refusal leaves the PR for a
+  human. `merge_pr` still raises everywhere. `sis/promotion.py` is FORBIDDEN.
 - OMNI-86 (L42): the SLO gate no longer lets a memoising candidate answer its
   timed calls from a cache. It made a warm-up call on the first input and
   re-timed the same input up to `max_repeats` times, so a candidate 20 ms per

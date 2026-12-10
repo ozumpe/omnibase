@@ -64,6 +64,9 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # The agent's own review of a finished feature (OMNI-131): a loop able to
     # edit its reviewer could approve itself, or drop the rules it applies.
     "sis/review.py",
+    # Who may merge a verified feature into develop (OMNI-132): a loop able to
+    # edit it could merge itself with the switch off, or into main.
+    "sis/promotion.py",
     # The contract layer. This module's docstring has always named *contracts*
     # as FORBIDDEN, but the list only ever protected `specs/` — the exam's
     # content — and not the declarations that decide how it is marked. That gap

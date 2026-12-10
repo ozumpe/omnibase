@@ -13,7 +13,7 @@ import pytest
 
 ray = pytest.importorskip("ray")
 
-from sis import loop, org  # noqa: E402
+from sis import loop, org, promotion  # noqa: E402
 from sis.ports import RequiresHumanApproval  # noqa: E402
 
 
@@ -85,20 +85,26 @@ def test_no_role_can_reach_a_merge_at_all() -> None:  # type: ignore[no-untyped-
     # The load-bearing half of the design: promotion is gated on `pr.merged`,
     # so the guarantee is only worth as much as the agent's inability to set it.
     # Two independent locks, and this asserts both:
-    #   1. Workspace — the ONLY surface a role has — exposes no merge at all.
-    #   2. The adapter underneath raises even if something reached it.
+    #   1. Workspace — the ONLY surface a role has — exposes one merge, the
+    #      feature merge into develop (OMNI-132), and nothing else.
+    #   2. The adapter underneath raises, by default for that one too.
     from sis.adapters import InMemoryTelemetry, InMemoryVersionControl
     from sis.workspace import Workspace
 
-    assert not [m for m in dir(Workspace) if "merge" in m.lower()], (
+    assert [m for m in dir(Workspace) if "merge" in m.lower()] == ["merge_feature_pr"], (
         "Workspace grew a merge-shaped method; a role could then authorise its "
         "own promotion"
     )
 
-    vcs = InMemoryVersionControl(InMemoryTelemetry())
-    pr = vcs.open_pr(vcs.create_branch("feature/y").name, "t", path="runtime/target.py")
+    vcs = InMemoryVersionControl(InMemoryTelemetry(), default_base="develop")
+    pr = vcs.open_pr(vcs.create_branch("feature/y", base="develop").name, "t",
+                     artifact="x", path="runtime/target.py")
     with pytest.raises(RequiresHumanApproval):
         vcs.merge_pr(pr.id)
+    # policy.feature_promotion is 'human' unless the host says otherwise.
+    with pytest.raises(RequiresHumanApproval, match="'human'"):
+        vcs.merge_feature_pr(pr.id, path="runtime/target.py",
+                             sha256=promotion.content_sha256("x"))
     assert vcs.get_pr(pr.id, path=None).merged is False
 
 

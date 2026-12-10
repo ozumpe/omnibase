@@ -169,6 +169,11 @@ class Workspace:
     def close_pr(self, pr_id: str, comment: str) -> PullRequest:
         return self.vcs.close_pr(pr_id, comment=comment)
 
+    def merge_feature_pr(self, pr_id: str, path: str, sha256: str) -> PullRequest:
+        # The one merge a role can reach, and only into develop with
+        # policy.feature_promotion 'ai': the adapter refuses otherwise (OMNI-132).
+        return self.vcs.merge_feature_pr(pr_id, path=path, sha256=sha256)
+
     def unproposed_branches(self, prefix: str) -> list[BranchState]:
         return self.vcs.unproposed_branches(prefix)
 

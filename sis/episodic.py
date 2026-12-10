@@ -80,7 +80,8 @@ class EpisodicEvent:
 
     cycle_id: str
     ts: str
-    # outcome: verified_awaiting_human_merge | rolled_back | qa_rejected |
+    # outcome: verified_awaiting_human_merge | human_merged | agent_merged |
+    #          rolled_back | qa_rejected |
     #          no_change | inconclusive | no_gain (neutral: NEUTRAL_STATUSES) |
     #          budget_denied | circuit_breaker_open | paused (sis.admin) | ...
     outcome: str

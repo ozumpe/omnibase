@@ -91,6 +91,11 @@ policy:
   # and a justification).
   # env: SIS_ALLOW_STRICT_CHANGES   flag: --policy-allow-strict-changes
   forbidden_allow_strict_changes: false
+  # Who merges a feature PR into develop: 'human' (a person, as always) or 'ai' (the
+  # loop merges a PR its own review approved and every gate verified). Never into main.
+  # Set only by the env var or the CLI flag.
+  # env: SIS_FEATURE_PROMOTION   flag: --policy-feature-promotion
+  forbidden_feature_promotion: "human"
 
 episodic:
   # Episodic/provenance backend: 'jsonl', 'duckdb', or 'none'.
