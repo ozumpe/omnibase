@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import re
+import subprocess
 import sys
 import tomllib
 
@@ -100,3 +101,62 @@ def test_ensure_sandbox_ready_refuses_a_stale_image(monkeypatch: pytest.MonkeyPa
         gauntlet.ensure_sandbox_ready()
     monkeypatch.setattr(gauntlet, "_image_label", lambda _image: gauntlet._pinned_requirements())
     gauntlet.ensure_sandbox_ready()
+
+
+def test_the_rebuild_hint_names_the_configured_image() -> None:
+    fault = gauntlet.image_pin_fault("", "abc", "registry.example/sandbox:7")
+    assert fault is not None
+    assert "docker build -t registry.example/sandbox:7 -f Dockerfile.gauntlet ." in fault
+
+
+def test_no_gate_tool_in_the_container_is_hypothesis() -> None:
+    # The invariant harness generates inputs on the host (OMNI-146); the image
+    # carries only what a gate runs inside it.
+    assert "hypothesis" not in gr.TOOLS
+    text = (PROJECT_ROOT / "gauntlet-requirements.txt").read_text(encoding="utf-8")
+    assert not re.search(r"^hypothesis==", text, re.M)
+
+
+def _docker_answers(monkeypatch: pytest.MonkeyPatch,
+                    answers: list[subprocess.CompletedProcess[str] | Exception]) -> list[list[str]]:
+    calls: list[list[str]] = []
+
+    def run(cmd: list[str], **_kw: object) -> subprocess.CompletedProcess[str]:
+        calls.append(cmd)
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(gauntlet.subprocess, "run", run)
+    return calls
+
+
+def _done(returncode: int, stdout: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(["docker"], returncode, stdout, "")
+
+
+@pytest.mark.parametrize(("answer", "label"), [
+    (_done(0, "abc123\n"), "abc123"),                         # the pin label
+    (_done(0, "<no value>\n"), ""),                           # built before the pins
+    (_done(1, ""), None),                                     # no such image
+    (FileNotFoundError("docker"), None),                      # no docker CLI
+    (subprocess.TimeoutExpired(["docker"], 30), None),        # docker not answering
+])
+def test_image_label_reads_docker_inspect(monkeypatch: pytest.MonkeyPatch,
+                                          answer: subprocess.CompletedProcess[str] | Exception,
+                                          label: str | None) -> None:
+    calls = _docker_answers(monkeypatch, [answer])
+    assert gauntlet._image_label("sis-gauntlet:latest") == label
+    assert calls[0][:3] == ["docker", "image", "inspect"]
+    assert calls[0][-1] == "sis-gauntlet:latest"
+    assert gauntlet.IMAGE_PIN_LABEL in calls[0][4]
+
+
+def test_image_label_is_asked_afresh_each_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Docker down at the first check, then an old image, then a rebuild: each
+    # check sees the image as it is now, never an answer kept from before.
+    _docker_answers(monkeypatch, [_done(1, ""), _done(0, "old\n"), _done(0, "new\n")])
+    assert gauntlet._image_label("sis-gauntlet:latest") is None
+    assert gauntlet._image_label("sis-gauntlet:latest") == "old"
+    assert gauntlet._image_label("sis-gauntlet:latest") == "new"

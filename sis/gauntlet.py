@@ -1187,16 +1187,20 @@ def image_pin_fault(label: str | None, expected: str, image: str) -> str | None:
     had = f"pins {label[:12]}" if label else "no pins"
     return (f"the sandbox image {image} was built with {had}, not the gate tools "
             f"gauntlet-requirements.txt pins ({expected[:12]}); rebuild it: "
-            "docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .")
+            f"docker build -t {image} -f Dockerfile.gauntlet .")
 
 
 def _pinned_requirements() -> str:
     return _digest(GAUNTLET_REQUIREMENTS.read_bytes())
 
 
-@functools.cache
 def _image_label(image: str) -> str | None:
-    """The image's pin label, asked once per process; None if not inspectable."""
+    """The image's pin label, asked afresh each time; None if not inspectable.
+
+    Not cached: a process must see an image rebuilt (or docker started) after
+    its first check, and a ``docker image inspect`` costs little next to the
+    containers each check guards.
+    """
     fmt = f'{{{{ index .Config.Labels "{IMAGE_PIN_LABEL}" }}}}'
     try:
         done = subprocess.run(["docker", "image", "inspect", "--format", fmt, image],

@@ -1217,3 +1217,107 @@ def test_an_unquoted_account_id_is_refused(tmp_path: pathlib.Path, unquoted: str
         _policy_script().account_from(secrets)
     assert _policy_script().main(["--secrets", str(secrets),
                                   "--out", str(tmp_path / "p.json")]) == 1
+
+
+# --- SIGTERM reaches the run whatever catches Exception (OMNI-266 review) ------
+
+@pytest.fixture
+def sigterm_trapped() -> Any:
+    import signal
+
+    before = signal.getsignal(signal.SIGTERM)
+    sr.trap_sigterm()
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, before)
+        sr._deferring, sr._term_pending = 0, False
+
+
+def _sigterm_self() -> None:
+    import signal
+
+    os.kill(os.getpid(), signal.SIGTERM)
+
+
+class _HTTPClientError(Exception):
+    """botocore's shape: URLLib3Session.send wraps any Exception into this."""
+
+
+class _BotocoreSSM(_FakeSSM):
+    """SIGTERM arrives while a log poll is inside botocore's ``except Exception``."""
+
+    def __init__(self, logs: list[str]) -> None:
+        super().__init__(logs)
+        self.polls = 0
+
+    def get_command_invocation(self, **kw: Any) -> dict[str, Any]:
+        if "awk" in "\n".join(self.sent[-1]):
+            self.polls += 1
+            if self.polls == 2:
+                try:
+                    _sigterm_self()
+                except Exception as exc:   # what botocore does
+                    raise _HTTPClientError(f"wrapped: {exc!r}") from exc
+        return super().get_command_invocation(**kw)
+
+
+def test_terminated_is_not_an_exception() -> None:
+    assert issubclass(sr.Terminated, BaseException)
+    assert not issubclass(sr.Terminated, Exception)
+
+
+def test_sigterm_inside_a_botocore_call_still_winds_the_run_down(sigterm_trapped: Any) -> None:
+    # The review's case: botocore turned Terminated into HTTPClientError, the
+    # poll retried it as a transient error, and every later SIGTERM was ignored.
+    ec2 = _FakeEC2("stopped")
+    ssm = _BotocoreSSM([_log("[cycle] 1"), _log("[cycle] 1"), _log(
+        "[cycle] 1", "[loop] stopped after 1 cycle(s): interrupted",
+        "[sis] artifacts synced to s3://b/r", f"[scheduled] {RUN} exit 130")])
+    out = _run(ec2, ssm)
+    assert out.error and "SIGTERM" in out.error and "HTTPClientError" not in out.error
+    assert out.interrupted and out.state.synced and out.instance_stopped
+    assert ec2.calls == ["start", "stop"]
+    # The report carries the loop's own lines, read while it wound down.
+    assert "[loop] stopped after 1 cycle(s): interrupted" in out.lines
+
+
+def test_sigterm_during_the_check_is_a_refusal_that_changes_nothing(
+        sigterm_trapped: Any) -> None:
+    class _Life(sr.StoppedBox):
+        def check(self, box: Any) -> None:
+            _sigterm_self()
+
+    ec2 = _FakeEC2("stopped")
+    with pytest.raises(sr.Refused, match="before the run started"):
+        _run(ec2, _FakeSSM([""]), lifecycle=_Life())
+    assert ec2.calls == []
+
+
+def test_tofu_is_never_killed_mid_step_by_sigterm(sigterm_trapped: Any,
+                                                  tmp_path: pathlib.Path) -> None:
+    finished: list[str] = []
+
+    def run(argv: list[str], **kw: Any) -> _Done:
+        if argv[2] == "apply":
+            _sigterm_self()        # tofu holds the state lock here
+        finished.append(argv[2])
+        return _Done(0)
+
+    tofu = sr.Tofu(pathlib.Path("/bin/tofu"), sr.BoxVars(run_id=RUN), "b-artifacts-1",
+                   data_dir=tmp_path, run=run, say=lambda m: None)
+    with pytest.raises(sr.Terminated):
+        tofu.apply()
+    assert finished == ["init", "apply"]   # apply ran to its end, then the run stops
+
+
+def test_sigterm_during_the_tear_down_does_not_cut_it_short(sigterm_trapped: Any) -> None:
+    class _Life(sr.StoppedBox):
+        def tear_down(self, box: Any) -> bool:
+            _sigterm_self()
+            return super().tear_down(box)
+
+    ec2 = _FakeEC2("stopped")
+    out = _run(ec2, _FakeSSM([_log("[cycle] 1", "[sis] artifacts synced to s3://b/r",
+                                   f"[scheduled] {RUN} exit 0")]), lifecycle=_Life())
+    assert out.instance_stopped and ec2.calls == ["start", "stop"] and out.error is None
