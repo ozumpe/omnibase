@@ -61,12 +61,12 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pinned `gauntlet-requirements.txt`, and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, AI promotion, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pinned `gauntlet-requirements.txt`, and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.
 - **The only write path into `specs/` is human-approved** (`sis/contract_author.py`, `promote` with a reviewed digest). Automating it is OMNI-215.
-- **The loop never merges.** `merge_pr()` raises in every adapter. Promotion follows only an *observed* human merge (`DevOps.observe_merge`).
+- **The loop never merges, unless the host sets `policy.feature_promotion: ai`** (OMNI-132, env/CLI only). `merge_pr()` raises in every adapter; `merge_feature_pr` merges a reviewed, verified loop PR into develop only, never `main`. Promotion follows only an *observed* merge (`DevOps.observe_merge`).
 - **Brakes:** hard spend cap, cost per accepted improvement, and a circuit breaker.
   - Brake state fails closed; spend is reserved before it is spent; an older snapshot never replaces a newer one.
   - An exception inside a cycle is a charged outcome.

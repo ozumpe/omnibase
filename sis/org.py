@@ -26,7 +26,18 @@ from typing import Any
 
 import ray
 
-from sis import config, cost, episodic, gauntlet, holdout, llm, review, verdict, workbench
+from sis import (
+    config,
+    cost,
+    episodic,
+    gauntlet,
+    holdout,
+    llm,
+    promotion,
+    review,
+    verdict,
+    workbench,
+)
 from sis import feature as feature_mod
 from sis.contract import REGISTERED_CONTRACTS, FeatureContract, default_contract
 from sis.ports import Severity
@@ -322,6 +333,61 @@ def forget_pending_pr(store: episodic.EpisodicStore, pr_id: str) -> None:
               f"will check it again: {exc}", file=sys.stderr)
 
 
+def merge_by_agent(
+    handles: Mapping[str, Any], store: episodic.EpisodicStore, result: Mapping[str, Any]
+) -> dict[str, Any] | None:
+    """Merge a verified feature PR into develop and promote it, or None (OMNI-132).
+
+    Only with ``policy.feature_promotion`` ``ai`` (:func:`sis.promotion.due`);
+    by default this returns None and the PR waits for a human, as it always
+    has. The adapter checks every rule again and refuses ``main`` whatever
+    is asked. A refusal or failure leaves the PR open for a human, and says
+    why. A merge is observed at once, as the loop observes a human's: the
+    candidate is promoted, green is freed and the hold is forgotten. The
+    returned dict is ``DevOps.observe_merge``'s answer plus ``merged_by``, so
+    the loop can judge it on develop (OMNI-133). Never raises.
+    """
+    if (pr_id := promotion.due(promotion.setting(), result)) is None:
+        return None
+    ws, devops = handles["Workspace"], handles["DevOps"]
+    try:
+        ray.get(ws.merge_feature_pr.remote(
+            pr_id, str(result["target_path"]), str(result["head_sha256"])))
+    except Exception as exc:  # noqa: BLE001 - the PR stays for a human, as by default
+        why = " ".join(str(getattr(exc, "cause", None) or exc).split())[:300]
+        print(f"[sis] PR {pr_id} not merged by the agent; it waits for a human: {why}",
+              flush=True)
+        return {"pr": pr_id, "merged": False, "promoted": False, "merged_by": None,
+                "reason": why}
+    _mark_agent_merge(store, pr_id)
+    try:
+        seen = dict(ray.get(devops.observe_merge.remote(pr_id)))
+    except Exception as exc:  # noqa: BLE001 - the loop's next poll observes it again
+        print(f"[sis] PR {pr_id} merged into develop by the agent; promotion not yet "
+              f"observed: {exc}", flush=True)
+        return {"pr": pr_id, "merged": True, "promoted": False, "merged_by": "agent"}
+    record_decision(store, seen, merged_by="agent")
+    forget_pending_pr(store, pr_id)
+    print(f"[sis] PR {pr_id} merged into develop by the agent "
+          f"({promotion.SETTING} ai): promoted", flush=True)
+    return {**seen, "merged_by": "agent"}
+
+
+def _mark_agent_merge(store: episodic.EpisodicStore, pr_id: str) -> None:
+    """Note on the remembered PR that the agent merged it. Never raises.
+
+    A restart between the merge and its observation then still records the
+    agent, not a human, as the one who merged (:func:`restore_pending_pr`).
+    """
+    try:
+        record = store.load_state(PENDING_PR_KEY)
+        if record and str(record.get("pr_id")) == str(pr_id):
+            store.save_state(PENDING_PR_KEY, {**record, "merged_by": "agent"})
+    except Exception as exc:  # noqa: BLE001
+        print(f"[sis] WARNING: agent merge of PR {pr_id} not noted for a restart: {exc}",
+              file=sys.stderr)
+
+
 # How a hold ended by a human's decision is recorded (OMNI-57): an outcome of
 # its own, never a gauntlet rejection and never a breaker count, because
 # declining a change is a judgement on the change, not a failure of the loop.
@@ -347,26 +413,38 @@ def release_result(seen: Mapping[str, Any]) -> dict[str, Any] | None:
 HUMAN_MERGED = "human_merged"
 
 
-def decision_result(seen: Mapping[str, Any]) -> dict[str, Any] | None:
-    """The episodic record of a human's decision on a held PR, or None. Pure.
+# A merge the loop made itself with policy.feature_promotion 'ai' (OMNI-132),
+# kept apart from a human's so the dataset says who decided.
+AGENT_MERGED = "agent_merged"
+
+
+def decision_result(
+    seen: Mapping[str, Any], *, merged_by: str = "human"
+) -> dict[str, Any] | None:
+    """The episodic record of a decision on a held PR, or None. Pure.
 
     A release as :func:`release_result` gives it, or a merge. Before OMNI-185
     only a release was recorded, so a run's dataset could not tell a merged PR
-    from a declined one.
+    from a declined one. *merged_by* ``agent`` records the loop's own merge
+    into develop (OMNI-132).
     """
     if (released := release_result(seen)) is not None:
         return released
     if not seen.get("merged"):
         return None
-    return {"status": HUMAN_MERGED, "pr_id": seen.get("pr"), "contract": seen.get("contract")}
+    status = AGENT_MERGED if merged_by == "agent" else HUMAN_MERGED
+    return {"status": status, "pr_id": seen.get("pr"), "contract": seen.get("contract")}
 
 
-def record_decision(store: episodic.EpisodicStore, seen: Mapping[str, Any]) -> None:
-    """Append a human's merge or release to the episodic log, at no cost. Never raises."""
-    if (result := decision_result(seen)) is None:
+def record_decision(
+    store: episodic.EpisodicStore, seen: Mapping[str, Any], *, merged_by: str = "human"
+) -> None:
+    """Append a merge or release to the episodic log, at no cost. Never raises."""
+    if (result := decision_result(seen, merged_by=merged_by)) is None:
         return
     try:
-        store.append(episodic.event_from_cycle_result(result, proposer="human"))
+        store.append(episodic.event_from_cycle_result(
+            result, proposer="agent" if merged_by == "agent" else "human"))
     except Exception as exc:  # noqa: BLE001 - the log is auxiliary, as in run_cycle
         print(f"[sis] WARNING: {result['status']} for PR {result['pr_id']} not "
               f"recorded: {exc}", file=sys.stderr)
@@ -606,7 +684,7 @@ def restore_pending_pr(
     if not outcome.get("adopted", False):
         return f"[sis] {label} from the last run not restored: {outcome.get('reason')}"
     if outcome.get("promoted") or outcome.get("merged"):
-        record_decision(store, outcome)
+        record_decision(store, outcome, merged_by=str(record.get("merged_by", "human")))
         forget_pending_pr(store, pr_id)
         return f"[sis] {label} was merged since the last run: promoted; cycles build on it"
     if outcome.get("released"):
@@ -1460,6 +1538,10 @@ def run_cycle(
             "story_id": story_id,
             "pr_id": impl["pr_id"],
             "candidate_sha": impl.get("candidate_sha"),
+            # The reviewed head an 'ai' promotion is pinned to (OMNI-132).
+            "review_approved": impl.get("review_approved") is True,
+            "head_sha256": impl.get("head_sha256"),
+            "target_path": impl.get("target_path"),
             "baseline_latency": impl["baseline"],
             "candidate_latency": impl["candidate_latency"],
             "canary": canary,
@@ -1474,6 +1556,10 @@ def run_cycle(
         except Exception as exc:  # noqa: BLE001
             print(f"[sis] WARNING: pending PR not remembered across a restart: {exc}",
                   file=sys.stderr)
+        # With policy.feature_promotion 'ai', the verified PR is merged into
+        # develop here and promoted at once (OMNI-132); by default, nothing.
+        if (merge := merge_by_agent(handles, store, result)) is not None:
+            result["agent_merge"] = merge
         return result
 
     def _failed(exc: Exception) -> dict[str, Any]:

@@ -24,7 +24,17 @@ from typing import Any, Literal
 
 import ray
 
-from sis import config, contract, contract_author, episodic, gauntlet, llm, policy, proposer
+from sis import (
+    config,
+    contract,
+    contract_author,
+    episodic,
+    gauntlet,
+    llm,
+    policy,
+    promotion,
+    proposer,
+)
 from sis import feature as feature_mod
 from sis import review as review_mod
 from sis import verdict as verdict_mod
@@ -1217,7 +1227,11 @@ class SWE(Role):
                 "steps": len(feature["steps"]), "finished_because": finished_because,
                 "baseline": first["baseline_s"], "candidate_latency": last["candidate_s"],
                 "cost_usd": cost_usd, "candidate_sha": candidate_sha,
-                "contract": spec.name, "model": model, "review": verdict.summary()}
+                "contract": spec.name, "model": model, "review": verdict.summary(),
+                # What an 'ai' promotion is pinned to (OMNI-132): the reviewed
+                # head and the one file its PR may change.
+                "review_approved": True, "head_sha256": promotion.content_sha256(head),
+                "target_path": spec.target_path}
 
     def _review_rejected(
         self, story_id: str, spec: contract.Contract, feature: dict[str, Any],

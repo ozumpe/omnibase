@@ -71,6 +71,7 @@ _GATE_SENTENCES: Mapping[str, str] = {
 _OUTCOME_WORDS: Mapping[str, str] = {
     "verified_awaiting_human_merge": "passed every gate",
     "human_merged": "merged by a human",
+    "agent_merged": "merged by the agent",
     "promoted": "promoted",
     "feature_step": "passed every gate",
     "rolled_back": "rejected",
@@ -155,6 +156,9 @@ def tried(records: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
             sentence = "It passed every gate and opened a pull request for a human to merge."
         elif outcome == "human_merged":
             sentence = "A human read the pull request and merged it."
+        elif outcome == "agent_merged":
+            sentence = ("Its own review approved it and every gate passed, so the agent "
+                        "merged it into develop.")
         elif isinstance(gate, str) and gate in _GATE_SENTENCES:
             sentence = _GATE_SENTENCES[gate]
         elif isinstance(gate, str) and gate:

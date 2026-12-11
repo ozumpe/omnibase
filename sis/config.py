@@ -142,6 +142,10 @@ class Key:
     positive: bool = False
     # An extra CLI spelling, for flags that predate this module.
     alias: str | None = None
+    # Only the env var or the CLI flag may change it: the committed file holds
+    # the default and nothing else, so turning it on is a choice made on the
+    # host that runs the loop, never a committed edit (OMNI-132).
+    host_only: bool = False
 
     @property
     def yaml_key(self) -> str:
@@ -267,6 +271,13 @@ SCHEMA: tuple[Key, ...] = (
         "SIS_ALLOW_STRICT_CHANGES",
         "Let the loop propose changes to STRICT engine code (still requires "
         "human approval and a justification)."),
+    # Who merges a verified feature PR into develop (OMNI-132). Never main.
+    Key("policy", "feature_promotion", ConfigTier.FORBIDDEN, Kind.STR, "human",
+        "SIS_FEATURE_PROMOTION",
+        "Who merges a feature PR into develop: 'human' (a person, as always) or "
+        "'ai' (the loop merges a PR its own review approved and every gate "
+        "verified). Never into main. Set only by the env var or the CLI flag.",
+        choices=("human", "ai"), host_only=True),
 
     # --- episodic: the dataset the system learns from. -----------------------
     # Forbidden for *every* transition, not merely for switching to 'none'. The
@@ -758,7 +769,13 @@ def load_text(text: str, resolved: Path) -> dict[str, Any]:
             if key is None:
                 _reject_unknown_key(resolved, str(section), str(yaml_key), known_names)
             else:
-                out[key.path] = parse_value(key, value, Source.FILE)
+                parsed = parse_value(key, value, Source.FILE)
+                if key.host_only and parsed != key.default:
+                    raise ValueError(
+                        f"{resolved}: {section}.{yaml_key} may only be "
+                        f"{key.default!r} here; set it with {key.env} or {key.flag} "
+                        "on the host that runs the loop")
+                out[key.path] = parsed
     return out
 
 
@@ -969,6 +986,7 @@ class SandboxConfig:
 class PolicyConfig:
     target_paths: tuple[str, ...]
     allow_strict_changes: bool
+    feature_promotion: str
 
 
 @dataclass(frozen=True)

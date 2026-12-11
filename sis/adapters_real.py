@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
-from sis import config, sensor_trace
+from sis import config, promotion, sensor_trace
 from sis.adapters import (
     InMemoryTelemetry,
     SimSensor,
@@ -730,6 +730,36 @@ class GitHubVersionControl:
         raise RequiresHumanApproval(
             f"merging {pr_id} to {self._s.default_base} is the mandatory human-review gate"
         )
+
+    def merge_feature_pr(self, pr_id: str, *, path: str, sha256: str) -> PullRequest:
+        response = self._http.get(self._api(f"/pulls/{pr_id}"))
+        if response.status_code == 404:
+            raise PullRequestNotFound(f"{self._s.owner}/{self._s.repo} has no PR #{pr_id}")
+        data = _json(response)
+        head = cast("dict[str, Any]", data["head"])
+        head_sha = str(head["sha"])
+        pr = PullRequest(id=str(data["number"]), branch=str(head["ref"]),
+                         title=str(data["title"]), merged=bool(data.get("merged", False)),
+                         closed=data.get("state") == "closed")
+        repo = cast("dict[str, Any] | None", head.get("repo")) or {}
+        files = self._http.get(self._api(f"/pulls/{pr_id}/files"), params={"per_page": 100})
+        files.raise_for_status()
+        # The file at the head *commit*, not the branch: the merge below is
+        # pinned to that commit, so what was hashed is what merges (OMNI-132).
+        promotion.require_ai_merge(
+            pr, base=str(cast("dict[str, Any]", data["base"])["ref"]),
+            configured_base=self._s.default_base,
+            head_source=self._get_file(head_sha, path), path=path, sha256=sha256,
+            changed=sorted(str(f["filename"])
+                           for f in cast("list[dict[str, Any]]", files.json())),
+            same_repo=repo.get("full_name") == f"{self._s.owner}/{self._s.repo}")
+        merged = self._http.put(self._api(f"/pulls/{pr_id}/merge"), json={
+            "sha": head_sha, "merge_method": "merge",
+            "commit_title": f"Merge PR #{pr_id}: {pr.title} (agent, OMNI-132)"})
+        merged.raise_for_status()
+        self._tel.emit("pr.merged", pr_id=pr_id, by="ai", sha=head_sha)
+        return PullRequest(id=pr.id, branch=pr.branch, title=pr.title, merged=True,
+                           closed=True)
 
 
 # --------------------------------------------------------------------------

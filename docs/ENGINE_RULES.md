@@ -620,8 +620,21 @@ touch the code a rule is about. History (what changed when) belongs in
   so unconditionally made promotion unreachable rather than gated. Its only
   caller is `DevOps.observe_merge()`, which promotes solely when the PR reads
   back as `merged`. The agent cannot manufacture that — `merge_pr()` still raises
-  in every adapter and `Workspace` exposes no merge-shaped method at all (both
-  asserted by tests). It applies a human's decision; it never makes one.
+  in every adapter, and `Workspace`'s one merge-shaped method,
+  `merge_feature_pr`, refuses unless the host set `policy.feature_promotion`
+  to `ai` (both asserted by tests). By default it applies a human's decision
+  and never makes one.
+- **The agent may merge into `develop` only when the host turns it on**
+  (OMNI-132, `sis/promotion.py`, FORBIDDEN). `policy.feature_promotion` is
+  `human` by default; only `SIS_FEATURE_PROMOTION` or the CLI flag can set
+  `ai` (`config.yml` may hold only `human`, the operator UI cannot edit it).
+  With `ai`, the driver merges the PR of a cycle that ended
+  `verified_awaiting_human_merge` after an approving review, then observes the
+  merge as it would a human's (episodic `agent_merged`). Every adapter
+  re-checks: base is the configured base and never `main`/`master`, a loop
+  `feature/` branch in the same repo, only the target file changed, the head
+  file hashes to the reviewed version, merge pinned to that head commit. A
+  refusal leaves the PR for a human. Releases to `main` stay human-only.
 - Hard LLM spend cap + cost-per-accepted-improvement SLO + circuit breaker (CEO brakes).
   **Brake state fails closed** (OMNI-61): written atomically (`sis/atomic.py`);
   a state file that exists but cannot be read boots the CEO with the breaker

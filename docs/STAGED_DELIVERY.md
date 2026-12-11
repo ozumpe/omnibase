@@ -12,7 +12,11 @@ construction is integrated (OMNI-147/149). Develop blue/green
 `sis/develop_platform.py`) is built behind `canary.develop_blue_green`, off by
 default. Agent review
 ([OMNI-131](https://olafzumpe.atlassian.net/browse/OMNI-131), `sis/review.py`)
-is built. AI approval and dynamic feature sizing remain planned.
+is built. Optional AI approval of feature → develop
+([OMNI-132](https://olafzumpe.atlassian.net/browse/OMNI-132),
+`sis/promotion.py`) is built behind `policy.feature_promotion`, `human` by
+default. Dynamic feature size (OMNI-134) and holds per contract (OMNI-142)
+are built, each off by default.
 
 ## Why
 
@@ -32,7 +36,7 @@ The engine adopts the flow this repository already uses for its own work:
 | Stage | Who acts | What reaches it |
 |---|---|---|
 | **Feature** branch | The agent, autonomously | Passing versions are committed; failed attempts remain feedback. Optimizations can take several steps; Class 2 finishes at its first passing step. The finished feature is reviewed by the agent before its PR opens (OMNI-131); automatic hot feature testing is planned. |
-| **`develop`** | A human merges one fixed-head PR per finished feature. | The next feature starts from merged code. With `canary.develop_blue_green` on, each merge is served as green and judged against blue before it replaces it (below). Optional AI approval is planned. |
+| **`develop`** | A human merges one fixed-head PR per finished feature; with `policy.feature_promotion` `ai`, the agent may (below). | The next feature starts from merged code. With `canary.develop_blue_green` on, each merge is served as green and judged against blue before it replaces it (below). |
 | **`main`** | A human, always, by release PR | Production |
 
 Git keeps the history of every version the agent stood behind, and only those.
@@ -75,9 +79,9 @@ features' step counts are not used yet.
 | OMNI-45/146: benchmark and correctness gates separated from candidate workers | Built; SLO remains in-process |
 | OMNI-147/149: Class-2 construction and already-built convergence | Built |
 | OMNI-48: move Serve green onto the worker | Built 2026-10-27; non-stub Serve refusal remains until a human lifts it |
-| OMNI-133: develop blue/green | Built 2026-11-03, off by default (`canary.develop_blue_green`); Class-1 contracts, `--loop` only |
 | OMNI-131: agent review | Built 2026-11-03: no feature PR without an approving review (below) |
-| OMNI-132: optional AI approval | Planned; no implemented configuration switch |
+| OMNI-132: optional AI approval | Built 2026-12-10 behind `policy.feature_promotion`, `human` by default; develop only, never `main` |
+| OMNI-133: develop blue/green | Built 2026-11-03, off by default (`canary.develop_blue_green`); Class-1 contracts, `--loop` only |
 | OMNI-134: dynamic feature size | Built 2026-12-10, off by default (`loop.feature_dynamic_size`) |
 | OMNI-142: holds per contract | Built 2026-12-10, off by default (`loop.hold_per_contract`) |
 
@@ -265,6 +269,39 @@ SelfModel's `develop_blue` slot names what blue serves.
 - A revert PR does not hold the loop (only `feature/` PRs do, OMNI-136).
 - `main`'s own blue/green comes later, with the same machinery.
 
+## Optional AI approval into develop (OMNI-132)
+
+`policy.feature_promotion` says who merges a feature PR into `develop`:
+`human` (the default, today's behaviour) or `ai`. It is FORBIDDEN and
+host-only: only `SIS_FEATURE_PROMOTION` or `--policy-feature-promotion` can
+set it. `config.yml` may hold only `human`, the operator UI cannot edit it,
+and the loop can write neither.
+
+With `ai`, the driver merges a PR right after the cycle that opened it, if
+that cycle's status is `verified_awaiting_human_merge` (QA and the canary
+passed) and its own review approved the head. `DevOps.observe_merge` then
+promotes it as it does a human's merge. Under `--loop` with
+`canary.develop_blue_green` on, the merge is judged on develop too. The
+episodic log records `agent_merged`, not `human_merged`.
+
+Every adapter's `merge_feature_pr` checks the rules again
+(`promotion.require_ai_merge` in `sis/promotion.py`), whoever calls it:
+
+- the switch is `ai` on the host the adapter runs on;
+- the PR's base is the configured base (`github_default_base`), and neither
+  is `main` or `master`. A run with no GitHub configured forks from `main`,
+  so it never merges;
+- the head is one of the loop's own `feature/` branches in the same repository,
+  and the PR is still open;
+- the PR changes only the contract's target file;
+- that file at the head commit hashes to what the review approved, and the
+  GitHub merge is pinned to that commit.
+
+A refusal or failure leaves the PR open for a human, and the console says
+why. `merge_pr` still raises in every adapter: nothing merges into `main`.
+Branch protection on `develop` still applies; a ruleset that requires a
+human review refuses the agent's merge.
+
 ## Risks
 
 - **The reviewer is a model reviewing a model.** It can be talked round by
@@ -274,7 +311,8 @@ SelfModel's `develop_blue` slot names what blue serves.
 - **Gates run AI-written code no human has reviewed.** That is the sandbox's
   job. OMNI-45/146 separate the trusted verdict from the candidate, but the
   SLO and Serve limitations remain; see [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
-  AI approval (OMNI-132) is planned, not something operators can switch on.
+  With `policy.feature_promotion` `ai` (OMNI-132), such code also reaches
+  `develop` without a human; it is off by default, and `main` stays human.
 - **Feature size is a judgement call.** Too small, and review is the
   bottleneck again; too large, and review stops being real. The configured step
   limit bounds it; with dynamic size on (OMNI-134) the gains decide under a
