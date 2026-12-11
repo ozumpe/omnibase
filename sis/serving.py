@@ -106,6 +106,12 @@ _REPLICA_ENV_ALLOW = (*ENV_ALLOWLIST, "HOME", "TMPDIR", "TEMP", "TMP", "VIRTUAL_
 DEFAULT_BUFFER = 20_000
 DEFAULT_SAMPLE_BUFFER = 2_000
 
+# How long the router waits for green's answer to one request. A call that
+# outlives it counts as a green error, and the caller is not held any longer:
+# the candidate's latency must never become the client's (L29). Well below
+# loadgen's 10 s client timeout and the sandbox worker's own call timeout.
+DEFAULT_GREEN_TIMEOUT_S = 2.0
+
 
 def scrubbed_env_vars() -> dict[str, str]:
     """Env-var overrides that blank every non-allowlisted variable.
@@ -252,11 +258,18 @@ class TargetDeployment:
         return {"result": result, "version": self._version, "slot": self._slot}
 
 
-async def _timed_call(handle: Any, args: tuple[Any, ...]) -> tuple[float, Any, str | None]:
-    """Await one downstream call, returning (latency, response, error)."""
+async def _timed_call(handle: Any, args: tuple[Any, ...],
+                      timeout_s: float | None = None) -> tuple[float, Any, str | None]:
+    """Await one downstream call, returning (latency, response, error).
+
+    With ``timeout_s``, a call that has not answered by then is an error.
+    """
     start = time.perf_counter()
     try:
-        response = await handle.invoke.remote(*args)
+        response = await asyncio.wait_for(handle.invoke.remote(*args), timeout_s)
+    except TimeoutError:
+        return (time.perf_counter() - start, None,
+                f"TimeoutError: no answer within {timeout_s:g}s (the router's green timeout)")
     except Exception as exc:  # noqa: BLE001 - a failed version is a measurement
         return time.perf_counter() - start, None, f"{type(exc).__name__}: {exc}"
     return time.perf_counter() - start, response, None
@@ -281,7 +294,8 @@ class CanaryRouter:
       the candidate can be wrong without a client ever seeing it wrong. It buys
       a paired latency comparison (same request, same instant, so the split's
       traffic-mix confounder disappears) and a direct answer-agreement check,
-      at the cost of double compute.
+      at the cost of double compute. The caller waits for green at most
+      ``green_timeout_s``; a slower green answer is a green error.
 
     It is also the metrics accumulator — it is the only component that sees both
     versions answer, so it is where a *paired* observation can be recorded at
@@ -300,8 +314,14 @@ class CanaryRouter:
         mode: CanaryMode = CanaryMode.SHADOW,
         buffer: int = DEFAULT_BUFFER,
         sample_buffer: int = DEFAULT_SAMPLE_BUFFER,
+        green_timeout_s: float = DEFAULT_GREEN_TIMEOUT_S,
     ) -> None:
+        if not green_timeout_s > 0:
+            raise ValueError(f"green_timeout_s must be positive, got {green_timeout_s}")
         self._blue = blue
+        # Only green is bounded here. Blue is the version clients rely on, so
+        # how long they wait for it is theirs to decide.
+        self._green_timeout_s = green_timeout_s
         self._blue_version = blue_version
         # Green is *attached at runtime*, not bound at build time — see
         # attach_green() for why that distinction is load-bearing.
@@ -407,7 +427,8 @@ class CanaryRouter:
         )
         if shadowing:
             (b_lat, b_out, b_err), (g_lat, g_out, g_err) = await asyncio.gather(
-                _timed_call(self._blue, args), _timed_call(self._green, args))
+                _timed_call(self._blue, args),
+                _timed_call(self._green, args, self._green_timeout_s))
             self._record(self._blue_version, b_lat, b_err)
             self._record(str(self._green_version), g_lat, g_err)
             # Each sample keeps both latencies, so the canary compares pairs
@@ -429,7 +450,8 @@ class CanaryRouter:
         handle = self._green if to_green else self._blue
         version = str(self._green_version) if to_green else self._blue_version
         slot = GREEN if to_green else BLUE
-        latency, out, err = await _timed_call(handle, args)
+        latency, out, err = await _timed_call(
+            handle, args, self._green_timeout_s if to_green else None)
         self._record(version, latency, err)
         return self._envelope(version, slot, out, err)
 

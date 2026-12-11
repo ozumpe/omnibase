@@ -116,6 +116,11 @@ blue's answer: a paired comparison on the same request at the same moment, plus
 the agreement check, at double compute. `SPLIT` routes each request to one
 version; the agreement gate is skipped and `LiveSample.baseline_response` is
 `None`.
+Every call to green is bounded by the router's own `green_timeout_s`
+(`DEFAULT_GREEN_TIMEOUT_S` in `sis/serving.py`): a green call that outlives it
+counts as a green error, so a slow or hung candidate never holds a client
+longer than that. Blue's calls have no router bound; the client's own timeout
+applies.
 
 ## The loop around it (`sis/loop.py`)
 
@@ -132,6 +137,18 @@ version; the agreement gate is skipped and `LiveSample.baseline_response` is
   merge: `merge_pr()` raises in every adapter and `Workspace` has no
   merge-shaped method (`test_no_role_can_reach_a_merge_at_all`). Polling, not a
   webhook: the loop already ticks, and a webhook needs an inbound endpoint.
+  Blue then serves what was merged, read back from the base branch, not the
+  source the canary was deployed with. When the two differ (the PR changed
+  after its canary started), the promotion reports `not_canaried`, records and
+  emits `promoted_not_canaried`, and prints a warning
+  (`serve_cloud.promotion_source`).
+- **A PR goes back to the backend it was canaried on.** DevOps remembers that
+  per PR in memory only, so a release that names no PR, or a call on a PR a
+  restarted DevOps never canaried, takes the legacy path. When a Serve canary
+  may hold it (one is up in this DevOps, or `canary.backend` is `serve`), that
+  is reported, not silent: a `fallback` reason in the result, a
+  `canary_route_fallback` self-model record and event, and
+  a `[sis] WARNING` line (`roles.canary_route`). Check Serve by hand then.
 
 ## Not covered here
 

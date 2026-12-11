@@ -25,6 +25,54 @@ release renames that heading to the new tag.
   than the target, and a head that is not the reviewed version; the GitHub
   merge is pinned to the reviewed head commit. A refusal leaves the PR for a
   human. `merge_pr` still raises everywhere. `sis/promotion.py` is FORBIDDEN.
+- OMNI-142: holds per contract, off by default. With `loop.hold_per_contract`
+  on, a feature PR awaiting a human holds only runs of its own contract; a PR
+  whose title names no registered contract still holds every run
+  (`feature.holds`, `feature.holding`). Off, any open PR of the loop's holds
+  every run, as before.
+
+- OMNI-134: dynamic feature size, off by default. With
+  `loop.feature_dynamic_size` on, a feature ends when a step gains less than
+  `loop.feature_min_step_gain` or three gains in a row shrink, never past
+  `loop.feature_hard_cap`; the reason is the PR's "Finished because". Off, the
+  fixed `loop.feature_max_steps` rule is unchanged (`feature.finished_by_size`).
+
+- OMNI-275: any AI model from any provider that has an adapter. `sis/llm.py`
+  gains a Gemini adapter (`gemini`, the Gemini API at
+  `adapters.gemini_base_url`) and an OpenAI-compatible Chat Completions
+  adapter (`openai`, at `adapters.openai_base_url`), and every adapter passes
+  one contract test
+  (`tests/test_llm_contract.py`). The agent's review can use its own
+  provider and model (`reviewer.llm_provider` / `reviewer.llm_model`,
+  defaulting to the proposer's); the cycle reserves for the dearer model and
+  the preflight checks each. A provider's key comes from its variable or its
+  block in the secrets source. An unpriced model is still refused before
+  spend. Unset, nothing changes.
+- OMNI-72 (L26): a live-canary rejection files one bug, not two. The cycle
+  reuses the bug DevOps filed for the verdict, and files its own only when
+  the canary ended in an error.
+- OMNI-85/86: KNOWN_ISSUES listed L41 and L42 as open again after a develop
+  merge, though both were fixed; the open copies are gone, and
+  `tests/test_known_issues.py` fails on an ID that is both open and resolved.
+- OMNI-75 (L29): the live canary's router bounds every call to green with
+  its own timeout (`DEFAULT_GREEN_TIMEOUT_S`, 2 s). A slower answer is a green
+  error, and in `SHADOW` the caller gets blue's answer without waiting for a
+  slow or hung candidate.
+- OMNI-77 (L32): when DevOps cannot tell which backend holds a canary (a
+  release without a PR, or a PR a restarted DevOps never canaried) and Serve
+  may hold it, the legacy fallback is reported: a `fallback` reason in the
+  result, a `canary_route_fallback` self-model record and
+  event, and a warning line (`roles.canary_route`).
+- OMNI-76 (L31): a Serve promotion serves what a human merged, read back from
+  the base branch, not the source the canary started with. When they differ,
+  the result carries `not_canaried`, the self-model and telemetry get
+  `promoted_not_canaried`, and a warning line is printed
+  (`serve_cloud.promotion_source`).
+- OMNI-74 (L28): closed by OMNI-48's sandbox worker, now pinned. A Serve
+  replica gets the candidate's answer as JSON and an error as a builtin
+  exception with a message, so the router and DevOps never unpickle candidate
+  objects; `tests/test_canary.py` plants a return value and an exception whose
+  unpickling runs code and checks that only plain data leaves the replica.
 
 ## v0.10.2 — 2026-12-10
 

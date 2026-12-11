@@ -3,7 +3,9 @@
 Pure. A feature is the unit a human reviews: several steps, each a candidate
 that passed the gauntlet and was committed to an agent-owned branch, then one
 PR to the base branch (``develop``). It is finished after ``N`` accepted steps
-(``loop.feature_max_steps``), or sooner, when a step finds no further gain. A
+(``loop.feature_max_steps``), or sooner, when a step finds no further gain; with
+``loop.feature_dynamic_size`` on, the steps' gains decide instead, under a hard
+cap (:func:`finished_by_size`, OMNI-134). A
 Class-2 feature (OMNI-147) is *built* rather than optimised: it is finished by
 its first step, the first candidate that passes every gate, and the attempts
 before it are notes the next prompt sees.
@@ -24,6 +26,7 @@ from __future__ import annotations
 import math
 import re
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from typing import Any
 
 from sis import episodic, verdict
@@ -82,6 +85,28 @@ def contract_from_title(title: str, known: Iterable[str]) -> str | None:
     return name if name in set(known) else None
 
 
+def holds(pr_contract: str | None, running: str, *, per_contract: bool) -> bool:
+    """Whether a PR open for *pr_contract* holds a run of *running* (OMNI-142). Pure.
+
+    Off (``loop.hold_per_contract``, the default) every open PR of the loop's
+    holds every contract. On, only its own; a PR whose contract cannot be
+    read from its title (:func:`contract_from_title`) still holds them all,
+    since erring towards holding is the safe side.
+    """
+    return not per_contract or pr_contract is None or pr_contract == running
+
+
+def holding(prs: Iterable[PullRequest], running: str, known: Iterable[str], *,
+            per_contract: bool) -> list[PullRequest]:
+    """The open PRs, in the order given, that hold a run of *running*. Pure.
+
+    Each PR's contract is read from its title; see :func:`holds`.
+    """
+    names = list(known)
+    return [pr for pr in prs
+            if holds(contract_from_title(pr.title, names), running, per_contract=per_contract)]
+
+
 def new_feature(branch: str, story_id: str) -> dict[str, Any]:
     return {"branch": branch, "story": story_id, "steps": [], "attempts": [], "rejected": []}
 
@@ -112,6 +137,61 @@ def finds_no_gain(feature: dict[str, Any] | None, judged: Verdict | None) -> boo
 
 def is_full(feature: dict[str, Any], max_steps: int) -> bool:
     return len(feature["steps"]) >= max(1, max_steps)
+
+
+@dataclass(frozen=True)
+class Sizing:
+    """When a feature has enough steps (``loop.feature_*``, OMNI-134).
+
+    *dynamic* off is the fixed rule: ``max_steps`` accepted steps. On, the
+    steps' own gains decide, under a *hard_cap* a human can still review in
+    one sitting: a step that gains less than *min_gain* (a fraction of its
+    baseline) ends the feature, and so do three gains in a row that shrink.
+    """
+
+    max_steps: int
+    dynamic: bool = False
+    hard_cap: int = 8
+    min_gain: float = 0.05
+
+
+def step_gains(feature: dict[str, Any]) -> list[float] | None:
+    """Each step's gain, ``1 - candidate/baseline``; None if a step has no timing. Pure."""
+    gains: list[float] = []
+    for step in feature["steps"]:
+        baseline, candidate = step.get("baseline_s"), step.get("candidate_s")
+        if candidate is None or not baseline:
+            return None
+        gains.append(1 - float(candidate) / float(baseline))
+    return gains
+
+
+def finished_by_size(feature: dict[str, Any], sizing: Sizing) -> str | None:
+    """Why *feature* has enough steps now, or None to take another. Pure.
+
+    The reason is the PR's "Finished because". Off, it is today's fixed rule
+    word for word. On, a feature whose steps have no timings falls back to
+    the fixed rule, and the hard cap holds whatever the gains say.
+    """
+    n = len(feature["steps"])
+    fixed = (f"{n} of {sizing.max_steps} steps" if n >= max(1, sizing.max_steps) else None)
+    if not sizing.dynamic:
+        return fixed
+    cap = max(1, sizing.hard_cap)
+    if n >= cap:
+        return f"{n} steps, the hard cap (dynamic size)"
+    gains = step_gains(feature)
+    if gains is None:
+        return fixed if n >= min(max(1, sizing.max_steps), cap) else None
+    if not gains:
+        return None
+    if gains[-1] < sizing.min_gain:
+        return (f"step {n} gained {gains[-1]:.1%}, under the {sizing.min_gain:.1%} "
+                "a step must gain (dynamic size)")
+    if len(gains) >= 3 and gains[-1] < gains[-2] < gains[-3]:
+        shown = ", ".join(f"{g:.1%}" for g in gains[-3:])
+        return f"gains shrinking step after step ({shown}) (dynamic size)"
+    return None
 
 
 def with_step(feature: dict[str, Any], story_id: str, baseline_s: float,

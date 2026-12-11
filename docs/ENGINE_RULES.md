@@ -164,6 +164,40 @@ touch the code a rule is about. History (what changed when) belongs in
   carries the reason.
 - Control loop: monitor → budget/goal gate → propose Python on a branch → validation
   gauntlet → canary → promote/rollback → log → circuit breaker.
+- **LLM providers** (OMNI-275): any model from any provider that has an
+  adapter. The port is `sis/llm.py`: `LLMClient` (`complete`, `check`) and,
+  for the workbench, `ToolLLMClient` (`converse`, `count_input`). Messages and
+  tools stay in the Anthropic Messages format; an adapter translates them,
+  and maps its stop reasons onto `end_turn` / `max_tokens` / `tool_use`.
+  - **Adding a provider** = one adapter class + one line in `_PROVIDERS` +
+    its key's variable in `KEY_ENV`, and a fake in `tests/test_llm_contract.py`
+    (the test refuses a provider without one). The contract every adapter
+    passes: a text answer with its `TokenUsage`, dollar cost and stop reason;
+    a cut-off answer marked `truncated`; tool calls that can be sent back
+    unchanged; a refused request (HTTP status ≥ 400) re-raised uncharged; a
+    call lost after sending raised as `LLMCallFailed` with its worst case; a
+    free `check()`; and an unpriced model refused before any call.
+  - Shipped: `anthropic` (the SDK); `gemini`, Google's Gemini API
+    (`generateContent`, `adapters.gemini_base_url`): thinking tokens count as
+    output, function calls go back with their thought signature, and
+    `count_input` is the free `countTokens`; and `openai`, any server that
+    speaks OpenAI's Chat Completions API (`adapters.openai_base_url`), whose
+    `count_input` is bounded by the request's size in bytes, since that API
+    has no free counter. The base URLs are forbidden keys: they decide where
+    prompts and the key go. Neither has a default model, and both count every
+    prompt token at the full input rate (cached ones too).
+  - **Per role:** the proposer uses `proposer.llm_provider` / `llm_model`;
+    the agent's review uses `reviewer.llm_provider` / `llm_model`, which fall
+    back to the proposer's (the model only while the provider is the same).
+    The cycle reserves for the dearer of the two; `check_connections.py`
+    preflights each distinct choice.
+  - **Price:** a model needs a row in `sis/cost.py` (forbidden, so a human
+    adds it) or the cycle is refused before spend (L25). No row means no call,
+    never a free one; a local server's models are free only if a human writes
+    a zero row.
+  - **Keys:** each provider's variable (`ANTHROPIC_API_KEY`,
+    `GEMINI_API_KEY`, `OPENAI_API_KEY`), else `<provider>: {api_key: ...}` in
+    `secrets.local.yml` or the Secrets Manager document (`Settings.llm_keys`).
 
 ## Hard rules
 - Generated/untrusted code NEVER runs in the main process. The gauntlet sandboxes every
@@ -909,6 +943,14 @@ in `CHANGELOG.md`):
   Deliberately not in `bootstrap()`, which tools that never start a cycle also
   call. The real GitHub adapter also keeps the pending PR in the episodic
   state, checked at boot (OMNI-126).
+- **Holds per contract, off by default** (OMNI-142, `loop.hold_per_contract`,
+  strict). On, a PR holds only runs of its own contract (`feature.holds`),
+  read from its title; one whose title names no registered contract still
+  holds every run. A process runs one contract (`contracts.default`) and one
+  loop runs per box, so the green slot and the pending PR stay single: a run
+  of B neither adopts nor restores A's PR, and a remembered PR for A is kept
+  for A's next run (the VCS listing adopts it then if a later record replaced
+  it). Off, every open `feature/` PR holds every run, as above.
 - **It closes a PR it did not verify** (OMNI-70): a cycle that ends
   `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
   PR with a comment giving the outcome (`org.close_unverified_pr`,

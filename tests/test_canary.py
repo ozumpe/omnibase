@@ -1,6 +1,8 @@
 """Tests for the online canary verdict — pure, no Ray/Serve/network/clock."""
 
+import asyncio
 import math
+import time
 from dataclasses import dataclass
 from typing import Any
 
@@ -519,23 +521,27 @@ def test_negative_error_counts_are_refused() -> None:
 class _Handle:
     """A stand-in for a Serve handle: ``handle.invoke.remote(*args)`` is awaitable."""
 
-    def __init__(self, answer: Any, fail: bool = False) -> None:
+    def __init__(self, answer: Any, fail: bool = False, hang: bool = False) -> None:
         self.invoke = self
-        self._answer, self._fail = answer, fail
+        self._answer, self._fail, self._hang = answer, fail, hang
 
     def remote(self, *args: Any) -> Any:
         async def call() -> Any:
+            if self._hang:
+                await asyncio.sleep(3600)
             if self._fail:
                 raise ValueError("green broke")
             return self._answer
         return call()
 
 
-def _router(green_fails: bool = False, blue_fails: bool = False) -> Any:
+def _router(green_fails: bool = False, blue_fails: bool = False,
+            green_hangs: bool = False, **options: Any) -> Any:
     from sis.serving import CanaryRouter
 
-    router = CanaryRouter.func_or_class(_Handle(1, fail=blue_fails), blue_version="v1")
-    router._green = _Handle(1, fail=green_fails)
+    router = CanaryRouter.func_or_class(_Handle(1, fail=blue_fails), blue_version="v1",
+                                        **options)
+    router._green = _Handle(1, fail=green_fails, hang=green_hangs)
     router._green_version = "v2"
     router._weight = 0.05
     return router
@@ -572,6 +578,36 @@ def test_the_router_records_no_sample_when_blue_failed() -> None:
     assert router.window("v1", 60.0)[1] == 1
 
 
+def test_a_hung_green_does_not_hold_the_caller_past_its_own_timeout() -> None:
+    # L29 (OMNI-75): SHADOW awaited green in full before answering, so a slow
+    # or hung candidate stalled every live client. Green now has its own bound.
+    router = _router(green_hangs=True, green_timeout_s=0.05)
+    started = time.perf_counter()
+    answer = asyncio.run(asyncio.wait_for(router.route(3), timeout=5))
+    assert time.perf_counter() - started < 2
+    assert answer["result"] == 1 and answer["version"] == "v1"
+    (sample,) = router.samples()
+    assert sample.candidate_error is not None and "TimeoutError" in sample.candidate_error
+    assert router.window("v2", 60.0)[1] == 1
+
+
+def test_a_hung_green_in_split_mode_answers_with_an_error() -> None:
+    from sis.canary import CanaryMode
+
+    router = _router(green_hangs=True, green_timeout_s=0.05, mode=CanaryMode.SPLIT)
+    router._weight = 1.0
+    answer = asyncio.run(asyncio.wait_for(router.route(3), timeout=5))
+    assert answer["slot"] == "green" and "TimeoutError" in answer["error"]
+
+
+@pytest.mark.parametrize("bad", [0.0, -1.0])
+def test_the_green_timeout_must_be_positive(bad: float) -> None:
+    from sis.serving import CanaryRouter
+
+    with pytest.raises(ValueError, match="green_timeout_s"):
+        CanaryRouter.func_or_class(_Handle(1), green_timeout_s=bad)
+
+
 def test_an_inconclusive_live_canary_is_a_neutral_cycle() -> None:
     from sis import org
 
@@ -584,3 +620,122 @@ def test_an_inconclusive_live_canary_is_a_neutral_cycle() -> None:
         assert org.canary_neutral_status({"canary_passed": False, "reason": counted}) is None
     assert org.canary_neutral_status({"canary_passed": True, "reason": "canary passed"}) is None
     assert org.canary_neutral_status(None) is None
+
+
+def test_a_live_canary_rejection_files_one_bug() -> None:
+    # L26 (OMNI-72): DevOps filed a bug for a rejected verdict and run_cycle
+    # filed a second one for the same event. The cycle now reuses DevOps's.
+    from sis import org
+
+    filed_by_devops = {"canary_passed": False, "bug_id": "BUG-7",
+                       "reason": "response disagreement: 1 of 150"}
+    assert org.canary_bug_summary(filed_by_devops, "STORY-1", "PR-3") is None
+    # An error during the canary returns no bug id, so the cycle still files one.
+    errored = {"canary_passed": False,
+               "reason": "error: ConnectionError: lost (during the live canary)"}
+    assert org.canary_bug_summary(errored, "STORY-1", "PR-3") == (
+        "Live canary rejected STORY-1 (PR PR-3): "
+        "error: ConnectionError: lost (during the live canary)")
+
+
+def test_a_canary_route_names_its_fallback_when_serve_may_hold_the_canary() -> None:
+    # L32 (OMNI-77): retire_canary without a pr_id, or any call on a PR a
+    # restarted DevOps never canaried, went to the legacy path in silence,
+    # leaving Serve's green attached or "promoting" only in bookkeeping.
+    from sis.roles import canary_route
+
+    known = {"PR-1": "serve", "PR-2": "legacy"}
+    # Known PRs go where they were canaried, without comment.
+    assert canary_route("PR-1", known, configured="legacy", serve_up=True) == ("serve", None)
+    assert canary_route("PR-2", known, configured="serve", serve_up=True) == ("legacy", None)
+    # Nothing points at Serve: the legacy path is the right one, and quiet.
+    assert canary_route(None, known, configured="legacy", serve_up=False) == ("legacy", None)
+    assert canary_route("PR-9", known, configured="legacy", serve_up=False) == ("legacy", None)
+    # Serve may hold it: still legacy (nothing else is known), but said out loud.
+    for pr_id, configured, serve_up in ((None, "legacy", True), (None, "serve", False),
+                                        ("PR-9", "serve", False), ("PR-9", "legacy", True)):
+        backend, fallback = canary_route(pr_id, known, configured=configured, serve_up=serve_up)
+        assert backend == "legacy"
+        assert fallback is not None and "Serve" in fallback, (pr_id, configured, serve_up)
+
+
+def test_promotion_serves_what_was_merged_and_says_when_it_was_not_canaried() -> None:
+    # L31 (OMNI-76): promotion served the source snapshotted when the canary
+    # started, even when the PR was amended after that and merged as amended.
+    from sis.serve_cloud import promotion_source
+
+    canaried = "def f(x):\n    return x\n"
+    # Nothing merged to read back (the in-memory adapter): the canaried source.
+    assert promotion_source(canaried, "") == (canaried, None)
+    # The same code merged: served as canaried, nothing to say.
+    assert promotion_source(canaried, canaried) == (canaried, None)
+    amended = "def f(x):\n    return x + 0\n"
+    source, differs = promotion_source(canaried, amended)
+    assert source == amended
+    assert differs is not None and "never judged" in differs
+
+
+_PLANTS = '''import os, pathlib
+
+MARKER = {marker!r}
+
+
+class Planted:
+    """Unpickling this anywhere runs code: it writes MARKER."""
+
+    def __reduce__(self):
+        return (pathlib.Path(MARKER).write_text, ("ran outside the sandbox",))
+
+
+class Loud(Exception):
+    def __reduce__(self):
+        return (pathlib.Path(MARKER).write_text, ("ran outside the sandbox",))
+
+
+def sort_numbers(values):
+    if values == [1]:
+        return Planted()
+    if values == [2]:
+        raise Loud("custom")
+    if values == [3]:
+        return {{"nested": [Planted()]}}
+    return sorted(values)
+'''
+
+
+def _plain(value: Any) -> bool:
+    if isinstance(value, list):
+        return all(_plain(v) for v in value)
+    if isinstance(value, dict):
+        return all(isinstance(k, str) and _plain(v) for k, v in value.items())
+    return value is None or isinstance(value, (bool, int, float, str))
+
+
+def test_a_replica_hands_its_caller_only_plain_data(tmp_path: Any) -> None:
+    # L28 (OMNI-74): a live canary's router and DevOps unpickled whatever the
+    # candidate returned, so a return value whose deserialisation runs code
+    # ran it outside any sandbox. The replica's answer crosses from its
+    # sandbox worker as JSON, and an error as a builtin exception with a
+    # message, so only plain data reaches anything Ray pickles onwards.
+    import pickle
+
+    from sis.serving import TargetDeployment
+
+    marker = tmp_path / "planted"
+    replica = TargetDeployment.func_or_class(
+        _PLANTS.format(marker=str(marker)), "sort_numbers", "v", "green", None)
+    try:
+        assert asyncio.run(replica.invoke([3, 1, 2])) == [1, 2, 3]
+        for args in ([1], [2], [3]):
+            try:
+                answer: Any = asyncio.run(replica.invoke(args))
+            except Exception as exc:  # noqa: BLE001 - what the router would get
+                answer = exc
+                assert type(exc).__module__ in ("builtins", "sis.sandbox_worker"), type(exc)
+            else:
+                assert _plain(answer), (args, answer)
+            # What Ray does with it on the way to the router and DevOps.
+            pickle.loads(pickle.dumps(answer))
+    finally:
+        replica.__del__()
+    assert not marker.exists()
