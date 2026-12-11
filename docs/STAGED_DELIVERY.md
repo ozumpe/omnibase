@@ -15,7 +15,8 @@ default. Agent review
 is built. Optional AI approval of feature → develop
 ([OMNI-132](https://olafzumpe.atlassian.net/browse/OMNI-132),
 `sis/promotion.py`) is built behind `policy.feature_promotion`, `human` by
-default. Dynamic feature sizing remains planned.
+default. Dynamic feature size (OMNI-134) and holds per contract (OMNI-142)
+are built, each off by default.
 
 ## Why
 
