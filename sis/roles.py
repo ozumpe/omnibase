@@ -914,7 +914,11 @@ class SWE(Role):
         # Within a feature (OMNI-130), the next step starts from the feature
         # branch's head instead: the steps build on each other there, and the
         # base branch sees them only when a human merges the finished feature.
-        max_steps = int(config.get("loop.feature_max_steps"))
+        sizing = feature_mod.Sizing(
+            max_steps=int(config.get("loop.feature_max_steps")),
+            dynamic=bool(config.get("loop.feature_dynamic_size")),
+            hard_cap=int(config.get("loop.feature_hard_cap")),
+            min_gain=float(config.get("loop.feature_min_step_gain")))
         # A Class-2 contract is *built* (OMNI-147): no timings, and the feature is
         # done at its first step that passes every gate.
         building = isinstance(spec, contract.FeatureContract)
@@ -932,8 +936,9 @@ class SWE(Role):
         # The feature's review sent its head back (OMNI-131): this step revises
         # the head rather than finishing or optimising it further.
         revising = bool(feature and head and feature_mod.needs_revision(feature))
-        if (building and feature and head) or (
-                feature and head and feature_mod.is_full(feature, max_steps)):
+        enough = (feature_mod.finished_by_size(feature, sizing)
+                  if feature and head and not building else None)
+        if feature and head and (building or enough):
             if not revising:
                 # Its last step was committed and the feature not finished: a
                 # built feature ends at its first step (a stopped process,
@@ -943,8 +948,7 @@ class SWE(Role):
                 paid.update(contract=spec.name, cost=0.0)
                 return self._finish_feature(
                     story_id, spec, feature, head, _sha(head),
-                    "all gates passed" if building
-                    else f"{len(feature['steps'])} of {max_steps} steps", paid)
+                    "all gates passed" if building else str(enough), paid)
         if head:
             current_source, origin = head, "feature_branch"
         else:
@@ -1139,10 +1143,10 @@ class SWE(Role):
         if building:
             return self._finish_feature(story_id, spec, feature, candidate,
                                         candidate_sha, "all gates passed", paid, model=model)
-        if feature_mod.is_full(feature, max_steps):
+        enough = feature_mod.finished_by_size(feature, sizing)
+        if enough:
             return self._finish_feature(story_id, spec, feature, candidate,
-                                        candidate_sha, f"{step} of {max_steps} steps",
-                                        paid, model=model)
+                                        candidate_sha, enough, paid, model=model)
         ray.get(self._sm.set_feature.remote(spec.name, feature))
         # The story is the feature's, not the step's (OMNI-135): it stays in
         # progress until the feature's PR opens.
@@ -1386,6 +1390,28 @@ class ContractAuthor(Role):
             "discrimination_detail": verdict,
             "next": "a human reviews the draft, then approves promotion into specs/",
         }
+
+
+def canary_route(
+    pr_id: str | None, known: Mapping[str, str], *, configured: str | None, serve_up: bool,
+) -> tuple[str, str | None]:
+    """Which backend a call on a canary goes to, and why it fell back, if it did. Pure.
+
+    A PR this process canaried goes back to its own backend. Anything else goes
+    to the legacy path, which is the only one that needs nothing remembered.
+    That is quiet when nothing points at Serve. When something does (a Serve
+    canary is up in this process, or ``canary.backend`` is ``serve``), the
+    legacy path may leave Serve's green attached or promote only on paper, so
+    the second value says why it was taken anyway.
+    """
+    if pr_id is not None and pr_id in known:
+        return known[pr_id], None
+    if not serve_up and configured != "serve":
+        return "legacy", None
+    who = ("no PR was named" if pr_id is None
+           else f"PR {pr_id} was not canaried by this DevOps process (restarted?)")
+    return "legacy", (f"{who}, so its backend is unknown and the legacy path was taken, "
+                      "but a Serve canary may still be attached: check Serve by hand")
 
 
 @dataclass(frozen=True)
@@ -1641,17 +1667,33 @@ class DevOps(Role):
         if resolution == "release":
             return self._release(pr_id, version, "closed without merging")
 
-        if self._pr_backend.get(pr_id) == "serve":
+        backend, fallback = self._route(pr_id, version)
+        not_canaried: str | None = None
+        if backend == "serve":
+            from sis.serve_cloud import promotion_source
+
             spec = self._contract_for_live_pr(pr_id)
             cloud = self._cloud_for(spec)
             if cloud.live_version() == version:
                 return {"pr": pr_id, "version": version, "merged": True,
                         "promoted": False, "reason": "already live"}
-            record = cloud.promote(version)
+            # What a human merged, not what was canaried, if the PR changed
+            # in between (L31).
+            source, not_canaried = promotion_source(
+                cloud.green_source or "", self._merged_target_source(spec.target_path))
+            record = cloud.promote(version, source=source)
+            if not_canaried:
+                ray.get(self._sm.record.remote("promoted_not_canaried", version,
+                                               pr=pr_id, reason=not_canaried))
+                ray.get(self._ws.emit.remote("promoted_not_canaried", pr_id=pr_id,
+                                             version=version, reason=not_canaried))
+                print(f"[sis] WARNING: PR {pr_id}: {not_canaried}",
+                      file=sys.stderr, flush=True)
         else:
             if ray.get(self._ws.live_version.remote()) == version:
                 return {"pr": pr_id, "version": version, "merged": True,
-                        "promoted": False, "reason": "already live"}
+                        "promoted": False, "reason": "already live",
+                        **({"fallback": fallback} if fallback else {})}
             record = ray.get(self._ws.promote.remote(version))
 
         ray.get(self._sm.set_live_version.remote(version))
@@ -1668,7 +1710,9 @@ class DevOps(Role):
             self._sm.contract_for_pr.remote(pr_id))
         return {"pr": pr_id, "version": version, "merged": True, "promoted": True,
                 "slot": record.slot, "live": record.live,
-                "contract": merged.name if merged else None}
+                "contract": merged.name if merged else None,
+                **({"fallback": fallback} if fallback else {}),
+                **({"not_canaried": not_canaried} if not_canaried else {})}
 
     def _release(self, pr_id: str, version: str | None, why: str) -> dict[str, Any]:
         """A human declined *pr_id* (or it is gone): retire its canary, free green.
@@ -1721,7 +1765,8 @@ class DevOps(Role):
         ray.get(self._sm.record.remote("canary_restored", version, pr=pr_id))
         return {"adopted": True, **self.observe_merge(pr_id)}
 
-    def adopt_open_pr(self) -> dict[str, Any] | None:
+    def adopt_open_pr(self, running: str | None = None,
+                      per_contract: bool = False) -> dict[str, Any] | None:
         """Hold for the oldest of the loop's PRs still open on the VCS (OMNI-136).
 
         The version-control system is the source of truth for what awaits a
@@ -1735,15 +1780,19 @@ class DevOps(Role):
         Otherwise :meth:`adopt_pending`'s outcome, plus ``open``: every such PR,
         oldest first. The next one is adopted once this one is decided. A
         failure to list raises, so the caller never reads "could not ask" as
-        "nothing open".
+        "nothing open". With *per_contract* (``loop.hold_per_contract``,
+        OMNI-142, passed in: settings do not reach an actor), only the PRs
+        that hold a run of *running* count (:func:`feature.holds`).
         """
         if ray.get(self._sm.deployment.remote())["pending_pr"] is not None:
             return None
         waiting = feature_mod.awaiting_decision(ray.get(self._ws.open_prs.remote()))
+        known = [c.name for c in contract.REGISTERED_CONTRACTS]
+        if running is not None:
+            waiting = feature_mod.holding(waiting, running, known, per_contract=per_contract)
         if not waiting:
             return None
         pr = waiting[0]
-        known = [c.name for c in contract.REGISTERED_CONTRACTS]
         outcome = self.adopt_pending(
             pr.id, _version_for(pr), feature_mod.contract_from_title(pr.title, known))
         return {**outcome, "open": [p.id for p in waiting]}
@@ -1760,17 +1809,33 @@ class DevOps(Role):
 
         ``pr_id`` is optional: given, it routes the rollback to the same
         backend the canary was deployed through. Omitted — the manual
-        "an operator releases the gate by hand" path — it always goes through
-        the legacy adapter, the historical behaviour.
+        "an operator releases the gate by hand" path — it goes through the
+        legacy adapter, and says so (:func:`canary_route`) when a Serve canary
+        may be the one attached.
         """
-        if pr_id is not None and self._pr_backend.get(pr_id) == "serve":
+        backend, fallback = self._route(pr_id, version)
+        if backend == "serve" and pr_id is not None:
             self._cloud_for(self._contract_for_live_pr(pr_id)).rollback(version)
         else:
             ray.get(self._ws.rollback.remote(version))
         ray.get(self._sm.set_slot.remote("green", None))
         ray.get(self._sm.set_pending_pr.remote(None))
         ray.get(self._sm.record.remote("canary_retired", version))
-        return {"version": version, "slot": "green", "released": True}
+        return {"version": version, "slot": "green", "released": True,
+                **({"fallback": fallback} if fallback else {})}
+
+    def _route(self, pr_id: str | None, version: str) -> tuple[str, str | None]:
+        """:func:`canary_route` for this process; a fallback is recorded and emitted."""
+        backend, fallback = canary_route(
+            pr_id, self._pr_backend, configured=config.get("canary.backend"),
+            serve_up=bool(self._serve_clouds))
+        if fallback:
+            ray.get(self._sm.record.remote("canary_route_fallback", version,
+                                           pr=pr_id, reason=fallback))
+            ray.get(self._ws.emit.remote("canary_route_fallback", pr_id=pr_id,
+                                         version=version, reason=fallback))
+            print(f"[sis] WARNING: canary {version}: {fallback}", file=sys.stderr, flush=True)
+        return backend, fallback
 
     def _pr_target_path(self, pr_id: str) -> str:
         """The file a PR's candidate lives in: its recorded contract's target.

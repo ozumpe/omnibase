@@ -125,6 +125,15 @@ adapters:
   # synced and nothing fails; the box's user_data sets it.
   # env: SIS_ARTIFACTS_BUCKET   flag: --adapters-artifacts-bucket
   forbidden_artifacts_bucket: null
+  # Base URL of the 'gemini' LLM provider (the Gemini API). Its models still need a
+  # price row in sis/cost.py.
+  # env: SIS_GEMINI_BASE_URL   flag: --adapters-gemini-base-url
+  forbidden_gemini_base_url: "https://generativelanguage.googleapis.com/v1beta"
+  # Base URL of the 'openai' LLM provider's Chat Completions API. Any server that speaks
+  # it may be named here (a local one too); its models still need a price row in
+  # sis/cost.py.
+  # env: SIS_OPENAI_BASE_URL   flag: --adapters-openai-base-url
+  forbidden_openai_base_url: "https://api.openai.com/v1"
 
 proposer:
   # 'stub' for the offline hand-written candidate; anything else is a real LLM and is
@@ -167,6 +176,15 @@ proposer:
   # env: SIS_WORKBENCH_TURN_LIMIT   flag: --proposer-workbench-turn-limit
   forbidden_workbench_turn_limit: 8000
 
+reviewer:
+  # LLM vendor of the agent's own review. Unset: the proposer's provider.
+  # env: SIS_REVIEWER_LLM_PROVIDER   flag: --reviewer-llm-provider
+  strict_llm_provider: null
+  # Model id of the agent's own review. Unset: the proposer's model if the provider is
+  # the proposer's, otherwise that provider's default.
+  # env: SIS_REVIEWER_LLM_MODEL   flag: --reviewer-llm-model
+  strict_llm_model: null
+
 canary:
   # 'serve' judges the canary against real Ray Serve traffic; unset uses the legacy
   # in-memory recording.
@@ -190,6 +208,25 @@ loop:
   # a step that finds no further gain ends the feature sooner (OMNI-130).
   # env: SIS_FEATURE_MAX_STEPS   flag: --loop-feature-max-steps
   soft_feature_max_steps: 3
+  # Let the steps' gains decide when a feature is finished instead of
+  # loop.feature_max_steps: it goes on while each step gains at least
+  # loop.feature_min_step_gain, stops when three gains in a row shrink, and never passes
+  # loop.feature_hard_cap. Off: the fixed step count.
+  # env: SIS_FEATURE_DYNAMIC_SIZE   flag: --loop-feature-dynamic-size
+  soft_feature_dynamic_size: false
+  # Most steps one feature may hold with loop.feature_dynamic_size on, so a human can
+  # still review it in one sitting.
+  # env: SIS_FEATURE_HARD_CAP   flag: --loop-feature-hard-cap
+  soft_feature_hard_cap: 8
+  # With loop.feature_dynamic_size on, a step that makes the target faster by less than
+  # this fraction of its baseline ends the feature.
+  # env: SIS_FEATURE_MIN_STEP_GAIN   flag: --loop-feature-min-step-gain
+  soft_feature_min_step_gain: 0.05
+  # A feature PR awaiting a human holds only its own contract's cycles, not every
+  # contract's. A PR whose contract its title does not name still holds them all. Off:
+  # any open PR of the loop's holds every cycle.
+  # env: SIS_HOLD_PER_CONTRACT   flag: --loop-hold-per-contract
+  strict_hold_per_contract: false
   # Reviews a finished feature may have before it is given up (OMNI-131). Its PR opens
   # only after a review approves it; each review that asks for changes sends it back for
   # one revision. A feature still not approved after this many is a counted failure,

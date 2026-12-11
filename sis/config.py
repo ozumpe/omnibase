@@ -311,6 +311,17 @@ SCHEMA: tuple[Key, ...] = (
         "console log under runs/<start time>/, while the loop runs and when it "
         "stops. Unset: nothing is synced and nothing fails; the box's user_data "
         "sets it."),
+    # Where the Gemini and OpenAI-compatible providers are reached (OMNI-275).
+    # Forbidden: they decide where the prompts, and the key, are sent.
+    Key("adapters", "gemini_base_url", ConfigTier.FORBIDDEN, Kind.STR,
+        "https://generativelanguage.googleapis.com/v1beta", "SIS_GEMINI_BASE_URL",
+        "Base URL of the 'gemini' LLM provider (the Gemini API). Its models "
+        "still need a price row in sis/cost.py."),
+    Key("adapters", "openai_base_url", ConfigTier.FORBIDDEN, Kind.STR,
+        "https://api.openai.com/v1", "SIS_OPENAI_BASE_URL",
+        "Base URL of the 'openai' LLM provider's Chat Completions API. Any server "
+        "that speaks it may be named here (a local one too); its models still "
+        "need a price row in sis/cost.py."),
 
     # --- proposer: who writes the candidate, and with what model. ------------
     # Strict rather than forbidden: switching proposer changes *who* writes the
@@ -369,6 +380,16 @@ SCHEMA: tuple[Key, ...] = (
         "Output limit of a workbench turn that may run code, thinking included. "
         "The answer gets proposer.output_limit.", positive=True),
 
+    # --- reviewer: which model reviews a feature before its PR opens (OMNI-275).
+    # Strict like the proposer's: it picks who judges, not what passes.
+    Key("reviewer", "llm_provider", ConfigTier.STRICT, Kind.OPT_STR, None,
+        "SIS_REVIEWER_LLM_PROVIDER",
+        "LLM vendor of the agent's own review. Unset: the proposer's provider."),
+    Key("reviewer", "llm_model", ConfigTier.STRICT, Kind.OPT_STR, None,
+        "SIS_REVIEWER_LLM_MODEL",
+        "Model id of the agent's own review. Unset: the proposer's model if the "
+        "provider is the proposer's, otherwise that provider's default."),
+
     # --- canary: how a candidate is judged against traffic. ------------------
     # Strict despite the asymmetry: turning the live canary *on* only adds rigour,
     # but the same key turns it off, and that removes a check.
@@ -397,6 +418,28 @@ SCHEMA: tuple[Key, ...] = (
         "Accepted steps a feature branch collects before its one PR to the base "
         "branch opens; a step that finds no further gain ends the feature sooner "
         "(OMNI-130)."),
+    # OMNI-134: off by default, and off is the fixed rule above word for word.
+    Key("loop", "feature_dynamic_size", ConfigTier.SOFT, Kind.BOOL, False,
+        "SIS_FEATURE_DYNAMIC_SIZE",
+        "Let the steps' gains decide when a feature is finished instead of "
+        "loop.feature_max_steps: it goes on while each step gains at least "
+        "loop.feature_min_step_gain, stops when three gains in a row shrink, and "
+        "never passes loop.feature_hard_cap. Off: the fixed step count."),
+    Key("loop", "feature_hard_cap", ConfigTier.SOFT, Kind.INT, 8,
+        "SIS_FEATURE_HARD_CAP",
+        "Most steps one feature may hold with loop.feature_dynamic_size on, so a "
+        "human can still review it in one sitting.", positive=True),
+    Key("loop", "feature_min_step_gain", ConfigTier.SOFT, Kind.FLOAT, 0.05,
+        "SIS_FEATURE_MIN_STEP_GAIN",
+        "With loop.feature_dynamic_size on, a step that makes the target faster by "
+        "less than this fraction of its baseline ends the feature."),
+    # OMNI-142: off by default, and off is today's hold word for word. Strict:
+    # it lets a cycle start beside an open PR.
+    Key("loop", "hold_per_contract", ConfigTier.STRICT, Kind.BOOL, False,
+        "SIS_HOLD_PER_CONTRACT",
+        "A feature PR awaiting a human holds only its own contract's cycles, not "
+        "every contract's. A PR whose contract its title does not name still "
+        "holds them all. Off: any open PR of the loop's holds every cycle."),
     Key("loop", "review_max_rounds", ConfigTier.SOFT, Kind.INT, 3,
         "SIS_REVIEW_MAX_ROUNDS",
         "Reviews a finished feature may have before it is given up (OMNI-131). Its "
@@ -943,6 +986,8 @@ class AdaptersConfig:
     http_timeout_seconds: float
     notify_sns_topic_arn: str | None
     artifacts_bucket: str | None
+    gemini_base_url: str
+    openai_base_url: str
 
 
 @dataclass(frozen=True)
@@ -961,6 +1006,12 @@ class ProposerConfig:
 
 
 @dataclass(frozen=True)
+class ReviewerConfig:
+    llm_provider: str | None
+    llm_model: str | None
+
+
+@dataclass(frozen=True)
 class CanaryConfig:
     backend: str | None
     develop_blue_green: bool
@@ -971,6 +1022,10 @@ class LoopConfig:
     interval_seconds: float
     max_cycles: int | None
     feature_max_steps: int
+    feature_dynamic_size: bool
+    feature_hard_cap: int
+    feature_min_step_gain: float
+    hold_per_contract: bool
     review_max_rounds: int
     converged_after: int
     artifact_sync_every: int
@@ -1015,6 +1070,7 @@ class Config:
     episodic: EpisodicConfig
     adapters: AdaptersConfig
     proposer: ProposerConfig
+    reviewer: ReviewerConfig
     canary: CanaryConfig
     loop: LoopConfig
     model_error: ModelErrorConfig
@@ -1048,6 +1104,7 @@ def config(*, env: Mapping[str, str] | None = None) -> Config:
         episodic=EpisodicConfig(**_section("episodic", env)),
         adapters=AdaptersConfig(**_section("adapters", env)),
         proposer=ProposerConfig(**_section("proposer", env)),
+        reviewer=ReviewerConfig(**_section("reviewer", env)),
         canary=CanaryConfig(**_section("canary", env)),
         loop=LoopConfig(**_section("loop", env)),
         model_error=ModelErrorConfig(**_section("model_error", env)),

@@ -43,8 +43,16 @@ An optimization feature finishes at the configured accepted-step limit or when
 a step finds no further gain. Class 2 finishes at its first passing step; a
 built feature is revalidated before planning and returns neutral `no_gain` if
 still correct. See `config.yml` for the step limit and
-[CLASS2_CONTRACT.md](CLASS2_CONTRACT.md) for feature construction. Dynamic
-sizing based on gains is OMNI-134, still planned.
+[CLASS2_CONTRACT.md](CLASS2_CONTRACT.md) for feature construction.
+
+**Dynamic size (OMNI-134), off by default.** With `loop.feature_dynamic_size`
+on, the steps' gains decide instead of the fixed count: a feature goes on while
+each step makes the target faster by at least `loop.feature_min_step_gain` of
+its baseline, stops when three gains in a row shrink, and never holds more than
+`loop.feature_hard_cap` steps. Steps without timings fall back to the fixed
+count. The reason it stopped is the PR's "Finished because" line. Off, the
+rule is the fixed count word for word (`sis.feature.finished_by_size`). Past
+features' step counts are not used yet.
 
 ## Alternatives considered and rejected
 
@@ -70,7 +78,8 @@ sizing based on gains is OMNI-134, still planned.
 | OMNI-133: develop blue/green | Built 2026-11-03, off by default (`canary.develop_blue_green`); Class-1 contracts, `--loop` only |
 | OMNI-131: agent review | Built 2026-11-03: no feature PR without an approving review (below) |
 | OMNI-132: optional AI approval | Planned; no implemented configuration switch |
-| OMNI-134: dynamic feature size | Planned |
+| OMNI-134: dynamic feature size | Built 2026-12-10, off by default (`loop.feature_dynamic_size`) |
+| OMNI-142: holds per contract | Built 2026-12-10, off by default (`loop.hold_per_contract`) |
 
 Each optimization iteration uses the feature's accepted head and earlier attempt
 feedback. Rejected attempts are also retained before a branch exists for Class 2.
@@ -268,4 +277,5 @@ SelfModel's `develop_blue` slot names what blue serves.
   AI approval (OMNI-132) is planned, not something operators can switch on.
 - **Feature size is a judgement call.** Too small, and review is the
   bottleneck again; too large, and review stops being real. The configured step
-  limit bounds it; OMNI-134 proposes sizing it from evidence.
+  limit bounds it; with dynamic size on (OMNI-134) the gains decide under a
+  hard cap.

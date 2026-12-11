@@ -36,6 +36,7 @@ human gate is unchanged and lives upstream — ``Cloud.promote``'s only caller i
 
 from __future__ import annotations
 
+import hashlib
 import pathlib
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Protocol
@@ -97,6 +98,25 @@ def baseline_source(merged: str, local_file: str) -> tuple[str, str]:
             f"no baseline to serve: nothing merged at the target and no local "
             f"file {local_file!r}")
     return local.read_text(encoding="utf-8"), "local_file"
+
+
+def promotion_source(canaried: str, merged: str) -> tuple[str, str | None]:
+    """What blue serves on promotion, and why it is not what was canaried. Pure.
+
+    Blue is what a human merged (as it is after a restart, M22), so the merged
+    source wins. When it differs from the source the canary judged (the PR was
+    amended after the canary started) the second value says so. ``merged`` is
+    ``""`` when there is nothing to read back; the canaried source is served.
+    """
+    if not merged:
+        return canaried, None
+    merged_sha = hashlib.sha256(merged.encode("utf-8")).hexdigest()
+    canaried_sha = hashlib.sha256(canaried.encode("utf-8")).hexdigest()
+    if merged_sha == canaried_sha:
+        return canaried, None
+    return merged, (f"the merged source (sha256 {merged_sha[:12]}) is not the one the "
+                    f"canary judged (sha256 {canaried_sha[:12]}): serving what was merged, "
+                    "which the canary never judged")
 
 
 class ServeCloud:
@@ -349,7 +369,12 @@ class ServeCloud:
             self._require_router(), inputs,
             version=str(self._green_version), concurrency=concurrency)
 
-    def promote(self, version: str) -> DeployRecord:
+    @property
+    def green_source(self) -> str | None:
+        """The source the current canary was deployed with, or None."""
+        return self._green_source
+
+    def promote(self, version: str, *, source: str | None = None) -> DeployRecord:
         """Make the candidate the new baseline: green's source becomes blue's.
 
         See ``Cloud.promote`` — the human gate is the observed merge, upstream
@@ -369,9 +394,10 @@ class ServeCloud:
                 f"(green={self._green_version!r}). Promotion moves the *canary* "
                 "into the live slot."
             )
-        # Re-run blue with the candidate's source, then retire green. Ordered
-        # this way so there is no instant where the route has nothing behind it.
-        candidate = self._green_source
+        # Re-run blue with the candidate's source (or ``source``, what a human
+        # merged, see promotion_source), then retire green. Ordered this way
+        # so there is no instant where the route has nothing behind it.
+        candidate = self._green_source if source is None else source
         record = self.serve_blue(source=candidate, version=version)
         serve.delete(self.green_app_name)
         self._green_source = self._green_version = None

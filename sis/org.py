@@ -28,7 +28,7 @@ import ray
 
 from sis import config, cost, episodic, gauntlet, holdout, llm, review, verdict, workbench
 from sis import feature as feature_mod
-from sis.contract import REGISTERED_CONTRACTS, FeatureContract
+from sis.contract import REGISTERED_CONTRACTS, FeatureContract, default_contract
 from sis.ports import Severity
 from sis.roles import (
     CEO,
@@ -129,16 +129,19 @@ def proposal_estimate_usd(estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
     *estimate_usd*, or for a real proposer the configured model's price at
     ``proposer.output_limit`` if that is larger (OMNI-268): a fixed $0.60
     undershot a dearer model or a raised limit, and the last cycle under the
-    cap could overshoot it. The stub spends nothing. A model with no price
-    keeps *estimate_usd*: ``run_cycle`` refuses it before any spend (L25).
+    cap could overshoot it. The dearer of the proposer's and the reviewer's
+    models is used (OMNI-275). The stub spends nothing. A model with no price
+    (or none named) keeps *estimate_usd*: ``run_cycle`` refuses it before any
+    spend (L25).
     """
     if str(config.get("proposer.backend")) == "stub":
         return estimate_usd
     try:
-        model = llm.configured_model()
-    except cost.UnpricedModel:
+        models = {llm.configured_model(role=role) for role in llm.ROLES}
+    except (cost.UnpricedModel, ValueError):
         return estimate_usd
-    return max(estimate_usd, retry_estimate_usd(int(config.get("proposer.output_limit")), model))
+    limit = int(config.get("proposer.output_limit"))
+    return max(estimate_usd, *(retry_estimate_usd(limit, model) for model in models))
 
 
 def reserved_usd(spec: Any, estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
@@ -560,6 +563,11 @@ def _open_revert_pr(ws: Any, platform: Any, judgment: Any, pr_id: str
     return str(pr.id), None
 
 
+def running_contract() -> str:
+    """The contract this process runs: ``contracts.default``, or the registry's default."""
+    return str(config.get("contracts.default") or default_contract().name)
+
+
 def restore_pending_pr(
     handles: Mapping[str, Any], store: episodic.EpisodicStore, *, repo: str | None
 ) -> str | None:
@@ -583,6 +591,12 @@ def restore_pending_pr(
         forget_pending_pr(store, pr_id)
         return (f"[sis] forgot pending {label}: it is in {record.get('repo')}, "
                 f"this run uses {repo}")
+    running = running_contract()
+    if not feature_mod.holds(None if contract is None else str(contract), running,
+                         per_contract=bool(config.get("loop.hold_per_contract"))):
+        # Kept, not forgotten: a later run of its own contract restores it.
+        return (f"[sis] {label} from the last run is not held: this run is for "
+                f"{running} (loop.hold_per_contract, OMNI-142)")
     try:
         outcome = ray.get(handles["DevOps"].adopt_pending.remote(
             pr_id, str(record["version"]), contract))
@@ -617,10 +631,15 @@ def hold_for_open_prs(
     "nothing open" (as OMNI-61's unreadable brake state is not "no spend"). A
     PR decided between the listing and the check releases as usual, but the
     hold stands while any other of the loop's PRs is still open; the next
-    check adopts it.
+    check adopts it. With ``loop.hold_per_contract`` on (OMNI-142), a PR for
+    another contract does not hold this run's.
     """
+    per_contract = bool(config.get("loop.hold_per_contract"))
     try:
-        outcome = ray.get(handles["DevOps"].adopt_open_pr.remote())
+        # Off, asked exactly as before OMNI-142; on, for this run's contract only.
+        asking = handles["DevOps"].adopt_open_pr
+        outcome = ray.get(asking.remote(running_contract(), True) if per_contract
+                          else asking.remote())
     except Exception as exc:  # noqa: BLE001 - an outage holds; it never lets a cycle through
         detail = " ".join(str(exc).split())[:200]
         return True, (f"[sis] HOLDING: could not list open PRs ({detail}). "
@@ -892,6 +911,20 @@ def cycle_outcome(approved: bool, canary: dict[str, Any] | None) -> tuple[str, b
     status = ("verified_awaiting_human_merge" if success
               else "canary_rejected" if approved else "qa_rejected")
     return status, success, canary_reason
+
+
+def canary_bug_summary(canary: Mapping[str, Any] | None, story_id: str,
+                       pr_id: str) -> str | None:
+    """The bug a live-canary rejection still needs filed, or None.
+
+    ``DevOps.deploy_canary`` files its own bug for a rejected verdict and
+    returns its id as ``bug_id``; that rejection gets no second bug (OMNI-72).
+    An error during the canary returns no ``bug_id``, so the cycle files one.
+    """
+    if canary and canary.get("bug_id"):
+        return None
+    reason = canary.get("reason") if canary else None
+    return f"Live canary rejected {story_id} (PR {pr_id}): {reason}"
 
 
 def canary_neutral_status(canary: Mapping[str, Any] | None) -> str | None:
@@ -1402,8 +1435,8 @@ def run_cycle(
         ray.get(pm.accept.remote(spec_id, satisfied=success))
         trip = _outcome(success=success, gate=judged.gate if judged else None)
         if status == "canary_rejected":
-            bug_id = _file_bug(
-                f"Live canary rejected {story_id} (PR {impl['pr_id']}): {canary_reason}")
+            unfiled = canary_bug_summary(canary, story_id, impl["pr_id"])
+            bug_id = _file_bug(unfiled) if unfiled else str((canary or {})["bug_id"])
         elif status == "qa_rejected":
             qa_gate, summary = rejection_bug(story_id, qa_verdict, pr_id=impl["pr_id"])
             bug_id = _file_bug(summary)

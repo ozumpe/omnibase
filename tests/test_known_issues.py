@@ -81,6 +81,34 @@ def unresolved_references(text: str) -> list[str]:
     return sorted(bad + [key for key in used if key not in targets])
 
 
+_OPEN_SECTIONS = frozenset({"High", "Medium", "Low"})
+_ISSUE_ID = re.compile(r"^\s*- \[OMNI-\d+\] \*\*([HML]\d+)\*\*")
+
+
+def open_and_resolved(text: str) -> list[str]:
+    """Issue IDs listed both as open and under a Resolved section.
+
+    A merge can bring back an entry its fix removed, so a fixed defect
+    looks open.
+    """
+    open_ids: set[str] = set()
+    resolved: set[str] = set()
+    for section, first, _ in _entries(text):
+        issue = _ISSUE_ID.match(first)
+        if not issue:
+            continue
+        if section in _OPEN_SECTIONS:
+            open_ids.add(issue.group(1))
+        elif section.startswith("Resolved"):
+            resolved.add(issue.group(1))
+    return sorted(open_ids & resolved)
+
+
+def test_no_issue_is_both_open_and_resolved() -> None:
+    text = KNOWN_ISSUES.read_text(encoding="utf-8")
+    assert open_and_resolved(text) == []
+
+
 def test_every_known_issue_has_a_jira_ticket() -> None:
     text = KNOWN_ISSUES.read_text(encoding="utf-8")
     assert entries_without_ticket(text) == []
@@ -142,3 +170,7 @@ def test_the_checks_catch_what_they_exist_to_catch() -> None:
     )
     assert entries_without_ticket(doc) == ["- **L2** — no ticket.", "- **A batch** of two fixes:"]
     assert unresolved_references(doc) == ["OMNI-2", "OMNI-3"]
+    twice = "\n".join(
+        ["## Low", "- [OMNI-9] **L9** — open.", "- [OMNI-8] **L8** — open.",
+         "## Resolved (Low)", "- [OMNI-9] **L9** — fixed."])
+    assert open_and_resolved(twice) == ["L9"]
