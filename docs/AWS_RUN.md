@@ -616,7 +616,10 @@ log every minute, presses Ctrl-C in the pane once when the loop holds for a PR
 minutes to finish its cycle and sync (step 5d), and **stops (or destroys) the
 instance on every way out**, an error included. A failed log read is retried
 (five in a row end the run), and SIGTERM (the task killed) presses Ctrl-C,
-gives the loop 3 minutes to sync, then takes the box down (OMNI-266). It prints the run's `[cycle]`, `[loop]`
+gives the loop 1 minute to sync, then takes the box down (OMNI-266). A
+running `tofu apply` or `destroy` is never cut short by SIGTERM, since a
+killed tofu can leave the state lock held; the run stops once it ends. Give
+whatever sends SIGTERM a few minutes before SIGKILL, or the box can be left up. It prints the run's `[cycle]`, `[loop]`
 and sync lines, and exits 0 only for a run that ended, with the box stopped
 or destroyed.
 
