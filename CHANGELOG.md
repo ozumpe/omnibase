@@ -25,6 +25,21 @@ release renames that heading to the new tag.
   than the target, and a head that is not the reviewed version; the GitHub
   merge is pinned to the reviewed head commit. A refusal leaves the PR for a
   human. `merge_pr` still raises everywhere. `sis/promotion.py` is FORBIDDEN.
+
+## v0.10.2 — 2026-12-10
+
+Second batch of the hardening cycle (epic OMNI-233), cut before the
+2026-12-10 Thursday AWS run so it soaks on the box. A retrain the model-error
+trigger starts is judged against the merged model, not just persistence
+(OMNI-237, OMNI-253..257), and the weekly run now starts cycles only on a
+sustained model error and stops when idle (OMNI-242). The gauntlet's
+containment is tighter (OMNI-259), a lost model call is charged its worst
+case (OMNI-267), the AWS run survives a failed log read and verifies its
+downloads (OMNI-266), and the docker sandbox's gate tools are hash-locked
+(OMNI-83: rebuild `sis-gauntlet:latest` after updating). The SLO gate times
+no input twice in one process (OMNI-86), plus the mid-point review's
+follow-ups and Lows.
+
 - OMNI-86 (L42): the SLO gate no longer lets a memoising candidate answer its
   timed calls from a cache. It made a warm-up call on the first input and
   re-timed the same input up to `max_repeats` times, so a candidate 20 ms per
