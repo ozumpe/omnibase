@@ -1,7 +1,7 @@
 """Write the docker sandbox's gate tools, pinned and hash-locked, from poetry.lock.
 
 ``Dockerfile.gauntlet`` installs the tools the gates run inside the sandbox
-(mypy, pytest, hypothesis) from ``gauntlet-requirements.txt`` with
+(mypy, pytest) from ``gauntlet-requirements.txt`` with
 ``pip --require-hashes --no-deps``, so the image runs the versions CI and the
 subprocess sandbox run, never whatever was newest when it was built (OMNI-83,
 L38). The file lists those tools and everything they need on the image's
@@ -35,8 +35,9 @@ LOCK = ROOT / "poetry.lock"
 REQUIREMENTS = ROOT / "gauntlet-requirements.txt"
 DOCKERFILE = ROOT / "Dockerfile.gauntlet"
 
-# What the gates run inside the sandbox.
-TOOLS = ("mypy", "pytest", "hypothesis")
+# What the gates run inside the sandbox. Not hypothesis: the invariant gate's
+# harness, which generates the inputs, runs on the host (OMNI-146).
+TOOLS = ("mypy", "pytest")
 # The image's platform (python:3.14-slim), for the lock's environment markers.
 IMAGE_ENV = {
     "python_version": "3.14", "python_full_version": "3.14.0",

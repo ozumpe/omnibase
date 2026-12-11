@@ -114,7 +114,7 @@ None open.
 - [OMNI-183] **L68** — three small cleanups from OMNI-163: one sha256 helper (`backtest.sha256_hex`) for the private index and its check, `build_fixture.py` states a fixture's last week once, and `private_backtests` lost its unused `root=`
 - [OMNI-143] **L48** — the runbook's hand sync after a `--loop` copied the run again under a folder named for the time of the copy; the loop now names its folder before its first cycle, and the runbook aims at it
 - [OMNI-85] **L41** — `commit-lint` exempted `fixup!`/`squash!` commits from the key rule on the assumption they are squashed before merge; it now fails any `fixup!`/`squash!`/`amend!` commit that reaches CI
-- [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `gauntlet-requirements.txt`, hash-locked from `poetry.lock`, and the gauntlet refuses an image built from other pins
+- [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `mypy`/`pytest` from `gauntlet-requirements.txt`, hash-locked from `poetry.lock` (`hypothesis` dropped: no gate uses it in the container), and the gauntlet refuses an image built from other pins
 - [OMNI-141] **L58** — `test_fast_on_typical_inputs_but_slower_in_total_is_rejected` (and OMNI-274's full cycle) came out `inconclusive` under `-n auto`, which oversubscribes the benchmark's CPUs; such tests are now marked `timing` and run serially
 - [OMNI-81] **L36** — `scripts/aws_secret.py` uploaded a run's secrets whose Confluence spaces pointed at the real `SD` docs space
 - [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrote a same-title page without approval, even one a person had edited

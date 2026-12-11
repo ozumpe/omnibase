@@ -851,7 +851,8 @@ touch the code a rule is about. History (what changed when) belongs in
   --reason "..."` (OMNI-61) — acts on the live CEO, audited to
   `runtime/operator_audit.jsonl`. `pause` idles the loop without tripping anything.
 - Docker sandbox image: `docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .`
-  It installs the gate tools (mypy, pytest, hypothesis and what they need) from
+  It installs the gate tools (mypy, pytest and what they need; not hypothesis,
+  whose invariant harness runs on the host since OMNI-146) from
   `gauntlet-requirements.txt`, hash-locked from `poetry.lock` (OMNI-83). After
   `poetry lock` moves one of them, run `poetry run python
   scripts/gauntlet_requirements.py` (`tests/test_gauntlet_requirements.py` fails
