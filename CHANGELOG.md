@@ -13,6 +13,19 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-266 (review): `Terminated` is a `BaseException`, so a SIGTERM that
+  lands inside a boto3 call is no longer wrapped by botocore into an
+  `HTTPClientError` and retried as a failed poll while later SIGTERMs are
+  ignored. SIGTERM during the opening check is a refusal (exit 3, nothing
+  changed); it waits for a running `tofu` step and for the tear-down instead of
+  killing them; the report keeps the loop's lines read while it wound down; the
+  wind-down grace is 1 minute (was 3).
+- OMNI-83 (review): the docker sandbox image no longer installs `hypothesis`
+  (and `sortedcontainers`): no gate uses it in the container since the
+  invariant harness moved to the host (OMNI-146). Rebuild the image. The
+  rebuild hint names the configured `sandbox.image`, and the image's pin label
+  is read afresh on each check instead of cached per process, so an image
+  rebuilt (or docker started) after the first check is seen.
 - OMNI-132: optional AI approval of a feature into `develop`, off by default.
   `policy.feature_promotion` (FORBIDDEN, `human` by default) can be set to
   `ai` only by `SIS_FEATURE_PROMOTION` or `--policy-feature-promotion`;
