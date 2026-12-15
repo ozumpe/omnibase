@@ -160,6 +160,19 @@ def test_a_decided_pr(ai: None) -> None:
         vcs.merge_feature_pr(pr_id, path=TARGET, sha256=SHA)
 
 
+@pytest.mark.parametrize("bad_path", ["sis/policy.py", "sis/org.py", "specs/sort.py"])
+def test_non_soft_target_is_refused(ai: None, bad_path: str) -> None:
+    # OMNI-277: require_ai_merge enforces SOFT tier even if changed == [path]
+    # and the head SHA matches.
+    vcs = InMemoryVersionControl(InMemoryTelemetry(), default_base="develop")
+    vcs.create_branch("feature/story-9", base="develop")
+    vcs.write_file("feature/story-9", bad_path, SOURCE, "sneak")
+    pr = vcs.open_pr("feature/story-9", "feature", artifact=SOURCE, path=bad_path)
+    with pytest.raises(RequiresHumanApproval, match="not soft"):
+        vcs.merge_feature_pr(pr.id, path=bad_path, sha256=SHA)
+    assert vcs.get_pr(pr.id, path=None).merged is False
+
+
 # --- the GitHub adapter -----------------------------------------------------------
 
 
@@ -176,9 +189,11 @@ class _Resp:
 
 class _GitHub:
     def __init__(self, *, base: str = "develop", branch: str = "feature/story-9",
-                 files: tuple[str, ...] = (TARGET,), head_repo: str = "o/r",
-                 source: str = SOURCE) -> None:
+                 files: tuple[str, ...] = (TARGET,),
+                 file_entries: list[dict[str, Any]] | None = None,
+                 head_repo: str = "o/r", source: str = SOURCE) -> None:
         self.base, self.branch, self.files = base, branch, files
+        self.file_entries = file_entries
         self.head_repo, self.source = head_repo, source
         self.calls: list[tuple[str, str, Any]] = []
 
@@ -190,6 +205,8 @@ class _GitHub:
                           "head": {"ref": self.branch, "sha": "abc123",
                                    "repo": {"full_name": self.head_repo}}})
         if url.endswith("/pulls/7/files"):
+            if self.file_entries is not None:
+                return _Resp(self.file_entries)
             return _Resp([{"filename": f} for f in self.files])
         if "/contents/" in url:
             assert params == {"ref": "abc123"}, "read at the head commit, not the branch"
@@ -236,6 +253,11 @@ def test_github_merges_pinned_to_the_reviewed_head(ai: None) -> None:
     ("develop", {"head_repo": "someone/fork"}),
     ("develop", {"branch": "hotfix/x"}),
     ("develop", {"source": "changed after review"}),
+    # OMNI-277: renaming a guardrail file onto TARGET must never slip past changed == [path].
+    ("develop", {"file_entries": [
+        {"filename": TARGET, "previous_filename": "sis/policy.py", "status": "renamed"},
+    ]}),
+    ("develop", {"file_entries": [{"filename": TARGET, "status": "removed"}]}),
 ])
 def test_github_refuses(ai: None, default_base: str, kw: dict[str, Any]) -> None:
     gh, http = _github(default_base, **kw)
