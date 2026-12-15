@@ -744,14 +744,22 @@ class GitHubVersionControl:
         repo = cast("dict[str, Any] | None", head.get("repo")) or {}
         files = self._http.get(self._api(f"/pulls/{pr_id}/files"), params={"per_page": 100})
         files.raise_for_status()
+        changed: list[str] = []
+        for entry in cast("list[dict[str, Any]]", files.json()):
+            filename = str(entry["filename"])
+            changed.append(filename)
+            if prev := entry.get("previous_filename"):
+                changed.append(str(prev))
+            status = entry.get("status")
+            if status is not None and status not in {"added", "modified"}:
+                changed.append(f"{filename} ({status})")
         # The file at the head *commit*, not the branch: the merge below is
         # pinned to that commit, so what was hashed is what merges (OMNI-132).
         promotion.require_ai_merge(
             pr, base=str(cast("dict[str, Any]", data["base"])["ref"]),
             configured_base=self._s.default_base,
             head_source=self._get_file(head_sha, path), path=path, sha256=sha256,
-            changed=sorted(str(f["filename"])
-                           for f in cast("list[dict[str, Any]]", files.json())),
+            changed=sorted(changed),
             same_repo=repo.get("full_name") == f"{self._s.owner}/{self._s.repo}")
         merged = self._http.put(self._api(f"/pulls/{pr_id}/merge"), json={
             "sha": head_sha, "merge_method": "merge",

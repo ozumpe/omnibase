@@ -521,14 +521,17 @@ def test_negative_error_counts_are_refused() -> None:
 class _Handle:
     """A stand-in for a Serve handle: ``handle.invoke.remote(*args)`` is awaitable."""
 
-    def __init__(self, answer: Any, fail: bool = False, hang: bool = False) -> None:
+    def __init__(self, answer: Any, fail: bool = False, hang: bool = False,
+                 exc: Exception | None = None) -> None:
         self.invoke = self
-        self._answer, self._fail, self._hang = answer, fail, hang
+        self._answer, self._fail, self._hang, self._exc = answer, fail, hang, exc
 
     def remote(self, *args: Any) -> Any:
         async def call() -> Any:
             if self._hang:
                 await asyncio.sleep(3600)
+            if self._exc is not None:
+                raise self._exc
             if self._fail:
                 raise ValueError("green broke")
             return self._answer
@@ -598,6 +601,40 @@ def test_a_hung_green_in_split_mode_answers_with_an_error() -> None:
     router._weight = 1.0
     answer = asyncio.run(asyncio.wait_for(router.route(3), timeout=5))
     assert answer["slot"] == "green" and "TimeoutError" in answer["error"]
+    assert "router's green timeout" in answer["error"]
+
+
+def test_blue_raising_timeout_error_does_not_crash_router() -> None:
+    # OMNI-279: blue runs with timeout_s=None; formatting {timeout_s:g} on a
+    # TimeoutError raised by blue used to crash route() with TypeError.
+    from sis.serving import CanaryRouter
+
+    router = CanaryRouter.func_or_class(
+        _Handle(1, exc=TimeoutError("blue worker timed out")), blue_version="v1")
+    router._green = _Handle(1)
+    router._green_version = "v2"
+    router._weight = 0.05
+
+    answer = asyncio.run(router.route(3))
+    assert answer["error"] == "TimeoutError: blue worker timed out"
+    assert router.samples() == []
+    assert router.window("v1", 60.0)[1] == 1
+
+
+def test_green_raising_timeout_error_directly_keeps_its_own_message() -> None:
+    # OMNI-279: a TimeoutError raised directly by green before green_timeout_s
+    # expires must not be misreported as hitting the router's green timeout.
+    from sis.serving import CanaryRouter
+
+    router = CanaryRouter.func_or_class(_Handle(1), blue_version="v1", green_timeout_s=5.0)
+    router._green = _Handle(1, exc=TimeoutError("upstream timed out"))
+    router._green_version = "v2"
+    router._weight = 0.05
+
+    answer = asyncio.run(router.route(3))
+    assert answer["result"] == 1
+    (sample,) = router.samples()
+    assert sample.candidate_error == "TimeoutError: upstream timed out"
 
 
 @pytest.mark.parametrize("bad", [0.0, -1.0])

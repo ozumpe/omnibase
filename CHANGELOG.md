@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-283 (M51): the scheduled runner's SIGTERM gaps. A SIGTERM that landed
+  between the run's last line and the tear-down's deferral, or inside an
+  error handler, escaped `run_once` and could leave the box up while `main`
+  said it was taken down; it is now caught wherever it lands, the box comes
+  down, and the run reports. A held SIGTERM is spent when its deferral ends,
+  so a later `tofu` step never raises a stale one. `tofu` runs in its own
+  session, so a SIGTERM to the runner's process group no longer reaches it.
 - OMNI-276 (L89): an answer whose token counts cannot price it (no usage
   block, a negative count, no input counted, or no output counted for a reply
   with text or a tool call) is charged the call's worst case, as a call lost

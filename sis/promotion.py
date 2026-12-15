@@ -27,7 +27,7 @@ import hashlib
 from collections.abc import Mapping
 from typing import Any, Literal
 
-from sis import config
+from sis import config, policy
 from sis.feature import BRANCH_PREFIX
 from sis.ports import PullRequest, RequiresHumanApproval
 
@@ -92,6 +92,9 @@ def require_ai_merge(
         raise refuse(f"{pr.branch!r} is not one of the loop's own {BRANCH_PREFIX} branches")
     if pr.merged or pr.closed:
         raise refuse("it is no longer open")
+    tier = policy.classify(path)
+    if tier is not policy.ChangeTier.SOFT:
+        raise refuse(f"{path!r} is {tier.value}, not soft")
     if changed is not None and changed != [path]:
         raise refuse(f"it changes {sorted(changed)}, not only {path!r}")
     if content_sha256(head_source) != sha256:

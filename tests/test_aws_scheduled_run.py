@@ -1321,3 +1321,75 @@ def test_sigterm_during_the_tear_down_does_not_cut_it_short(sigterm_trapped: Any
     out = _run(ec2, _FakeSSM([_log("[cycle] 1", "[sis] artifacts synced to s3://b/r",
                                    f"[scheduled] {RUN} exit 0")]), lifecycle=_Life())
     assert out.instance_stopped and ec2.calls == ["start", "stop"] and out.error is None
+
+
+# --- OMNI-283: the gaps left around SIGTERM --------------------------------
+
+
+def test_a_sigterm_just_before_the_tear_down_still_takes_the_box_down(
+        sigterm_trapped: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The SIGTERM lands after the run's last line and before the tear-down's
+    # deferral has begun: the box must still come down, and the run report.
+    real = sr.sigterm_deferred
+    fired: list[bool] = []
+
+    def late(*, then_raise: bool = True) -> Any:
+        if not then_raise and not fired:
+            fired.append(True)
+            _sigterm_self()
+        return real(then_raise=then_raise)
+
+    monkeypatch.setattr(sr, "sigterm_deferred", late)
+    ec2 = _FakeEC2("stopped")
+    out = _run(ec2, _FakeSSM([_log("[cycle] 1", "[sis] artifacts synced to s3://b/r",
+                                   f"[scheduled] {RUN} exit 0")]))
+    assert fired and out.instance_stopped and ec2.calls == ["start", "stop"]
+    assert out.error and "SIGTERM" in out.error
+
+
+def test_a_sigterm_inside_an_error_handler_still_reports_the_run(sigterm_trapped: Any) -> None:
+    class _Loud(RuntimeError):
+        def __str__(self) -> str:
+            _sigterm_self()   # lands while run_once formats the error
+            return "box would not start"
+
+    class _Life(sr.StoppedBox):
+        def bring_up(self, box: Any) -> None:
+            raise _Loud()
+
+    ec2 = _FakeEC2("stopped")
+    out = _run(ec2, _FakeSSM([""]), lifecycle=_Life())
+    assert out.instance_stopped and ec2.calls == ["stop"]
+    assert out.error and "SIGTERM" in out.error
+
+
+def test_a_held_sigterm_is_spent_when_its_deferral_ends(sigterm_trapped: Any) -> None:
+    with sr.sigterm_deferred(then_raise=False):   # the tear-down
+        _sigterm_self()
+    assert not sr._term_pending
+    with sr.sigterm_deferred():   # a later deferral raises no stale SIGTERM
+        pass
+
+
+def test_a_sigterm_held_through_a_failed_step_is_spent_too(sigterm_trapped: Any) -> None:
+    with pytest.raises(RuntimeError, match="tofu failed"):
+        with sr.sigterm_deferred():
+            _sigterm_self()
+            raise RuntimeError("tofu failed")
+    assert not sr._term_pending
+
+
+def test_tofu_runs_in_its_own_session(tmp_path: pathlib.Path) -> None:
+    # A SIGTERM sent to this process's group (timeout(1), a terminal) must not
+    # reach tofu directly while Python holds the signal off.
+    sessions: list[object] = []
+
+    def run(argv: list[str], **kw: Any) -> _Done:
+        sessions.append(kw.get("start_new_session"))
+        return _Done(0)
+
+    tofu = sr.Tofu(pathlib.Path("/bin/tofu"), sr.BoxVars(run_id=RUN), "b-artifacts-1",
+                   data_dir=tmp_path, run=run, say=lambda m: None)
+    tofu.apply()
+    tofu.destroy()
+    assert sessions == [True, True, True]
