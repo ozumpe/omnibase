@@ -331,10 +331,16 @@ _OPENAI_STOP = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_
 
 def _http_transport(method: str, url: str, body: dict[str, Any] | None,
                     headers: dict[str, str], timeout: float) -> dict[str, Any]:
-    """One JSON request; an error status raises :class:`ProviderHTTPError`."""
+    """One JSON request; redirects and error statuses raise :class:`ProviderHTTPError`."""
     import requests
 
-    response = requests.request(method, url, json=body, headers=headers, timeout=timeout)
+    # Never follow redirects: requests strips Authorization across hosts, not
+    # custom headers like x-goog-api-key, and redirects widen SSRF (OMNI-278).
+    response = requests.request(
+        method, url, json=body, headers=headers, timeout=timeout, allow_redirects=False)
+    if 300 <= response.status_code < 400:
+        raise ProviderHTTPError(
+            response.status_code, "redirect refused (allow_redirects=False)")
     if response.status_code >= 400:
         raise ProviderHTTPError(response.status_code, response.text[:300])
     data = response.json()

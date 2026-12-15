@@ -13,11 +13,11 @@ from sis.policy import (
 # --- classification ---
 
 def test_guardrail_code_is_forbidden() -> None:
-    for path in ("sis/gauntlet.py", "sis/policy.py", "sis/cost.py",
+    for path in ("sis/gauntlet.py", "sis/policy.py", "sis/cost.py", "sis/llm.py",
                  "sis/settings.py", "sis/adapters.py", "sis/adapters_real.py",
                  "Dockerfile.gauntlet", "gauntlet-requirements.txt", "sis/sandbox_worker.py",
                  "sis/sandbox_worker_main.py", "sis/site_export.py",
-                 "sis/serve_cloud.py", "sis/serving.py"):  # OMNI-243
+                 "sis/serve_cloud.py", "sis/serving.py"):  # OMNI-243, OMNI-278
         assert classify(path) is ChangeTier.FORBIDDEN, path
 
 
