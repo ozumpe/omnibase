@@ -168,8 +168,15 @@ def reserved_usd(spec: Any, estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float
     backend, runs = str(config.get("proposer.backend")), int(config.get("proposer.workbench_runs"))
     if not workbench.applies(spec, backend, runs):
         return one_shot
+    # The workbench caps the proposer's own spend; the review after it is
+    # priced at the reviewer's model (OMNI-281). One with no price keeps the
+    # one-shot reservation: run_cycle refuses it before any spend (L25).
+    try:
+        reviewer = llm.configured_model(role="reviewer")
+    except (cost.UnpricedModel, ValueError):
+        return one_shot
     return max(one_shot, workbench_estimate_usd(
-        float(config.get("proposer.workbench_spend_usd")), llm.configured_model()))
+        float(config.get("proposer.workbench_spend_usd")), reviewer))
 
 
 def planned_estimate_usd(handles: dict[str, Any], contract_name: str | None = None,

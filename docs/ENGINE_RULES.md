@@ -177,7 +177,12 @@ touch the code a rule is about. History (what changed when) belongs in
     unchanged; a refused request (HTTP status ≥ 400) re-raised uncharged; a
     call lost after sending raised as `LLMCallFailed` with its worst case; an
     answer whose counts cannot price it charged its worst case, with a
-    warning and no usage; a free `check()`; and an unpriced model refused before any call.
+    warning and no usage; tool calls it cannot read still charged
+    (`LLMCallFailed` with the turn's cost); no tool fields sent when there are
+    no tools; a free `check()`; and an unpriced model refused before any call.
+    `_http_transport` asks a 429 or 5xx provider again (`HTTP_ATTEMPTS` in all,
+    honouring a capped `Retry-After`), and a Gemini prompt blocked before any
+    candidate is a `refusal` (OMNI-281).
   - Shipped: `anthropic` (the SDK); `gemini`, Google's Gemini API
     (`generateContent`, `adapters.gemini_base_url`): thinking tokens count as
     output, function calls go back with their thought signature, and
@@ -488,7 +493,7 @@ touch the code a rule is about. History (what changed when) belongs in
     may run code, the spend limit must hold for that turn and an answer after
     it at their worst (input at the cache-write rate, output at its limit), or
     the turn may only answer; so the cycle reserves the spend limit plus a
-    review (`org.workbench_estimate_usd`), and a cut-off answer's retry
+    review at the reviewer's model's price (`org.workbench_estimate_usd`), and a cut-off answer's retry
     reserves the same. Every turn's cost is added as soon as it is known, so
     a later turn that raises loses none of it. A turn cut off mid-way is
     discarded and the model told. `proposer.workbench_runs=0` keeps the

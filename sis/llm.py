@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import json
 import sys
+import time
+import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
@@ -370,15 +372,45 @@ _OPENAI_STOP = {"stop": "end_turn", "length": "max_tokens", "tool_calls": "tool_
                 "function_call": "tool_use", "content_filter": "refusal"}
 
 
+# A busy (429) or failing (5xx) provider is asked again, a few times, before
+# its status is raised; an error status generated nothing, so a retry is free.
+HTTP_ATTEMPTS = 3
+RETRY_STATUSES = frozenset({429, 500, 502, 503, 504})
+_RETRY_AFTER_CAP_S = 30.0
+_sleep: Callable[[float], None] = time.sleep
+
+
+def retry_delay_s(attempt: int, retry_after: str | None) -> float:
+    """Seconds to wait before attempt *attempt* + 1. Pure.
+
+    The provider's ``Retry-After`` in seconds if it sent one, else 1, 2, 4 ...;
+    capped, so a provider cannot park the loop.
+    """
+    try:
+        asked = float(retry_after) if retry_after is not None else None
+    except ValueError:
+        asked = None
+    wait = asked if asked is not None and asked >= 0 else float(2 ** (attempt - 1))
+    return min(wait, _RETRY_AFTER_CAP_S)
+
+
 def _http_transport(method: str, url: str, body: dict[str, Any] | None,
                     headers: dict[str, str], timeout: float) -> dict[str, Any]:
-    """One JSON request; redirects and error statuses raise :class:`ProviderHTTPError`."""
+    """One JSON request; redirects and error statuses raise :class:`ProviderHTTPError`.
+
+    A 429 or 5xx answer is retried up to :data:`HTTP_ATTEMPTS` times in all.
+    """
     import requests
 
-    # Never follow redirects: requests strips Authorization across hosts, not
-    # custom headers like x-goog-api-key, and redirects widen SSRF (OMNI-278).
-    response = requests.request(
-        method, url, json=body, headers=headers, timeout=timeout, allow_redirects=False)
+    for attempt in range(1, HTTP_ATTEMPTS + 1):
+        # Never follow redirects: requests strips Authorization across hosts, not
+        # custom headers like x-goog-api-key, and redirects widen SSRF (OMNI-278).
+        response = requests.request(
+            method, url, json=body, headers=headers, timeout=timeout, allow_redirects=False)
+        if response.status_code not in RETRY_STATUSES or attempt == HTTP_ATTEMPTS:
+            break
+        _sleep(retry_delay_s(attempt, (getattr(response, "headers", None) or {}).get(
+            "Retry-After")))
     if 300 <= response.status_code < 400:
         raise ProviderHTTPError(
             response.status_code, "redirect refused (allow_redirects=False)")
@@ -395,7 +427,7 @@ def _result_text(content: Any) -> str:
     if isinstance(content, str):
         return content
     if isinstance(content, list):
-        return "".join(str(block.get("text", "")) for block in content
+        return "".join(str(block.get("text") or "") for block in content
                        if isinstance(block, dict) and block.get("type") == "text")
     return "" if content is None else str(content)
 
@@ -415,7 +447,7 @@ def to_chat_messages(system: str, messages: list[dict[str, Any]]) -> list[dict[s
             continue
         blocks = [block for block in content or [] if isinstance(block, dict)]
         if role == "assistant":
-            text = "".join(str(b.get("text", "")) for b in blocks if b.get("type") == "text")
+            text = "".join(str(b.get("text") or "") for b in blocks if b.get("type") == "text")
             calls = [{"id": str(b["id"]), "type": "function",
                       "function": {"name": str(b["name"]),
                                    "arguments": json.dumps(b.get("input") or {})}}
@@ -431,7 +463,7 @@ def to_chat_messages(system: str, messages: list[dict[str, Any]]) -> list[dict[s
                 out.append({"role": "tool", "tool_call_id": str(block["tool_use_id"]),
                             "content": _result_text(block.get("content"))})
             elif block.get("type") == "text":
-                texts.append(str(block.get("text", "")))
+                texts.append(str(block.get("text") or ""))
         if texts:
             out.append({"role": "user", "content": "\n\n".join(texts)})
     return out
@@ -444,6 +476,38 @@ def to_chat_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
                           "description": str(tool.get("description", "")),
                           "parameters": tool.get("input_schema") or {"type": "object"}}}
             for tool in tools]
+
+
+def _tool_arguments(raw: Any) -> dict[str, Any]:
+    """A Chat Completions call's ``arguments``: JSON text, or an object as some
+    servers send it; anything else is no arguments. Pure."""
+    if isinstance(raw, dict):
+        return dict(raw)
+    try:
+        parsed = json.loads(raw or "{}")
+    except (TypeError, ValueError):
+        return {}
+    return parsed if isinstance(parsed, dict) else {}
+
+
+def chat_tool_calls(raw: Any) -> list[ToolCall]:
+    """A Chat Completions message's ``tool_calls`` as tool calls. Pure; a shape
+    it cannot read raises."""
+    calls: list[ToolCall] = []
+    for call in raw or []:
+        function = call.get("function") or {}
+        calls.append(ToolCall(id=str(call.get("id")), name=str(function.get("name")),
+                              input=_tool_arguments(function.get("arguments"))))
+    return calls
+
+
+def _unreadable(response: LLMResponse, exc: Exception) -> LLMCallFailed:
+    """A billed reply whose tool calls could not be read: the turn's cost travels
+    with the error, so the brakes still charge it (OMNI-281)."""
+    return LLMCallFailed(
+        f"the {response.model} reply could not be read ({type(exc).__name__}: {exc}); "
+        f"charged the turn, ${response.cost_usd:.4f}",
+        cost_usd=response.cost_usd, model=response.model)
 
 
 class OpenAICompatibleClient:
@@ -510,18 +574,15 @@ class OpenAICompatibleClient:
         are in the Anthropic format the workbench keeps."""
         request: dict[str, Any] = {
             "model": self.model, "max_completion_tokens": max_tokens,
-            "messages": to_chat_messages(system, messages),
-            "tools": to_chat_tools(tools), "tool_choice": "auto" if allow_tools else "none"}
+            "messages": to_chat_messages(system, messages)}
+        if tools:   # an empty list is refused by the real API
+            request["tools"] = to_chat_tools(tools)
+            request["tool_choice"] = "auto" if allow_tools else "none"
         response, message = self._turn(request, max_tokens)
-        calls: list[ToolCall] = []
-        for call in message.get("tool_calls") or []:
-            function = call.get("function") or {}
-            try:
-                arguments = json.loads(function.get("arguments") or "{}")
-            except ValueError:
-                arguments = {}
-            calls.append(ToolCall(id=str(call.get("id")), name=str(function.get("name")),
-                                  input=arguments if isinstance(arguments, dict) else {}))
+        try:
+            calls = chat_tool_calls(message.get("tool_calls"))
+        except Exception as exc:
+            raise _unreadable(response, exc) from exc
         content: list[dict[str, Any]] = []
         if response.text:
             content.append({"type": "text", "text": response.text})
@@ -605,6 +666,27 @@ def to_gemini_tools(tools: list[dict[str, Any]]) -> list[dict[str, Any]]:
         for tool in tools]}]
 
 
+def gemini_tool_calls(parts: list[Any]) -> tuple[list[ToolCall], list[dict[str, Any]]]:
+    """A Gemini reply's function calls, and their ``tool_use`` blocks; a shape it
+    cannot read raises. A call without an id gets one that no other turn shares,
+    since the results go back by id."""
+    calls: list[ToolCall] = []
+    blocks: list[dict[str, Any]] = []
+    for part in (p for p in parts if isinstance(p, dict) and "functionCall" in p):
+        call = part["functionCall"] or {}
+        args = call.get("args")
+        tool_call = ToolCall(id=str(call.get("id") or f"call_{uuid.uuid4().hex[:16]}"),
+                             name=str(call.get("name")),
+                             input=dict(args) if isinstance(args, dict) else {})
+        calls.append(tool_call)
+        block: dict[str, Any] = {"type": "tool_use", "id": tool_call.id,
+                                 "name": tool_call.name, "input": tool_call.input}
+        if part.get("thoughtSignature"):
+            block["thought_signature"] = part["thoughtSignature"]
+        blocks.append(block)
+    return calls, blocks
+
+
 class GeminiClient:
     """Google's Gemini models through the Gemini API's ``generateContent`` (OMNI-275).
 
@@ -653,10 +735,12 @@ class GeminiClient:
                 f"{exc}); charged its worst case, ${worst:.4f}",
                 cost_usd=worst, model=self.model) from exc
         finish = candidate.get("finishReason")
+        blocked = (data.get("promptFeedback") or {}).get("blockReason")
         calls = any(isinstance(p, dict) and "functionCall" in p for p in parts)
-        stop = ("tool_use" if calls and finish in (None, "STOP")
+        stop = ("refusal" if blocked and not data.get("candidates")
+                else "tool_use" if calls and finish in (None, "STOP")
                 else None if finish is None else _GEMINI_STOP.get(str(finish), str(finish)))
-        text = "".join(str(p.get("text", "")) for p in parts
+        text = "".join(str(p.get("text") or "") for p in parts
                        if isinstance(p, dict) and "text" in p and not p.get("thought"))
         charged, usage = turn_charge(tokens, answered=bool(text) or calls, request=request,
                                      max_tokens=max_tokens, model=self.model)
@@ -682,26 +766,19 @@ class GeminiClient:
         """One turn of a tool conversation; *messages* and the returned content
         are in the Anthropic format the workbench keeps."""
         request = self._request(system, to_gemini_contents(messages), max_tokens)
-        request["tools"] = to_gemini_tools(tools)
-        request["toolConfig"] = {"functionCallingConfig": {
-            "mode": "AUTO" if allow_tools else "NONE"}}
+        if tools:   # no tools: no tool fields at all
+            request["tools"] = to_gemini_tools(tools)
+            request["toolConfig"] = {"functionCallingConfig": {
+                "mode": "AUTO" if allow_tools else "NONE"}}
         response, parts = self._turn(request, max_tokens)
-        calls: list[ToolCall] = []
+        try:
+            calls, blocks = gemini_tool_calls(parts)
+        except Exception as exc:
+            raise _unreadable(response, exc) from exc
         content: list[dict[str, Any]] = []
         if response.text:
             content.append({"type": "text", "text": response.text})
-        for n, part in enumerate(p for p in parts if isinstance(p, dict) and "functionCall" in p):
-            call = part["functionCall"] or {}
-            args = call.get("args")
-            tool_call = ToolCall(id=str(call.get("id") or f"call_{n}"),
-                                 name=str(call.get("name")),
-                                 input=dict(args) if isinstance(args, dict) else {})
-            calls.append(tool_call)
-            block: dict[str, Any] = {"type": "tool_use", "id": tool_call.id,
-                                     "name": tool_call.name, "input": tool_call.input}
-            if part.get("thoughtSignature"):
-                block["thought_signature"] = part["thoughtSignature"]
-            content.append(block)
+        content.extend(blocks)
         return ToolTurn(response=response, calls=tuple(calls), content=tuple(content))
 
     def count_input(self, *, system: str, messages: list[dict[str, Any]],
@@ -713,7 +790,11 @@ class GeminiClient:
             "contents": to_gemini_contents(messages), "tools": to_gemini_tools(tools)}}
         counted = _http_transport("POST", self._url(":countTokens"), request,
                                   self._headers(), 30.0)
-        return int(counted.get("totalTokens") or 0)
+        total = counted.get("totalTokens")
+        if isinstance(total, int) and total > 0:
+            return total
+        # No count: the request's size in bytes, which no tokeniser exceeds.
+        return len(json.dumps(request, default=str).encode())
 
     def check(self) -> str:
         """``GET models/{model}``: a bad key or an unknown model is an error status."""

@@ -359,3 +359,22 @@ def test_the_loop_polls_with_what_the_cycle_will_reserve(monkeypatch: pytest.Mon
     assert org.reserved_usd(ROMAN) == org.DEFAULT_ESTIMATE_USD, "no training split"
     monkeypatch.setenv("SIS_PROPOSER", "stub")
     assert org.reserved_usd(_spec()) == org.DEFAULT_ESTIMATE_USD
+
+
+def test_a_workbench_cycle_reserves_the_review_at_the_reviewers_price(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-281: the review part was priced at the proposer's model.
+    monkeypatch.setenv("SIS_PROPOSER", "claude")
+    monkeypatch.setenv("SIS_LLM_MODEL", "claude-haiku-5-5")
+    monkeypatch.setenv("SIS_REVIEWER_LLM_MODEL", "claude-opus-4-8")
+    spend = float(config.get("proposer.workbench_spend_usd"))
+    assert org.reserved_usd(_spec()) >= org.workbench_estimate_usd(spend, "claude-opus-4-8")
+    assert org.workbench_estimate_usd(spend, "claude-opus-4-8") > org.workbench_estimate_usd(
+        spend, "claude-haiku-5-5")
+
+
+def test_an_unpriced_reviewer_keeps_the_one_shot_reservation(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIS_PROPOSER", "claude")
+    monkeypatch.setenv("SIS_REVIEWER_LLM_MODEL", "no-such-model")
+    assert org.reserved_usd(_spec()) == org.proposal_estimate_usd()
