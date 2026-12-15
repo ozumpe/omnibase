@@ -265,11 +265,18 @@ async def _timed_call(handle: Any, args: tuple[Any, ...],
     With ``timeout_s``, a call that has not answered by then is an error.
     """
     start = time.perf_counter()
+    timer: asyncio.Timeout | None = None
     try:
-        response = await asyncio.wait_for(handle.invoke.remote(*args), timeout_s)
-    except TimeoutError:
-        return (time.perf_counter() - start, None,
-                f"TimeoutError: no answer within {timeout_s:g}s (the router's green timeout)")
+        if timeout_s is None:
+            response = await handle.invoke.remote(*args)
+        else:
+            async with asyncio.timeout(timeout_s) as timer:
+                response = await handle.invoke.remote(*args)
+    except TimeoutError as exc:
+        if timeout_s is not None and timer is not None and timer.expired():
+            return (time.perf_counter() - start, None,
+                    f"TimeoutError: no answer within {timeout_s:g}s (the router's green timeout)")
+        return time.perf_counter() - start, None, f"{type(exc).__name__}: {exc}"
     except Exception as exc:  # noqa: BLE001 - a failed version is a measurement
         return time.perf_counter() - start, None, f"{type(exc).__name__}: {exc}"
     return time.perf_counter() - start, response, None
