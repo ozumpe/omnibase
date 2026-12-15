@@ -962,11 +962,14 @@ in `CHANGELOG.md`):
 - **Holds per contract, off by default** (OMNI-142, `loop.hold_per_contract`,
   strict). On, a PR holds only runs of its own contract (`feature.holds`),
   read from its title; one whose title names no registered contract still
-  holds every run. A process runs one contract (`contracts.default`) and one
-  loop runs per box, so the green slot and the pending PR stay single: a run
-  of B neither adopts nor restores A's PR, and a remembered PR for A is kept
-  for A's next run (the VCS listing adopts it then if a later record replaced
-  it). Off, every open `feature/` PR holds every run, as above.
+  holds every run. A process runs one contract (`contracts.default`, or
+  `main.py`'s contract) and one loop runs per box, so the green slot stays
+  single, but the episodic state remembers one pending PR per contract
+  (OMNI-282): a run of B neither adopts nor restores A's PR, and A's record,
+  merged or closed meanwhile, is still there for A's next run. A green canary
+  that a surviving detached cluster still holds for A's PR does not hold a run
+  of B (`loop.holding_canary`); B's canary then takes green as a fresh process
+  would. Off, every open `feature/` PR holds every run, as above.
 - **It closes a PR it did not verify** (OMNI-70): a cycle that ends
   `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
   PR with a comment giving the outcome (`org.close_unverified_pr`,

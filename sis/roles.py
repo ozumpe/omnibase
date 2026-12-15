@@ -1793,7 +1793,9 @@ class DevOps(Role):
         cycle. A PR its own cycle did not verify is closed by that cycle
         (``org.close_unverified_pr``); one whose close failed ends here too.
 
-        None when something is already held, or nothing of the loop's is open.
+        None when green is already held for this run (a PR of another contract
+        does not hold it under *per_contract*, OMNI-282), or nothing of the
+        loop's is open.
         Otherwise :meth:`adopt_pending`'s outcome, plus ``open``: every such PR,
         oldest first. The next one is adopted once this one is decided. A
         failure to list raises, so the caller never reads "could not ask" as
@@ -1801,7 +1803,9 @@ class DevOps(Role):
         OMNI-142, passed in: settings do not reach an actor), only the PRs
         that hold a run of *running* count (:func:`feature.holds`).
         """
-        if ray.get(self._sm.deployment.remote())["pending_pr"] is not None:
+        held = ray.get(self._sm.deployment.remote())
+        if held["pending_pr"] is not None and (running is None or feature_mod.holds(
+                held.get("pending_contract"), running, per_contract=per_contract)):
             return None
         waiting = feature_mod.awaiting_decision(ray.get(self._ws.open_prs.remote()))
         known = [c.name for c in contract.REGISTERED_CONTRACTS]

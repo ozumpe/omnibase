@@ -18,11 +18,12 @@ from typing import Any
 
 import pytest
 
-from sis import feature, org
+from sis import feature, loop, org
 from sis.adapters import InMemoryTelemetry, InMemoryVersionControl
 from sis.episodic import JsonlEpisodicStore
 from sis.ports import PullRequest, PullRequestNotFound
 from sis.roles import pr_resolution
+from sis.self_model import SelfModel
 
 _REPO = "ozumpe/testrun"
 _VERIFIED: dict[str, Any] = {
@@ -84,7 +85,7 @@ def _store(tmp_path: Path) -> JsonlEpisodicStore:
 def test_remembered_next_to_the_brake_state(tmp_path: Path) -> None:
     store = _store(tmp_path)
     org.remember_pending_pr(store, _VERIFIED, repo=_REPO)
-    record = store.load_state(org.PENDING_PR_KEY)
+    record = org.remembered_pr(store, "11")
     assert record is not None and record["pr_id"] == "11" and record["repo"] == _REPO
     assert (tmp_path / "episodic_state.json").exists()
 
@@ -93,9 +94,9 @@ def test_forgetting_only_clears_the_pr_that_was_decided(tmp_path: Path) -> None:
     store = _store(tmp_path)
     org.remember_pending_pr(store, _VERIFIED, repo=_REPO)
     org.forget_pending_pr(store, "9")        # a stale caller: not this PR
-    assert store.load_state(org.PENDING_PR_KEY)["pr_id"] == "11"  # type: ignore[index]
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11"]
     org.forget_pending_pr(store, "11")
-    assert not store.load_state(org.PENDING_PR_KEY)
+    assert not org.remembered_prs(store)
 
 
 # --- restoring: the paths that return before any actor is asked -------------
@@ -117,7 +118,7 @@ def test_a_pr_in_another_repo_is_forgotten_not_waited_on(tmp_path: Path) -> None
     org.remember_pending_pr(store, _VERIFIED, repo="someone/else")
     line = org.restore_pending_pr({}, store, repo=_REPO)
     assert line is not None and "someone/else" in line and _REPO in line
-    assert not store.load_state(org.PENDING_PR_KEY)
+    assert not org.remembered_prs(store)
 
 
 def test_unreadable_state_restores_nothing(tmp_path: Path) -> None:
@@ -352,7 +353,7 @@ def test_on_a_remembered_pr_for_another_contract_is_kept_not_held(
     monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
     line = org.restore_pending_pr({}, store, repo=_REPO)       # no actor is asked
     assert line is not None and "not held" in line and "sum_of_divisors" in line
-    assert store.load_state(org.PENDING_PR_KEY)["pr_id"] == "11", "kept for a run of sort"
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11"], "kept for a run of sort"
 
 
 @pytest.mark.parametrize(("per_contract", "running", "remembered"), [
@@ -384,3 +385,89 @@ def test_holding_per_contract_is_off_by_default() -> None:
     from sis import config
 
     assert config.key_for("loop.hold_per_contract").default is False
+
+
+# --- OMNI-282: one remembered PR per contract --------------------------------
+
+
+_OTHER: dict[str, Any] = {**_VERIFIED, "pr_id": "12", "contract": "sum_of_divisors",
+                          "canary": {"version": "feature/story-59@12"}}
+
+
+def test_another_contracts_pr_does_not_replace_the_remembered_one(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    org.remember_pending_pr(store, _VERIFIED, repo=_REPO)    # PR 11, for sort
+    org.remember_pending_pr(store, _OTHER, repo=_REPO)      # PR 12, for sum_of_divisors
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11", "12"]
+    org.forget_pending_pr(store, "12")
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11"]
+
+
+def test_a_record_written_before_omni_282_is_still_read(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.save_state(org.PENDING_PR_KEY, {"pr_id": "11", "version": "v", "repo": _REPO,
+                                          "contract": "sort", "since": "2026-01-01T00:00:00+00:00"})
+    org.remember_pending_pr(store, _OTHER, repo=_REPO)
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11", "12"]
+
+
+def test_each_contracts_remembered_pr_is_restored_on_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    store = _store(tmp_path)
+    org.remember_pending_pr(store, _VERIFIED, repo=_REPO)
+    org.remember_pending_pr(store, _OTHER, repo=_REPO)
+    monkeypatch.setattr(org, "running_contract", lambda: "sort")
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
+    adopted: list[str] = []
+
+    def adopt_pending(pr_id: str, version: str, contract: str | None) -> dict[str, Any]:
+        adopted.append(pr_id)
+        return {"adopted": True, "pr": pr_id}
+
+    devops = types.SimpleNamespace(adopt_pending=types.SimpleNamespace(remote=adopt_pending))
+    monkeypatch.setattr(org.ray, "get", lambda ref: ref)
+    line = org.restore_pending_pr({"DevOps": devops}, store, repo=_REPO)
+    assert adopted == ["11"]
+    assert line is not None and "HOLDING" in line and "PR 12" in line and "not held" in line
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11", "12"]
+
+
+def test_the_vcs_is_asked_for_the_contract_this_run_is_for(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked: list[tuple[Any, ...]] = []
+
+    def remote(*args: Any) -> None:
+        asked.append(args)
+
+    devops = types.SimpleNamespace(adopt_open_pr=types.SimpleNamespace(remote=remote))
+    monkeypatch.setattr(org.ray, "get", lambda ref: ref)
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
+    monkeypatch.setenv("SIS_CONTRACT", "sort")
+    org.hold_for_open_prs({"DevOps": devops}, _store(tmp_path), "sum_of_divisors")
+    assert asked == [("sum_of_divisors", True)]
+
+
+def _deployment(pending_contract: str | None) -> dict[str, Any]:
+    model = SelfModel.__ray_actor_class__()  # type: ignore[attr-defined]
+    if pending_contract is not None:
+        model.set_pr_contract("11", pending_contract)
+    model.set_slot("green", "feature/story-58@11")
+    model.set_pending_pr("11")
+    deployment: dict[str, Any] = model.deployment()
+    return deployment
+
+
+@pytest.mark.parametrize(("per_contract", "pending", "holds"), [
+    (True, "sort", False),              # on: another contract's canary does not hold
+    (True, "sum_of_divisors", True),    # on: its own
+    (True, None, True),                 # on: an unknown contract holds every run
+    (False, "sort", True),              # off: as before
+])
+def test_a_surviving_canary_holds_only_the_runs_it_should(
+    per_contract: bool, pending: str | None, holds: bool
+) -> None:
+    deployment = _deployment(pending)
+    held = loop.holding_canary(deployment, "sum_of_divisors", per_contract=per_contract)
+    assert held == ("feature/story-58@11" if holds else None)

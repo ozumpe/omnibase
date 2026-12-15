@@ -127,8 +127,12 @@ class SelfModel:
             self._plans[contract_name] = plan
 
     def deployment(self) -> dict[str, Any]:
+        # The pending PR's contract, so a run of another contract is not held
+        # by it on a surviving detached cluster (OMNI-282).
+        pending_contract = (self._pr_contracts.get(self._pending_pr)
+                            if self._pending_pr else None)
         return {"slots": dict(self._slots), "live_version": self._live_version,
-                "pending_pr": self._pending_pr}
+                "pending_pr": self._pending_pr, "pending_contract": pending_contract}
 
     # --- contract registry ---
     # The SelfModel already knows what is deployed where; knowing what each

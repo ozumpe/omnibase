@@ -19,6 +19,12 @@ release renames that heading to the new tag.
   proposer's own model no longer lets the agent merge. `merge_feature_pr`
   re-reads the head after its checks and refuses one that moved. The log no
   longer says "promoted" for a merge that was not.
+- OMNI-282 (M54): holds per contract (OMNI-142) follow-ups. The episodic
+  state remembers one pending PR per contract, so a PR for another contract
+  no longer replaces it and a merge or close made meanwhile is still recorded
+  on the contract's next run; an older single record still reads. A surviving
+  detached cluster's green canary for another contract's PR no longer holds a
+  run, and `main.py --contract` asks the VCS for its own contract's PRs.
 - OMNI-281 (M53): provider adapter follow-ups. Tool-call arguments that are
   already an object are accepted and unreadable ones are charged; Gemini's
   blocked prompt is a refusal, a missing text is empty, and tool calls get

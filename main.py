@@ -71,13 +71,16 @@ def run_org_cycle(contract_name: str | None = None, canary_backend: str | None =
     # The single-run counterpart of loop.serve's hold: a PR the last run left
     # for a human is still pending (OMNI-126). Proposing now would open a
     # second PR with the same change, as testrun #11/#12 did on 2026-09-27.
-    if (held := loop.canary_in_flight(ray.get(handles["SelfModel"].deployment.remote()))):
+    running = contract_name or org.running_contract()
+    per_contract = bool(config.get("loop.hold_per_contract"))
+    if (held := loop.holding_canary(ray.get(handles["SelfModel"].deployment.remote()),
+                                    running, per_contract=per_contract)):
         print(f"[main] no cycle started: {held} still awaits a human merge or close. "
               "Merge or close it, then run again.")
         return
     # And whatever the VCS says is open, which this process may never have seen:
     # a rebuilt box forgot testrun #13 and opened #14 beside it (OMNI-136).
-    hold, line = org.hold_for_open_prs(handles, episodic.get_episodic_store())
+    hold, line = org.hold_for_open_prs(handles, episodic.get_episodic_store(), running)
     if line:
         print(line)
     if hold:

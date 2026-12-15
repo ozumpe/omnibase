@@ -270,7 +270,7 @@ def test_a_restart_waits_for_the_last_runs_pr(handles, tmp_path, monkeypatch, ca
     result = _real_cycle(handles)
     assert result["status"] == "verified_awaiting_human_merge"
     pr_id = str(result["pr_id"])
-    assert store.load_state(org.PENDING_PR_KEY)["pr_id"] == pr_id
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == [pr_id]
 
     _forget_in_memory(handles)                 # a new process knows nothing...
     capsys.readouterr()
@@ -282,7 +282,7 @@ def test_a_restart_waits_for_the_last_runs_pr(handles, tmp_path, monkeypatch, ca
 
     _mark_closed(handles, pr_id)               # the human declines it
     assert _consulted(handles), "the loop stayed held after the PR was closed"
-    assert not store.load_state(org.PENDING_PR_KEY), "a decided PR is still remembered"
+    assert not org.remembered_prs(store), "a decided PR is still remembered"
 
 
 def test_a_pr_merged_offline_is_promoted_at_startup(handles, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -300,7 +300,7 @@ def test_a_pr_merged_offline_is_promoted_at_startup(handles, tmp_path, monkeypat
     deployment = _deployment(handles)
     assert deployment["live_version"] == result["canary"]["version"]
     assert loop.canary_in_flight(deployment) is None
-    assert not store.load_state(org.PENDING_PR_KEY)
+    assert not org.remembered_prs(store)
 
 
 def test_a_single_run_starts_no_cycle_while_a_pr_awaits_a_human(handles, canary, capsys) -> None:  # type: ignore[no-untyped-def]
@@ -336,7 +336,7 @@ def test_a_pr_declined_offline_is_released_and_logged(handles, tmp_path, monkeyp
     assert loop.canary_in_flight(_deployment(handles)) is None
     declined = [e for e in store.events() if e.outcome == "human_declined"]
     assert [(e.pr_id, e.contract) for e in declined] == [(pr_id, result["contract"])]
-    assert not store.load_state(org.PENDING_PR_KEY)
+    assert not org.remembered_prs(store)
 
 
 # --- the VCS knows what is open, whatever this process remembers (OMNI-136) ----
