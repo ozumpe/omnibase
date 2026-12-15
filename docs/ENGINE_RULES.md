@@ -175,8 +175,9 @@ touch the code a rule is about. History (what changed when) belongs in
     passes: a text answer with its `TokenUsage`, dollar cost and stop reason;
     a cut-off answer marked `truncated`; tool calls that can be sent back
     unchanged; a refused request (HTTP status ≥ 400) re-raised uncharged; a
-    call lost after sending raised as `LLMCallFailed` with its worst case; a
-    free `check()`; and an unpriced model refused before any call.
+    call lost after sending raised as `LLMCallFailed` with its worst case; an
+    answer whose reply counts no tokens charged its worst case, with a
+    warning; a free `check()`; and an unpriced model refused before any call.
   - Shipped: `anthropic` (the SDK); `gemini`, Google's Gemini API
     (`generateContent`, `adapters.gemini_base_url`): thinking tokens count as
     output, function calls go back with their thought signature, and
@@ -682,7 +683,10 @@ touch the code a rule is about. History (what changed when) belongs in
   worst case (every request byte as an input token at the cache-write rate,
   plus the whole output limit) and the proposal, workbench turn or review
   charges it (OMNI-267); a request refused with an HTTP error status cost
-  nothing and is charged nothing. `org.run_cycle` records anything else that raises as status `error`:
+  nothing and is charged nothing. An answer whose reply carries no token
+  counts (some OpenAI-compatible servers and Gemini can leave the usage block
+  out) is charged the same worst case, with a stderr warning, never $0
+  (OMNI-276). `org.run_cycle` records anything else that raises as status `error`:
   charged, counted toward the breaker in full, a bug filed, a human paged, a
   canary set by that cycle retired. Only the refusals before any spend still
   raise, and a CEO that cannot be told: a loop that cannot reach its brakes

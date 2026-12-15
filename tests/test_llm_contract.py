@@ -92,8 +92,13 @@ def _openai_reply(scenario: str) -> dict[str, Any]:
         return {"choices": [{"message": message, "finish_reason": "tool_calls"}],
                 "usage": usage}
     finish = "length" if scenario == "cutoff" else "stop"
-    return {"choices": [{"message": {"role": "assistant", "content": ANSWER},
-                         "finish_reason": finish}], "usage": usage}
+    reply: dict[str, Any] = {"choices": [{"message": {"role": "assistant", "content": ANSWER},
+                                          "finish_reason": finish}], "usage": usage}
+    if scenario == "no-usage":
+        del reply["usage"]
+    elif scenario == "zero-usage":
+        reply["usage"] = {"prompt_tokens": 0, "completion_tokens": 0}
+    return reply
 
 
 def _install_openai(monkeypatch: pytest.MonkeyPatch, scenario: str) -> _Recorded:
@@ -131,8 +136,13 @@ def _gemini_reply(scenario: str) -> dict[str, Any]:
     else:
         parts = [{"text": "thinking...", "thought": True}, {"text": ANSWER}]
         finish = "MAX_TOKENS" if scenario == "cutoff" else "STOP"
-    return {"candidates": [{"content": {"role": "model", "parts": parts},
-                            "finishReason": finish}], "usageMetadata": usage}
+    reply: dict[str, Any] = {"candidates": [{"content": {"role": "model", "parts": parts},
+                                             "finishReason": finish}], "usageMetadata": usage}
+    if scenario == "no-usage":
+        del reply["usageMetadata"]
+    elif scenario == "zero-usage":
+        reply["usageMetadata"] = {"promptTokenCount": 0, "candidatesTokenCount": 0}
+    return reply
 
 
 def _install_gemini(monkeypatch: pytest.MonkeyPatch, scenario: str) -> _Recorded:
@@ -251,6 +261,25 @@ def test_a_call_lost_after_sending_is_charged_its_worst_case(
     assert caught.value.cost_usd >= 1000 * out_price / 1_000_000
     assert caught.value.model == client.model
     assert isinstance(caught.value.__cause__, ConnectionError)
+
+
+@pytest.mark.parametrize("scenario", ["no-usage", "zero-usage"])
+@pytest.mark.parametrize("provider", ["gemini", "openai"])
+def test_an_answer_without_token_counts_is_charged_its_worst_case(
+        provider: str, scenario: str, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    # OMNI-276: a reply with no usage block, or one that counts nothing, was charged $0.
+    client, recorded = _client(monkeypatch, provider, scenario)
+    response = client.complete(system="s", user="u", max_tokens=1000)
+    body = recorded.requests[-1]["body"]
+    assert body is not None
+    assert response.cost_usd == llm.worst_case_usd({**body, "max_tokens": 1000}, client.model)
+    _, out_price = cost.price(client.model)
+    assert response.cost_usd >= 1000 * out_price / 1_000_000
+    assert response.text == ANSWER
+    warning = capsys.readouterr().err
+    assert "[sis] WARNING" in warning and client.model in warning
+    assert "worst case" in warning
 
 
 @pytest.mark.parametrize("provider", sorted(FAKES))
