@@ -121,31 +121,43 @@ class TokenUsage:
                    cache_read_tokens=count("cache_read_input_tokens"))
 
 
-def unmetered(usage: TokenUsage) -> bool:
-    """Whether a reply's usage counts no tokens at all. Pure.
+def unmetered(usage: TokenUsage | None, *, answered: bool) -> bool:
+    """Whether a reply's token counts cannot price it. Pure.
 
-    An answer always took input, so zero input and zero output means the
-    provider sent no usage block (or an empty one), not a free call.
+    True when there are none, when any count is negative, when they count no
+    input (every call sends a prompt), or when they count no output for a
+    reply that carries text or a tool call.
     """
-    return usage.input_tokens == 0 and usage.output_tokens == 0
+    if usage is None:
+        return True
+    counts = (usage.input_tokens, usage.output_tokens,
+              usage.cache_creation_tokens, usage.cache_read_tokens)
+    if min(counts) < 0:
+        return True
+    if usage.input_tokens + usage.cache_creation_tokens + usage.cache_read_tokens == 0:
+        return True
+    return answered and usage.output_tokens == 0
 
 
-def turn_cost_usd(usage: TokenUsage, request: Mapping[str, Any], max_tokens: int,
-                  model: str) -> float:
-    """The cost to charge for one answered turn (OMNI-276).
+def turn_charge(usage: TokenUsage | None, *, answered: bool, request: Mapping[str, Any],
+                max_tokens: int, model: str) -> tuple[float, TokenUsage | None]:
+    """The cost to charge for one answered turn, and the usage to report (OMNI-276).
 
-    Priced from the reply's token counts; a reply that counts nothing is
-    charged the worst case of its request, with a warning on stderr, so the
-    spend brakes never take an unmetered answer as free.
+    Priced from the reply's token counts, cache tokens included. A reply whose
+    counts are :func:`unmetered` is charged the worst case of its request,
+    with a warning on stderr, and reports no usage, so neither the spend
+    brakes nor the workbench's prompt-size bound take its counts at face value.
     """
     from sis.cost import cost_usd
 
-    if not unmetered(usage):
-        return cost_usd(usage.input_tokens, usage.output_tokens, model=model)
+    if usage is not None and not unmetered(usage, answered=answered):
+        return cost_usd(usage.input_tokens, usage.output_tokens,
+                        cache_creation_tokens=usage.cache_creation_tokens,
+                        cache_read_tokens=usage.cache_read_tokens, model=model), usage
     worst = worst_case_usd({**request, "max_tokens": max_tokens}, model)
-    print(f"[sis] WARNING: the {model} reply reported no token usage; "
+    print(f"[sis] WARNING: the {model} reply reported no usable token counts ({usage}); "
           f"charged its worst case, ${worst:.4f}", file=sys.stderr)
-    return worst
+    return worst, None
 
 
 @dataclass(frozen=True)
@@ -238,8 +250,6 @@ class AnthropicClient:
     def complete(self, *, system: str, user: str, max_tokens: int) -> LLMResponse:
         import anthropic
 
-        from sis.cost import cost_from_usage
-
         client = _anthropic(anthropic)
         request: dict[str, Any] = dict(
             model=self.model,
@@ -252,10 +262,13 @@ class AnthropicClient:
         )
         message = _send(client, request, self.model)
         text = "".join(block.text for block in message.content if block.type == "text")
+        calls = any(block.type == "tool_use" for block in message.content)
+        charged, usage = turn_charge(TokenUsage.from_anthropic(message.usage),
+                                     answered=bool(text) or calls, request=request,
+                                     max_tokens=max_tokens, model=self.model)
         return LLMResponse(
-            text=text, cost_usd=cost_from_usage(message.usage, self.model), model=self.model,
-            truncated=message.stop_reason == "max_tokens",
-            usage=TokenUsage.from_anthropic(message.usage),
+            text=text, cost_usd=charged, model=self.model,
+            truncated=message.stop_reason == "max_tokens", usage=usage,
             stop_reason=None if message.stop_reason is None else str(message.stop_reason))
 
     def converse(self, *, system: str, messages: list[dict[str, Any]],
@@ -263,8 +276,6 @@ class AnthropicClient:
                  allow_tools: bool) -> ToolTurn:
         """One turn of a tool conversation (OMNI-206); its cost from the turn's usage."""
         import anthropic
-
-        from sis.cost import cost_from_usage
 
         client = _anthropic(anthropic)
         request: dict[str, Any] = dict(
@@ -283,10 +294,12 @@ class AnthropicClient:
         calls = tuple(ToolCall(id=str(block.id), name=str(block.name),
                                input=dict(block.input) if isinstance(block.input, dict) else {})
                       for block in message.content if block.type == "tool_use")
+        charged, usage = turn_charge(TokenUsage.from_anthropic(message.usage),
+                                     answered=bool(text) or bool(calls), request=request,
+                                     max_tokens=max_tokens, model=self.model)
         response = LLMResponse(
-            text=text, cost_usd=cost_from_usage(message.usage, self.model), model=self.model,
-            truncated=message.stop_reason == "max_tokens",
-            usage=TokenUsage.from_anthropic(message.usage),
+            text=text, cost_usd=charged, model=self.model,
+            truncated=message.stop_reason == "max_tokens", usage=usage,
             stop_reason=None if message.stop_reason is None else str(message.stop_reason))
         content = tuple(block.model_dump(exclude_none=True) for block in message.content)
         return ToolTurn(response=response, calls=calls, content=content)
@@ -468,10 +481,12 @@ class OpenAICompatibleClient:
                 f"{exc}); charged its worst case, ${worst:.4f}",
                 cost_usd=worst, model=self.model) from exc
         finish = choice.get("finish_reason")
+        text = str(message.get("content") or "")
+        charged, usage = turn_charge(tokens, answered=bool(text) or bool(message.get("tool_calls")),
+                                     request=request, max_tokens=max_tokens, model=self.model)
         response = LLMResponse(
-            text=str(message.get("content") or ""),
-            cost_usd=turn_cost_usd(tokens, request, max_tokens, self.model),
-            model=self.model, truncated=finish == "length", usage=tokens,
+            text=text, cost_usd=charged,
+            model=self.model, truncated=finish == "length", usage=usage,
             stop_reason=None if finish is None else _OPENAI_STOP.get(str(finish), str(finish)))
         return response, message
 
@@ -637,10 +652,12 @@ class GeminiClient:
                 else None if finish is None else _GEMINI_STOP.get(str(finish), str(finish)))
         text = "".join(str(p.get("text", "")) for p in parts
                        if isinstance(p, dict) and "text" in p and not p.get("thought"))
+        charged, usage = turn_charge(tokens, answered=bool(text) or calls, request=request,
+                                     max_tokens=max_tokens, model=self.model)
         response = LLMResponse(
             text=text,
-            cost_usd=turn_cost_usd(tokens, request, max_tokens, self.model),
-            model=self.model, truncated=finish == "MAX_TOKENS", usage=tokens, stop_reason=stop)
+            cost_usd=charged,
+            model=self.model, truncated=finish == "MAX_TOKENS", usage=usage, stop_reason=stop)
         return response, parts
 
     def _request(self, system: str, contents: list[dict[str, Any]],

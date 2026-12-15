@@ -24,6 +24,11 @@ import pytest
 from sis import config, cost, llm, settings
 
 ANSWER, IN_TOKENS, OUT_TOKENS = "hello", 100, 20
+# Replies whose token counts cannot price them (OMNI-276): scenario -> (input, output),
+# or None for a reply with no usage block at all.
+UNMETERED: dict[str, tuple[int, int] | None] = {
+    "no-usage": None, "zero-usage": (0, 0), "no-input": (0, 20), "no-output": (12, 0),
+    "negative": (12, -5)}
 TOOL_INPUT = {"code": "print(1)"}
 TOOL = {"name": "run_python", "description": "run code",
         "input_schema": {"type": "object", "properties": {"code": {"type": "string"}}}}
@@ -49,8 +54,10 @@ class _Block(SimpleNamespace):
 
 
 def _anthropic_message(scenario: str) -> SimpleNamespace:
-    usage = SimpleNamespace(input_tokens=IN_TOKENS, output_tokens=OUT_TOKENS,
-                            cache_creation_input_tokens=0, cache_read_input_tokens=0)
+    counts = UNMETERED.get(scenario, (IN_TOKENS, OUT_TOKENS))
+    usage = None if counts is None else SimpleNamespace(
+        input_tokens=counts[0], output_tokens=counts[1],
+        cache_creation_input_tokens=0, cache_read_input_tokens=0)
     if scenario == "tool":
         content = [_Block(type="tool_use", id="call_1", name="run_python", input=TOOL_INPUT)]
         return SimpleNamespace(content=content, usage=usage, stop_reason="tool_use")
@@ -94,10 +101,12 @@ def _openai_reply(scenario: str) -> dict[str, Any]:
     finish = "length" if scenario == "cutoff" else "stop"
     reply: dict[str, Any] = {"choices": [{"message": {"role": "assistant", "content": ANSWER},
                                           "finish_reason": finish}], "usage": usage}
-    if scenario == "no-usage":
-        del reply["usage"]
-    elif scenario == "zero-usage":
-        reply["usage"] = {"prompt_tokens": 0, "completion_tokens": 0}
+    if scenario in UNMETERED:
+        counts = UNMETERED[scenario]
+        if counts is None:
+            del reply["usage"]
+        else:
+            reply["usage"] = {"prompt_tokens": counts[0], "completion_tokens": counts[1]}
     return reply
 
 
@@ -138,10 +147,13 @@ def _gemini_reply(scenario: str) -> dict[str, Any]:
         finish = "MAX_TOKENS" if scenario == "cutoff" else "STOP"
     reply: dict[str, Any] = {"candidates": [{"content": {"role": "model", "parts": parts},
                                              "finishReason": finish}], "usageMetadata": usage}
-    if scenario == "no-usage":
-        del reply["usageMetadata"]
-    elif scenario == "zero-usage":
-        reply["usageMetadata"] = {"promptTokenCount": 0, "candidatesTokenCount": 0}
+    if scenario in UNMETERED:
+        counts = UNMETERED[scenario]
+        if counts is None:
+            del reply["usageMetadata"]
+        else:
+            reply["usageMetadata"] = {"promptTokenCount": counts[0],
+                                      "candidatesTokenCount": counts[1]}
     return reply
 
 
@@ -263,23 +275,45 @@ def test_a_call_lost_after_sending_is_charged_its_worst_case(
     assert isinstance(caught.value.__cause__, ConnectionError)
 
 
-@pytest.mark.parametrize("scenario", ["no-usage", "zero-usage"])
-@pytest.mark.parametrize("provider", ["gemini", "openai"])
-def test_an_answer_without_token_counts_is_charged_its_worst_case(
+@pytest.mark.parametrize("scenario", sorted(UNMETERED))
+@pytest.mark.parametrize("provider", sorted(FAKES))
+def test_an_answer_without_usable_token_counts_is_charged_its_worst_case(
         provider: str, scenario: str, monkeypatch: pytest.MonkeyPatch,
         capsys: pytest.CaptureFixture[str]) -> None:
-    # OMNI-276: a reply with no usage block, or one that counts nothing, was charged $0.
+    # OMNI-276: a reply with no usage block, or counts that cannot price it, was
+    # charged what its counts said ($0 for none, less than nothing for a negative one).
     client, recorded = _client(monkeypatch, provider, scenario)
     response = client.complete(system="s", user="u", max_tokens=1000)
-    body = recorded.requests[-1]["body"]
+    body = recorded.requests[-1].get("body", recorded.requests[-1])
     assert body is not None
     assert response.cost_usd == llm.worst_case_usd({**body, "max_tokens": 1000}, client.model)
     _, out_price = cost.price(client.model)
     assert response.cost_usd >= 1000 * out_price / 1_000_000
     assert response.text == ANSWER
+    assert response.usage is None, "counts that cannot price a turn cannot size the next one"
     warning = capsys.readouterr().err
     assert "[sis] WARNING" in warning and client.model in warning
     assert "worst case" in warning
+
+
+def test_a_tool_call_with_no_output_counted_is_unmetered() -> None:
+    usage = llm.TokenUsage(input_tokens=12, output_tokens=0)
+    assert llm.unmetered(usage, answered=True)
+    assert not llm.unmetered(usage, answered=False), "an empty answer may count no output"
+    assert not llm.unmetered(llm.TokenUsage(input_tokens=0, output_tokens=5,
+                                            cache_read_tokens=900), answered=True)
+
+
+def test_a_metered_turn_is_priced_with_its_cache_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(cost.PRICING, "gpt-contract-test", (1.0, 4.0))
+    usage = llm.TokenUsage(input_tokens=10, output_tokens=5, cache_creation_tokens=100,
+                           cache_read_tokens=1000)
+    charged, reported = llm.turn_charge(usage, answered=True, request={"max_tokens": 9},
+                                        max_tokens=9, model="gpt-contract-test")
+    assert reported == usage
+    assert charged == pytest.approx(cost.cost_usd(10, 5, cache_creation_tokens=100,
+                                                  cache_read_tokens=1000,
+                                                  model="gpt-contract-test"))
 
 
 @pytest.mark.parametrize("provider", sorted(FAKES))
