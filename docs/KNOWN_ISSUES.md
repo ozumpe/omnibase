@@ -105,6 +105,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-276] **L89** — an OpenAI-compatible or Gemini reply with no usage block (or one counting no tokens) was charged $0; it is now charged its worst case, with a warning
 - [OMNI-74] **L28** — a live canary unpickled the candidate's return values in the router and DevOps; since OMNI-48 a replica gets them from its sandbox worker as JSON (errors as a builtin exception with a message), and a test now pins that only plain data leaves a replica
 - [OMNI-76] **L31** — promotion served the source snapshotted when the canary started, even if the PR was amended and merged as amended; blue now serves what was merged, and a promotion whose merged source the canary never judged says so
 - [OMNI-77] **L32** — canary routing fell back to the legacy path in silence on a release without a `pr_id` or after a DevOps restart; when a Serve canary may hold it, the fallback is now reported in the result, the self-model, telemetry and a warning line
@@ -435,3 +436,4 @@ None open.
 [OMNI-255]: https://olafzumpe.atlassian.net/browse/OMNI-255
 [OMNI-256]: https://olafzumpe.atlassian.net/browse/OMNI-256
 [OMNI-257]: https://olafzumpe.atlassian.net/browse/OMNI-257
+[OMNI-276]: https://olafzumpe.atlassian.net/browse/OMNI-276

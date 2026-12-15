@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-276 (L89): an OpenAI-compatible or Gemini answer whose reply has no
+  usage block, or one that counts no tokens, is charged the call's worst case
+  (as a call lost after sending is) with a `[sis] WARNING` line, instead of
+  $0, so the spend brakes never take an unmetered answer as free.
 - OMNI-266 (review): `Terminated` is a `BaseException`, so a SIGTERM that
   lands inside a boto3 call is no longer wrapped by botocore into an
   `HTTPClientError` and retried as a failed poll while later SIGTERMs are

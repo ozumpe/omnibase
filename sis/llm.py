@@ -21,6 +21,7 @@ no row in ``sis/cost.py`` is refused before any call.
 from __future__ import annotations
 
 import json
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
@@ -118,6 +119,33 @@ class TokenUsage:
         return cls(input_tokens=count("input_tokens"), output_tokens=count("output_tokens"),
                    cache_creation_tokens=count("cache_creation_input_tokens"),
                    cache_read_tokens=count("cache_read_input_tokens"))
+
+
+def unmetered(usage: TokenUsage) -> bool:
+    """Whether a reply's usage counts no tokens at all. Pure.
+
+    An answer always took input, so zero input and zero output means the
+    provider sent no usage block (or an empty one), not a free call.
+    """
+    return usage.input_tokens == 0 and usage.output_tokens == 0
+
+
+def turn_cost_usd(usage: TokenUsage, request: Mapping[str, Any], max_tokens: int,
+                  model: str) -> float:
+    """The cost to charge for one answered turn (OMNI-276).
+
+    Priced from the reply's token counts; a reply that counts nothing is
+    charged the worst case of its request, with a warning on stderr, so the
+    spend brakes never take an unmetered answer as free.
+    """
+    from sis.cost import cost_usd
+
+    if not unmetered(usage):
+        return cost_usd(usage.input_tokens, usage.output_tokens, model=model)
+    worst = worst_case_usd({**request, "max_tokens": max_tokens}, model)
+    print(f"[sis] WARNING: the {model} reply reported no token usage; "
+          f"charged its worst case, ${worst:.4f}", file=sys.stderr)
+    return worst
 
 
 @dataclass(frozen=True)
@@ -429,8 +457,6 @@ class OpenAICompatibleClient:
     def _turn(self, request: dict[str, Any], max_tokens: int) -> tuple[LLMResponse, dict[str, Any]]:
         """Send *request*; the completion and the reply's message. A call lost
         after sending raises :class:`LLMCallFailed` with its worst case."""
-        from sis.cost import cost_usd
-
         try:
             data = _http_transport("POST", f"{self.base_url}/chat/completions", request,
                                    self._headers(), OPENAI_TIMEOUT_S)
@@ -450,7 +476,7 @@ class OpenAICompatibleClient:
         finish = choice.get("finish_reason")
         response = LLMResponse(
             text=str(message.get("content") or ""),
-            cost_usd=cost_usd(tokens.input_tokens, tokens.output_tokens, model=self.model),
+            cost_usd=turn_cost_usd(tokens, request, max_tokens, self.model),
             model=self.model, truncated=finish == "length", usage=tokens,
             stop_reason=None if finish is None else _OPENAI_STOP.get(str(finish), str(finish)))
         return response, message
@@ -592,8 +618,6 @@ class GeminiClient:
     def _turn(self, request: dict[str, Any], max_tokens: int) -> tuple[LLMResponse, list[Any]]:
         """Send *request*; the completion and the reply's parts. A call lost
         after sending raises :class:`LLMCallFailed` with its worst case."""
-        from sis.cost import cost_usd
-
         try:
             data = _http_transport("POST", self._url(":generateContent"), request,
                                    self._headers(), OPENAI_TIMEOUT_S)
@@ -621,7 +645,7 @@ class GeminiClient:
                        if isinstance(p, dict) and "text" in p and not p.get("thought"))
         response = LLMResponse(
             text=text,
-            cost_usd=cost_usd(tokens.input_tokens, tokens.output_tokens, model=self.model),
+            cost_usd=turn_cost_usd(tokens, request, max_tokens, self.model),
             model=self.model, truncated=finish == "MAX_TOKENS", usage=tokens, stop_reason=stop)
         return response, parts
 
