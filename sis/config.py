@@ -140,6 +140,9 @@ class Key:
     # for the knobs where zero is not a weaker setting but a broken one (a 0s
     # timeout fails every gate instantly).
     positive: bool = False
+    # The largest number accepted, where a larger one is not a stronger
+    # setting but a meaningless one (a gain above the whole baseline, OMNI-284).
+    maximum: float | None = None
     # An extra CLI spelling, for flags that predate this module.
     alias: str | None = None
     # Only the env var or the CLI flag may change it: the committed file holds
@@ -443,7 +446,7 @@ SCHEMA: tuple[Key, ...] = (
     Key("loop", "feature_min_step_gain", ConfigTier.SOFT, Kind.FLOAT, 0.05,
         "SIS_FEATURE_MIN_STEP_GAIN",
         "With loop.feature_dynamic_size on, a step that makes the target faster by "
-        "less than this fraction of its baseline ends the feature."),
+        "less than this fraction of its baseline ends the feature.", maximum=1.0),
     # OMNI-142: off by default, and off is today's hold word for word. Strict:
     # it lets a cycle start beside an open PR.
     Key("loop", "hold_per_contract", ConfigTier.STRICT, Kind.BOOL, False,
@@ -635,6 +638,8 @@ def _parse_number(key: Key, label: str, raw: object) -> float | int:
         raise ValueError(f"{label}={raw!r} must not be negative")
     if key.positive and value == 0:
         raise ValueError(f"{label}={raw!r} must be positive")
+    if key.maximum is not None and value > key.maximum:
+        raise ValueError(f"{label}={raw!r} must be at most {key.maximum:g}")
     number: float | int = value
     return number
 

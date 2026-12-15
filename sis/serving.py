@@ -52,6 +52,7 @@ Lifting that refusal is a separate, human decision.
 from __future__ import annotations
 
 import asyncio
+import math
 import os
 import random
 import threading
@@ -204,7 +205,7 @@ class TargetDeployment:
         self._lock = threading.Lock()
         self._worker: SandboxWorker | None = _start_worker(source, entry, self._sandbox)
 
-    def _call(self, args: tuple[Any, ...]) -> Any:
+    def _call(self, args: tuple[Any, ...], timeout_s: float | None = None) -> Any:
         """One call through the worker, restarting it first if it died.
 
         A worker is killed when a call outlives its timeout, and a candidate can
@@ -219,7 +220,7 @@ class TargetDeployment:
                     worker.close()
                 self._worker = None
                 worker = self._worker = _start_worker(self._source, self._entry, self._sandbox)
-        result = worker.call([list(args)]).results[0]
+        result = worker.call([list(args)], timeout_s=timeout_s).results[0]
         if result.ok:
             return result.value
         raise _rebuilt(result)
@@ -231,6 +232,17 @@ class TargetDeployment:
         candidate must not stall the replica's event loop until its timeout.
         """
         return await asyncio.to_thread(self._call, args)
+
+    async def invoke_within(self, timeout_s: float, *args: Any) -> Any:
+        """:meth:`invoke`, with the worker killed if the call outlives *timeout_s*.
+
+        The router bounds its wait for green (:class:`CanaryRouter`), but
+        cancelling that wait does not stop the call here: a hung candidate
+        kept its worker, and every green call queued behind it, for the
+        worker's own timeout (OMNI-284). Bounded here too, the worker dies
+        with the router's wait and the next call gets a fresh one.
+        """
+        return await asyncio.to_thread(self._call, args, timeout_s)
 
     def __del__(self) -> None:
         worker, self._worker = getattr(self, "_worker", None), None
@@ -262,7 +274,8 @@ async def _timed_call(handle: Any, args: tuple[Any, ...],
                       timeout_s: float | None = None) -> tuple[float, Any, str | None]:
     """Await one downstream call, returning (latency, response, error).
 
-    With ``timeout_s``, a call that has not answered by then is an error.
+    With ``timeout_s``, a call that has not answered by then is an error, and
+    the handle is asked through ``invoke_within`` so its worker stops then too.
     """
     start = time.perf_counter()
     timer: asyncio.Timeout | None = None
@@ -271,7 +284,7 @@ async def _timed_call(handle: Any, args: tuple[Any, ...],
             response = await handle.invoke.remote(*args)
         else:
             async with asyncio.timeout(timeout_s) as timer:
-                response = await handle.invoke.remote(*args)
+                response = await handle.invoke_within.remote(timeout_s, *args)
     except TimeoutError as exc:
         if timeout_s is not None and timer is not None and timer.expired():
             return (time.perf_counter() - start, None,
@@ -323,8 +336,9 @@ class CanaryRouter:
         sample_buffer: int = DEFAULT_SAMPLE_BUFFER,
         green_timeout_s: float = DEFAULT_GREEN_TIMEOUT_S,
     ) -> None:
-        if not green_timeout_s > 0:
-            raise ValueError(f"green_timeout_s must be positive, got {green_timeout_s}")
+        if not (math.isfinite(green_timeout_s) and green_timeout_s > 0):
+            raise ValueError(f"green_timeout_s must be a positive, finite number of "
+                             f"seconds, got {green_timeout_s}")
         self._blue = blue
         # Only green is bounded here. Blue is the version clients rely on, so
         # how long they wait for it is theirs to decide.

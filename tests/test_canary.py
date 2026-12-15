@@ -524,7 +524,9 @@ class _Handle:
     def __init__(self, answer: Any, fail: bool = False, hang: bool = False,
                  exc: Exception | None = None) -> None:
         self.invoke = self
+        self.invoke_within = _Within(self)
         self._answer, self._fail, self._hang, self._exc = answer, fail, hang, exc
+        self.bounds: list[float] = []
 
     def remote(self, *args: Any) -> Any:
         async def call() -> Any:
@@ -536,6 +538,17 @@ class _Handle:
                 raise ValueError("green broke")
             return self._answer
         return call()
+
+
+class _Within:
+    """``handle.invoke_within.remote(timeout_s, *args)``: the bounded call (OMNI-284)."""
+
+    def __init__(self, handle: _Handle) -> None:
+        self._handle = handle
+
+    def remote(self, timeout_s: float, *args: Any) -> Any:
+        self._handle.bounds.append(timeout_s)
+        return self._handle.remote(*args)
 
 
 def _router(green_fails: bool = False, blue_fails: bool = False,
@@ -637,7 +650,7 @@ def test_green_raising_timeout_error_directly_keeps_its_own_message() -> None:
     assert sample.candidate_error == "TimeoutError: upstream timed out"
 
 
-@pytest.mark.parametrize("bad", [0.0, -1.0])
+@pytest.mark.parametrize("bad", [0.0, -1.0, float("inf"), float("nan")])
 def test_the_green_timeout_must_be_positive(bad: float) -> None:
     from sis.serving import CanaryRouter
 
@@ -776,3 +789,64 @@ def test_a_replica_hands_its_caller_only_plain_data(tmp_path: Any) -> None:
     finally:
         replica.__del__()
     assert not marker.exists()
+
+
+# --- OMNI-284 ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("mode", [CanaryMode.SHADOW, CanaryMode.SPLIT])
+def test_green_is_asked_to_stop_at_the_routers_timeout(mode: CanaryMode) -> None:
+    # Cancelling the router's wait left the hung call running in green's
+    # worker, and every green call queued behind it, for the worker's own
+    # timeout. Green now gets the same bound, and kills its worker at it.
+    from sis.serving import CanaryRouter
+
+    blue, green = _Handle(1), _Handle(1)
+    router = CanaryRouter.func_or_class(blue, blue_version="v1", green_timeout_s=0.5,
+                                        mode=mode)
+    router._green, router._green_version, router._weight = green, "v2", 1.0
+    asyncio.run(router.route([1]))
+    assert green.bounds == [0.5] and blue.bounds == []
+
+
+_HANGS = """import time
+def sort_numbers(values):
+    if len(values) == 1:
+        time.sleep(60)
+    return sorted(values)
+"""
+
+
+def test_a_bounded_call_kills_a_hung_worker_and_the_next_call_gets_a_fresh_one() -> None:
+
+    from sis.serving import TargetDeployment
+
+    replica = TargetDeployment.func_or_class(_HANGS, "sort_numbers", "v", "green", None)
+    try:
+        started = time.monotonic()
+        with pytest.raises(Exception, match="no answer within"):
+            asyncio.run(replica.invoke_within(0.5, [1]))
+        assert time.monotonic() - started < 5.0
+        assert asyncio.run(replica.invoke_within(5.0, [3, 1, 2])) == [1, 2, 3]
+    finally:
+        replica.__del__()
+
+
+def test_an_unread_merge_on_github_is_said_not_silent() -> None:
+    from sis.serve_cloud import unread_merge
+
+    # In memory nothing merged is kept: "" says nothing, as before.
+    assert unread_merge("", readable=False) is None
+    # Read back: promotion_source compares it.
+    assert unread_merge("def f(): ...\n", readable=True) is None
+    # GitHub answered 404 for a file a human just merged.
+    note = unread_merge("", readable=True)
+    assert note is not None and "could not be read back" in note
+
+
+def test_only_the_in_memory_vcs_keeps_no_merged_state() -> None:
+    from sis.adapters import InMemoryTelemetry, InMemoryVersionControl
+    from sis.adapters_real import GitHubVersionControl
+
+    assert InMemoryVersionControl(InMemoryTelemetry()).keeps_merged_state is False
+    assert getattr(GitHubVersionControl, "keeps_merged_state", True) is True

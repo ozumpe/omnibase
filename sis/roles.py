@@ -1686,8 +1686,9 @@ class DevOps(Role):
 
         backend, fallback = self._route(pr_id, version)
         not_canaried: str | None = None
+        unverified: str | None = None
         if backend == "serve":
-            from sis.serve_cloud import promotion_source
+            from sis.serve_cloud import promotion_source, unread_merge
 
             spec = self._contract_for_live_pr(pr_id)
             cloud = self._cloud_for(spec)
@@ -1696,9 +1697,17 @@ class DevOps(Role):
                         "promoted": False, "reason": "already live"}
             # What a human merged, not what was canaried, if the PR changed
             # in between (L31).
-            source, not_canaried = promotion_source(
-                cloud.green_source or "", self._merged_target_source(spec.target_path))
+            merged_text = self._merged_target_source(spec.target_path)
+            source, not_canaried = promotion_source(cloud.green_source or "", merged_text)
+            unverified = unread_merge(
+                merged_text, readable=bool(ray.get(self._ws.reads_merged_state.remote())))
             record = cloud.promote(version, source=source)
+            if unverified:
+                ray.get(self._sm.record.remote("promoted_unverified", version,
+                                               pr=pr_id, reason=unverified))
+                ray.get(self._ws.emit.remote("promoted_unverified", pr_id=pr_id,
+                                             version=version, reason=unverified))
+                print(f"[sis] WARNING: PR {pr_id}: {unverified}", file=sys.stderr, flush=True)
             if not_canaried:
                 ray.get(self._sm.record.remote("promoted_not_canaried", version,
                                                pr=pr_id, reason=not_canaried))
@@ -1729,7 +1738,8 @@ class DevOps(Role):
                 "slot": record.slot, "live": record.live,
                 "contract": merged.name if merged else None,
                 **({"fallback": fallback} if fallback else {}),
-                **({"not_canaried": not_canaried} if not_canaried else {})}
+                **({"not_canaried": not_canaried} if not_canaried else {}),
+                **({"unverified": unverified} if unverified else {})}
 
     def _release(self, pr_id: str, version: str | None, why: str) -> dict[str, Any]:
         """A human declined *pr_id* (or it is gone): retire its canary, free green.
@@ -1737,8 +1747,9 @@ class DevOps(Role):
         Before OMNI-57 nothing did this, so a closed PR held the canary, and
         under ``loop.serve`` the whole loop, forever.
         """
+        retired: dict[str, Any] = {}
         if version is not None:
-            self.retire_canary(version, pr_id)
+            retired = self.retire_canary(version, pr_id)
         else:  # nothing deployed to retire, but the hold itself must go
             ray.get(self._sm.set_slot.remote("green", None))
             ray.get(self._sm.set_pending_pr.remote(None))
@@ -1747,8 +1758,11 @@ class DevOps(Role):
         # human decision says which target it was about (OMNI-57, OMNI-121).
         spec: contract.OptimizationContract | None = ray.get(
             self._sm.contract_for_pr.remote(pr_id))
+        # A legacy-path fallback is reported here as on promotion (OMNI-284).
+        fallback = retired.get("fallback")
         return {"pr": pr_id, "version": version, "merged": False, "promoted": False,
-                "released": True, "reason": why, "contract": spec.name if spec else None}
+                "released": True, "reason": why, "contract": spec.name if spec else None,
+                **({"fallback": fallback} if fallback else {})}
 
     def adopt_pending(
         self, pr_id: str, version: str, contract_name: str | None = None

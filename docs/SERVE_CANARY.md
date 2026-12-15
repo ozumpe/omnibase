@@ -119,8 +119,11 @@ version; the agreement gate is skipped and `LiveSample.baseline_response` is
 Every call to green is bounded by the router's own `green_timeout_s`
 (`DEFAULT_GREEN_TIMEOUT_S` in `sis/serving.py`): a green call that outlives it
 counts as a green error, so a slow or hung candidate never holds a client
-longer than that. Blue's calls have no router bound; the client's own timeout
-applies.
+longer than that. Green's replica gets the same bound (`invoke_within`) and
+kills its sandbox worker at it, so a hung call does not keep the worker, or
+the green calls queued behind it, until the worker's own timeout (OMNI-284).
+The bound must be positive and finite. Blue's calls have no router bound; the
+client's own timeout applies.
 
 ## The loop around it (`sis/loop.py`)
 
@@ -142,12 +145,17 @@ applies.
   source the canary was deployed with. When the two differ (the PR changed
   after its canary started), the promotion reports `not_canaried`, records and
   emits `promoted_not_canaried`, and prints a warning
-  (`serve_cloud.promotion_source`).
+  (`serve_cloud.promotion_source`). When GitHub cannot read the merged file
+  back (a 404: deleted, or not visible yet), the canaried source is served as
+  before, but the promotion reports `unverified`, records and emits
+  `promoted_unverified`, and prints a warning (`serve_cloud.unread_merge`);
+  the in-memory adapter keeps no merged state, so its `""` stays quiet.
 - **A PR goes back to the backend it was canaried on.** DevOps remembers that
   per PR in memory only, so a release that names no PR, or a call on a PR a
   restarted DevOps never canaried, takes the legacy path. When a Serve canary
   may hold it (one is up in this DevOps, or `canary.backend` is `serve`), that
-  is reported, not silent: a `fallback` reason in the result, a
+  is reported, not silent: a `fallback` reason in the result (a release's
+  too, OMNI-284), a
   `canary_route_fallback` self-model record and event, and
   a `[sis] WARNING` line (`roles.canary_route`). Check Serve by hand then.
 

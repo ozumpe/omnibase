@@ -176,6 +176,7 @@ None open.
 - [OMNI-280] **M52 — AI promotion: a merge GitHub did not show yet dropped the hold, a self-review could approve, and a head that moved after the checks could merge**
 - [OMNI-281] **M53 — Provider adapters: object tool arguments, unreadable tool calls uncharged, Gemini blocked prompts and duplicate tool ids, no retry on 429/5xx, workbench review priced at the proposer's model**
 - [OMNI-282] **M54 — Holds per contract: one pending-PR record for all contracts, a surviving canary held other contracts' runs, and `main.py --contract` asked the VCS for the default contract**
+- [OMNI-284] **M55 — Serve canary: a hung green worker outlived the router's timeout, an unread merged file promoted silently, a release dropped its fallback, and the minimum step gain had no upper bound**
 - [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
@@ -445,3 +446,4 @@ None open.
 [OMNI-280]: https://olafzumpe.atlassian.net/browse/OMNI-280
 [OMNI-281]: https://olafzumpe.atlassian.net/browse/OMNI-281
 [OMNI-282]: https://olafzumpe.atlassian.net/browse/OMNI-282
+[OMNI-284]: https://olafzumpe.atlassian.net/browse/OMNI-284
