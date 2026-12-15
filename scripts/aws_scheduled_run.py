@@ -666,15 +666,20 @@ def sigterm_deferred(*, then_raise: bool = True) -> Iterator[None]:
     Around ``tofu``: raising inside :func:`subprocess.run` kills tofu mid-apply
     and can leave its S3 state lock held for the ``tofu destroy`` that follows.
     Around the tear-down, with ``then_raise=False``: nothing is left to stop.
+    A held SIGTERM is spent when the outermost block ends, raised or not, so a
+    later block never raises a stale one; an error out of the block ends the
+    run anyway, so it is not replaced.
     """
     global _deferring, _term_pending
     _deferring += 1
+    held = False
     try:
         yield
     finally:
         _deferring -= 1
-    if then_raise and not _deferring and _term_pending:
-        _term_pending = False
+        if not _deferring:
+            held, _term_pending = _term_pending, False
+    if then_raise and held:
         raise Terminated("SIGTERM (held until tofu finished)")
 
 
@@ -879,9 +884,12 @@ class Tofu:
 
     def _do(self, step: str, timeout_s: int) -> None:
         argv = [str(self.binary), f"-chdir={self.stack}", *self.commands[step]]
-        with sigterm_deferred():   # never kill tofu while it holds the state lock
+        # Never kill tofu while it holds the state lock: SIGTERM is held off
+        # here, and tofu runs in its own session, so a signal sent to this
+        # process's group (timeout(1), a terminal) does not reach it either.
+        with sigterm_deferred():
             done = self.run_(argv, env=self.env, capture_output=True, text=True,
-                             timeout=timeout_s, check=False)
+                             timeout=timeout_s, check=False, start_new_session=True)
         tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-15:])
         if done.returncode != 0:
             raise RuntimeError(f"tofu {step} failed ({done.returncode}):\n{tail}")
@@ -1048,57 +1056,70 @@ def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float 
         life.check(box)   # Refused here leaves everything as it was, the box untouched
     except Terminated as exc:   # before anything changed: the same as a refusal
         raise Refused(f"terminated ({exc}) before the run started") from exc
+    # SIGTERM raises Terminated at most once (see _on_sigterm), wherever it
+    # lands; each place it can land below is caught, so the box always comes
+    # down and the run always reports.
     try:
-        say(f"[scheduled] bringing the box up for run {cfg.run_id}")
-        life.bring_up(box)
-        say(f"[scheduled] {box.instance_id} is up")
-        status, stdout = box.run(start_commands(cfg))
-        if "SIS_STARTED" not in stdout:
-            out.error = f"the loop did not start ({status}): {stdout.strip()[-500:]}"
-            return out
-        out.started = True
-        say(f"[scheduled] loop started: --contract {cfg.contract}")
-        began = clock()
-        interrupted_at: float | None = None
-        while True:
-            box.sleep(poll_s)
-            text = _poll(box, cfg.run_id, say, poll_s)
-            out.state = read_log(text, cfg.run_id)
-            elapsed = clock() - began
-            action = next_action(out.state, elapsed_s=elapsed, limit_s=limit_s,
-                                 interrupted_at=interrupted_at, grace_s=grace_s)
-            if action is Action.DONE:
-                break
-            if action is Action.ABANDON:
-                out.abandoned = True
-                say("[scheduled] the loop did not stop in its grace period; stopping the box")
-                break
-            if action is Action.INTERRUPT:
-                why = "it holds for a PR" if out.state.phase is Phase.HOLDING else "time limit"
-                say(f"[scheduled] stopping the loop ({why})")
-                box.run(interrupt_commands(), timeout_s=60)
-                out.interrupted, interrupted_at = True, elapsed
-        out.lines = summary_lines(log_tail(text))
-        return out
-    except Terminated as exc:
-        out.error = f"terminated ({exc}) before the run finished"
-        say(f"[scheduled] {exc}: stopping the loop and taking the box down")
-        if out.started:
-            text = _wind_down(box, cfg, out, text, grace_s=term_grace_s,
-                              poll_s=min(poll_s, 15.0), say=say)
-            out.lines = summary_lines(log_tail(text))
-        return out
-    except Exception as exc:  # noqa: BLE001 - reported, and the box is still stopped below
-        out.error = f"{type(exc).__name__}: {exc}"
-        return out
-    finally:
         try:
-            with sigterm_deferred(then_raise=False):   # the box comes down whatever
-                out.instance_stopped = life.tear_down(box)
-        except Exception as exc:  # noqa: BLE001 - say so loudly: the box costs money
-            out.error = (out.error or "") + f"; could not take the box down: {exc}"
+            say(f"[scheduled] bringing the box up for run {cfg.run_id}")
+            life.bring_up(box)
+            say(f"[scheduled] {box.instance_id} is up")
+            status, stdout = box.run(start_commands(cfg))
+            if "SIS_STARTED" not in stdout:
+                out.error = f"the loop did not start ({status}): {stdout.strip()[-500:]}"
+                return out
+            out.started = True
+            say(f"[scheduled] loop started: --contract {cfg.contract}")
+            began = clock()
+            interrupted_at: float | None = None
+            while True:
+                box.sleep(poll_s)
+                text = _poll(box, cfg.run_id, say, poll_s)
+                out.state = read_log(text, cfg.run_id)
+                elapsed = clock() - began
+                action = next_action(out.state, elapsed_s=elapsed, limit_s=limit_s,
+                                     interrupted_at=interrupted_at, grace_s=grace_s)
+                if action is Action.DONE:
+                    break
+                if action is Action.ABANDON:
+                    out.abandoned = True
+                    say("[scheduled] the loop did not stop in its grace period; stopping the box")
+                    break
+                if action is Action.INTERRUPT:
+                    why = "it holds for a PR" if out.state.phase is Phase.HOLDING else "time limit"
+                    say(f"[scheduled] stopping the loop ({why})")
+                    box.run(interrupt_commands(), timeout_s=60)
+                    out.interrupted, interrupted_at = True, elapsed
+            out.lines = summary_lines(log_tail(text))
+            return out
+        except Terminated as exc:
+            out.error = f"terminated ({exc}) before the run finished"
+            say(f"[scheduled] {exc}: stopping the loop and taking the box down")
+            if out.started:
+                text = _wind_down(box, cfg, out, text, grace_s=term_grace_s,
+                                  poll_s=min(poll_s, 15.0), say=say)
+                out.lines = summary_lines(log_tail(text))
+            return out
+        except Exception as exc:  # noqa: BLE001 - reported, and the box is still stopped below
+            out.error = f"{type(exc).__name__}: {exc}"
+            return out
+    except Terminated as exc:   # it landed in a handler above, between its lines
+        out.error = f"{out.error}; terminated ({exc})" if out.error else f"terminated ({exc})"
+    finally:
+        for _ in range(2):   # a second try only if SIGTERM beat the deferral
+            try:
+                with sigterm_deferred(then_raise=False):   # the box comes down whatever
+                    out.instance_stopped = life.tear_down(box)
+            except Terminated as exc:
+                out.error = (f"{out.error}; terminated ({exc})" if out.error
+                             else f"terminated ({exc}) as the run ended")
+                continue
+            except Exception as exc:  # noqa: BLE001 - say so loudly: the box costs money
+                out.error = (out.error or "") + f"; could not take the box down: {exc}"
+            break
         word = life.gone_word
         say(f"[scheduled] instance {word if out.instance_stopped else 'NOT ' + word}")
+    return out
 
 
 def report(cfg: RunConfig, out: Outcome) -> str:
@@ -1189,9 +1210,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         except Refused as exc:
             print(f"[scheduled] refused: {exc}", file=sys.stderr)
             return 3
-        except Terminated as exc:   # after the box came down, before the report
-            print(f"[scheduled] {exc} after the run; the box was taken down",
-                  file=sys.stderr)
+        except Terminated as exc:   # before run_once could catch it
+            print(f"[scheduled] {exc} before the run could report; check that the box "
+                  "is down", file=sys.stderr)
             return 1
         print(report(cfg, out))
         ok = out.started and out.instance_stopped and out.error is None

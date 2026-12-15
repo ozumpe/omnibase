@@ -618,7 +618,11 @@ instance on every way out**, an error included. A failed log read is retried
 (five in a row end the run), and SIGTERM (the task killed) presses Ctrl-C,
 gives the loop 1 minute to sync, then takes the box down (OMNI-266). A
 running `tofu apply` or `destroy` is never cut short by SIGTERM, since a
-killed tofu can leave the state lock held; the run stops once it ends. Give
+killed tofu can leave the state lock held; the run stops once it ends. tofu
+runs in its own session, so a SIGTERM sent to the runner's process group
+(`timeout`, a terminal) does not reach it; a systemd unit that kills its whole
+cgroup still does, so use `KillMode=mixed` there. Wherever the SIGTERM lands,
+the box still comes down and the run still reports (OMNI-283). Give
 whatever sends SIGTERM a few minutes before SIGKILL, or the box can be left up. It prints the run's `[cycle]`, `[loop]`
 and sync lines, and exits 0 only for a run that ended, with the box stopped
 or destroyed.
