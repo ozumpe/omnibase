@@ -1700,7 +1700,7 @@ class DevOps(Role):
             merged_text = self._merged_target_source(spec.target_path)
             source, not_canaried = promotion_source(cloud.green_source or "", merged_text)
             unverified = unread_merge(
-                merged_text, readable=bool(ray.get(self._ws.reads_merged_state.remote())))
+                merged_text, readable=bool(ray.get(self._ws.reads_base_branch.remote())))
             record = cloud.promote(version, source=source)
             if unverified:
                 ray.get(self._sm.record.remote("promoted_unverified", version,

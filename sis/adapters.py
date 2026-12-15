@@ -179,7 +179,7 @@ class InMemoryVersionControl:
     """GitHub stand-in. Refuses commits to protected base branches and PR merges (human gate)."""
 
     # No merged base branch is kept: live_target_source's "" says nothing (OMNI-284).
-    keeps_merged_state = False
+    keeps_base_branch = False
 
     def __init__(self, telemetry: InMemoryTelemetry, *, default_base: str = "develop") -> None:
         self._branches: dict[str, Branch] = {}

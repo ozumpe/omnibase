@@ -338,7 +338,7 @@ def test_a_merged_file_github_cannot_read_back_is_promoted_with_a_warning(handle
         devops._pr_backend[pr_id] = "serve"
 
     def merge_unread(ws, pid):  # type: ignore[no-untyped-def]
-        ws.vcs.keeps_merged_state = True    # as GitHub: "" means a 404
+        ws.vcs.keeps_base_branch = True    # as GitHub: "" means a 404
         ws.vcs.simulate_human_merge(pid)
 
     ray.get(handles["DevOps"].__ray_call__.remote(stage, pr.id, version, canaried))
@@ -347,7 +347,7 @@ def test_a_merged_file_github_cannot_read_back_is_promoted_with_a_warning(handle
         outcome = ray.get(handles["DevOps"].observe_merge.remote(pr.id))
     finally:
         ray.get(handles["Workspace"].__ray_call__.remote(
-            lambda ws: ws.vcs.__dict__.pop("keeps_merged_state", None)))
+            lambda ws: ws.vcs.__dict__.pop("keeps_base_branch", None)))
 
     assert outcome["promoted"] is True
     assert "could not be read back" in outcome["unverified"]

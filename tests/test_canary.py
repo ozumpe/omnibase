@@ -848,5 +848,5 @@ def test_only_the_in_memory_vcs_keeps_no_merged_state() -> None:
     from sis.adapters import InMemoryTelemetry, InMemoryVersionControl
     from sis.adapters_real import GitHubVersionControl
 
-    assert InMemoryVersionControl(InMemoryTelemetry()).keeps_merged_state is False
-    assert getattr(GitHubVersionControl, "keeps_merged_state", True) is True
+    assert InMemoryVersionControl(InMemoryTelemetry()).keeps_base_branch is False
+    assert getattr(GitHubVersionControl, "keeps_base_branch", True) is True
