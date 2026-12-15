@@ -1230,7 +1230,8 @@ class SWE(Role):
                 "contract": spec.name, "model": model, "review": verdict.summary(),
                 # What an 'ai' promotion is pinned to (OMNI-132): the reviewed
                 # head and the one file its PR may change.
-                "review_approved": True, "head_sha256": promotion.content_sha256(head),
+                "review_approved": True, "review_model": verdict.model,
+                "head_sha256": promotion.content_sha256(head),
                 "target_path": spec.target_path}
 
     def _review_rejected(
@@ -1649,11 +1650,13 @@ class DevOps(Role):
 
         **This never merges and never decides to promote.** It reads the PR
         back from the version-control port and does nothing at all unless
-        ``merged`` is already true. Since ``merge_pr()`` raises
-        ``RequiresHumanApproval`` in every adapter, the agent cannot make that
-        true — so the only thing this does is *apply* a decision a human
-        already made, which is what closes the loop the design always described
-        (docs/SERVE_CANARY.md, "nothing calls promote() today").
+        ``merged`` is already true. ``merge_pr()`` raises
+        ``RequiresHumanApproval`` in every adapter, and the one merge-shaped
+        port method, ``merge_feature_pr``, acts only under
+        ``policy.feature_promotion: ai`` and only into develop — so this only
+        *applies* a merge someone already made, which closes the loop the
+        design always described (docs/SERVE_CANARY.md, "nothing calls
+        promote() today").
 
         Idempotent: promoting an already-live version is a no-op, so a poll that
         fires twice on the same merge does not double-promote or double-record.

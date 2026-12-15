@@ -639,8 +639,12 @@ touch the code a rule is about. History (what changed when) belongs in
   merge as it would a human's (episodic `agent_merged`). Every adapter
   re-checks: base is the configured base and never `main`/`master`, a loop
   `feature/` branch in the same repo, only the target file changed, the head
-  file hashes to the reviewed version, merge pinned to that head commit. A
-  refusal leaves the PR for a human. Releases to `main` stay human-only.
+  file hashes to the reviewed version, merge pinned to that head commit, and
+  the head re-read after those checks (a head that moved is refused). A review
+  by the proposer's own model never qualifies: the PR waits for a human. A
+  merge GitHub does not show yet keeps the hold, and the loop's next poll
+  promotes it and records it as the agent's. A refusal leaves the PR for a
+  human. Releases to `main` stay human-only.
 - Hard LLM spend cap + cost-per-accepted-improvement SLO + circuit breaker (CEO brakes).
   **Brake state fails closed** (OMNI-61): written atomically (`sis/atomic.py`);
   a state file that exists but cannot be read boots the CEO with the breaker

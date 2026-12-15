@@ -133,9 +133,10 @@ applies.
   cycle while green is occupied (`canary_in_flight`).
 - **Promotion follows an observed merge** (OMNI-15): on each held tick the loop
   reads the pending PR back (`DevOps.observe_merge`); merged, it promotes and
-  frees green; closed unmerged, it releases the hold. The agent cannot make a
-  merge: `merge_pr()` raises in every adapter and `Workspace` has no
-  merge-shaped method (`test_no_role_can_reach_a_merge_at_all`). Polling, not a
+  frees green; closed unmerged, it releases the hold. `merge_pr()` raises in
+  every adapter; `Workspace.merge_feature_pr`, its one merge-shaped method, acts
+  only when the host sets `policy.feature_promotion: ai`, and only into
+  `develop` (`test_no_role_can_reach_a_merge_at_all`). Polling, not a
   webhook: the loop already ticks, and a webhook needs an inbound endpoint.
   Blue then serves what was merged, read back from the base branch, not the
   source the canary was deployed with. When the two differ (the PR changed

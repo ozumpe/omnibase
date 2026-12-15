@@ -753,6 +753,14 @@ class GitHubVersionControl:
             status = entry.get("status")
             if status is not None and status not in {"added", "modified"}:
                 changed.append(f"{filename} ({status})")
+        # The file list is not pinned to a commit: the head is read again, and a
+        # head that moved meanwhile is refused (OMNI-280). The merge below is
+        # pinned to head_sha, so a later move fails it on GitHub's side.
+        again = cast("dict[str, Any]", _json(self._http.get(self._api(f"/pulls/{pr_id}")))["head"])
+        if str(again["sha"]) != head_sha:
+            raise RequiresHumanApproval(
+                f"PR #{pr_id}'s head moved from {head_sha} to {again['sha']} while it was "
+                "checked; it waits for a human")
         # The file at the head *commit*, not the branch: the merge below is
         # pinned to that commit, so what was hashed is what merges (OMNI-132).
         promotion.require_ai_merge(

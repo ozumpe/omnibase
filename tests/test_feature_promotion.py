@@ -264,3 +264,24 @@ def test_github_refuses(ai: None, default_base: str, kw: dict[str, Any]) -> None
     with pytest.raises(RequiresHumanApproval):
         gh.merge_feature_pr("7", path=TARGET, sha256=SHA)
     assert not _puts(http)
+
+
+def test_github_refuses_when_the_head_moves_while_its_files_are_read(ai: None) -> None:
+    # OMNI-280: the file list is not pinned to a commit; the head is read
+    # again after it, and a head that moved is refused before any merge.
+    gh, http = _github()
+    heads = iter(["abc123", "def456"])
+    get = http.get
+
+    def moving(url: str, params: Any = None) -> _Resp:
+        response = get(url, params)
+        if url.endswith("/pulls/7"):
+            payload = dict(response.json())
+            payload["head"] = {**payload["head"], "sha": next(heads, "def456")}
+            return _Resp(payload)
+        return response
+
+    http.get = moving  # type: ignore[method-assign]
+    with pytest.raises(RequiresHumanApproval, match="moved"):
+        gh.merge_feature_pr("7", path=TARGET, sha256=SHA)
+    assert not _puts(http)

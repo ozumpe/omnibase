@@ -64,7 +64,19 @@ def due(mode: str, result: Mapping[str, Any]) -> str | None:
         return None
     if not result.get("head_sha256") or not result.get("target_path"):
         return None
+    if self_reviewed(result):
+        return None
     return str(pr_id)
+
+
+def self_reviewed(result: Mapping[str, Any]) -> bool:
+    """Whether the model that approved the cycle's PR also wrote it. Pure.
+
+    Such an approval is not a second opinion, so it never merges by itself
+    (OMNI-280): set ``reviewer.llm_model`` to another model for ``ai``.
+    """
+    reviewer = result.get("review_model")
+    return bool(reviewer) and reviewer == result.get("proposer_model")
 
 
 def require_ai_merge(

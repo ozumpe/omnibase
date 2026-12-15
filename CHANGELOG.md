@@ -13,6 +13,18 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-280 (M52): AI promotion follow-ups. A merge GitHub did not show yet
+  was recorded as not merged and dropped the hold; it now stays held and the
+  loop's next poll promotes it, recorded as the agent's merge. A review by the
+  proposer's own model no longer lets the agent merge. `merge_feature_pr`
+  re-reads the head after its checks and refuses one that moved. The log no
+  longer says "promoted" for a merge that was not.
+- OMNI-281 (M53): provider adapter follow-ups. Tool-call arguments that are
+  already an object are accepted and unreadable ones are charged; Gemini's
+  blocked prompt is a refusal, a missing text is empty, and tool calls get
+  unique ids; a request with no tools sends no tool fields; 429 and 5xx
+  replies are retried up to three times; the workbench reserves its review
+  at the reviewer's price.
 - OMNI-283 (M51): the scheduled runner's SIGTERM gaps. A SIGTERM that landed
   between the run's last line and the tear-down's deferral, or inside an
   error handler, escaped `run_once` and could leave the box up while `main`

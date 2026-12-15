@@ -790,7 +790,9 @@ def serve(
                           f"[sis] PR {pending} was {seen.get('reason')}: hold released",
                           flush=True)
                     store = episodic.get_episodic_store()
-                    org.record_decision(store, seen)
+                    # The agent's own merge, seen late, is still the agent's (OMNI-280).
+                    org.record_decision(store, seen,
+                                        merged_by=org.pending_merged_by(store, pending))
                     org.forget_pending_pr(store, pending)
                     if develop is not None and (
                             judged := org.apply_develop_judgment(handles, store, develop,

@@ -354,7 +354,15 @@ def merge_by_agent(
     returned dict is ``DevOps.observe_merge``'s answer plus ``merged_by``, so
     the loop can judge it on develop (OMNI-133). Never raises.
     """
-    if (pr_id := promotion.due(promotion.setting(), result)) is None:
+    mode = promotion.setting()
+    if mode == "ai" and result.get("pr_id") and promotion.self_reviewed(result):
+        why = (f"its review was by the same model that wrote it ({result.get('review_model')}); "
+               "set reviewer.llm_model to another model")
+        print(f"[sis] PR {result['pr_id']} not merged by the agent; it waits for a human: {why}",
+              flush=True)
+        return {"pr": str(result["pr_id"]), "merged": False, "promoted": False,
+                "merged_by": None, "reason": why}
+    if (pr_id := promotion.due(mode, result)) is None:
         return None
     ws, devops = handles["Workspace"], handles["DevOps"]
     try:
@@ -373,11 +381,31 @@ def merge_by_agent(
         print(f"[sis] PR {pr_id} merged into develop by the agent; promotion not yet "
               f"observed: {exc}", flush=True)
         return {"pr": pr_id, "merged": True, "promoted": False, "merged_by": "agent"}
+    if not seen.get("merged"):
+        # GitHub can answer a read straight after the merge with the PR still
+        # open. The hold and the agent's mark stay; the loop's next poll
+        # observes the merge and records it as the agent's (OMNI-280).
+        print(f"[sis] PR {pr_id} merged into develop by the agent; the merge is not "
+              "visible yet, so the loop's next poll promotes it", flush=True)
+        return {**seen, "merged": True, "promoted": False, "merged_by": "agent"}
     record_decision(store, seen, merged_by="agent")
     forget_pending_pr(store, pr_id)
+    done = "promoted" if seen.get("promoted") else f"not promoted ({seen.get('reason')})"
     print(f"[sis] PR {pr_id} merged into develop by the agent "
-          f"({promotion.SETTING} ai): promoted", flush=True)
+          f"({promotion.SETTING} ai): {done}", flush=True)
     return {**seen, "merged_by": "agent"}
+
+
+def pending_merged_by(store: episodic.EpisodicStore, pr_id: str) -> str:
+    """Who merged *pr_id* as the remembered PR says: ``agent`` once the agent
+    noted its merge, else ``human``. Never raises."""
+    try:
+        record = store.load_state(PENDING_PR_KEY)
+    except Exception:  # noqa: BLE001 - attribution only; a human is the default
+        return "human"
+    if record and str(record.get("pr_id")) == str(pr_id) and record.get("merged_by") == "agent":
+        return "agent"
+    return "human"
 
 
 def _mark_agent_merge(store: episodic.EpisodicStore, pr_id: str) -> None:
@@ -1547,6 +1575,8 @@ def run_cycle(
             "candidate_sha": impl.get("candidate_sha"),
             # The reviewed head an 'ai' promotion is pinned to (OMNI-132).
             "review_approved": impl.get("review_approved") is True,
+            "proposer_model": impl.get("model"),
+            "review_model": impl.get("review_model"),
             "head_sha256": impl.get("head_sha256"),
             "target_path": impl.get("target_path"),
             "baseline_latency": impl["baseline"],
