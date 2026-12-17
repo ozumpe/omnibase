@@ -90,7 +90,7 @@ def test_by_default_a_verified_pr_waits_for_a_human(cluster: None, tmp_path: Pat
     assert org.merge_by_agent(handles, store, _result(pr_id)) is None
     assert ray.get(handles["Workspace"].merged.remote(pr_id)) is False
     assert ray.get(handles["DevOps"].seen.remote()) == []
-    assert store.load_state(org.PENDING_PR_KEY)["pr_id"] == pr_id  # still held
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == [pr_id]  # still held
 
 
 def test_with_ai_it_merges_into_develop_and_promotes(
@@ -107,7 +107,7 @@ def test_with_ai_it_merges_into_develop_and_promotes(
     assert ray.get(handles["DevOps"].seen.remote()) == [pr_id]
     assert [(e.outcome, e.pr_id, e.proposer) for e in store.events()] == [
         ("agent_merged", pr_id, "agent")]
-    assert not store.load_state(org.PENDING_PR_KEY)  # the hold is forgotten
+    assert not org.remembered_prs(store)  # the hold is forgotten
 
 
 def test_a_refusal_leaves_the_pr_for_a_human(
@@ -126,12 +126,61 @@ def test_a_refusal_leaves_the_pr_for_a_human(
     assert ray.get(handles["Workspace"].merged.remote(pr_id)) is False
     assert ray.get(handles["DevOps"].seen.remote()) == []
     assert store.events() == []
-    assert store.load_state(org.PENDING_PR_KEY)["pr_id"] == pr_id
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == [pr_id]
 
 
 def test_a_restart_after_the_merge_still_names_the_agent(tmp_path: Path) -> None:
     store = _store(tmp_path, "PR-4")
     org._mark_agent_merge(store, "PR-4")
-    assert store.load_state(org.PENDING_PR_KEY)["merged_by"] == "agent"
+    assert org.remembered_pr(store, "PR-4")["merged_by"] == "agent"  # type: ignore[index]
     org._mark_agent_merge(store, "PR-5")  # another PR's merge leaves this one alone
-    assert store.load_state(org.PENDING_PR_KEY)["pr_id"] == "PR-4"
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["PR-4"]
+
+
+# --- OMNI-280 ----------------------------------------------------------------
+
+
+@ray.remote
+class _LaggingDevOps:
+    """GitHub has not caught up with the merge yet: the PR still reads open."""
+
+    def observe_merge(self, pr_id: str) -> dict[str, Any]:
+        return {"pr": pr_id, "version": f"feature/story-1@{pr_id}", "merged": False,
+                "promoted": False}
+
+
+def test_a_merge_not_yet_visible_keeps_the_hold_and_the_agents_mark(
+        cluster: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIS_FEATURE_PROMOTION", "ai")
+    handles = {"Workspace": _Workspace.options(runtime_env=AI).remote(),  # type: ignore[attr-defined]
+               "DevOps": _LaggingDevOps.remote()}  # type: ignore[attr-defined]
+    pr_id = ray.get(handles["Workspace"].open.remote(SOURCE))
+    store = _store(tmp_path, pr_id)
+
+    merge = org.merge_by_agent(handles, store, _result(pr_id))
+
+    assert merge is not None and merge["merged"] and not merge["promoted"]
+    assert merge["merged_by"] == "agent"
+    assert store.events() == []   # recorded once the merge is seen, not before
+    pending = org.remembered_pr(store, pr_id)
+    assert pending["pr_id"] == pr_id and pending["merged_by"] == "agent"
+    # The loop's next poll records it as the agent's merge, not a human's.
+    assert org.pending_merged_by(store, pr_id) == "agent"
+    assert org.pending_merged_by(store, "other") == "human"
+
+
+def test_a_pr_approved_by_the_model_that_wrote_it_waits_for_a_human(
+        cluster: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIS_FEATURE_PROMOTION", "ai")
+    handles = _handles(AI)
+    pr_id = ray.get(handles["Workspace"].open.remote(SOURCE))
+    store = _store(tmp_path, pr_id)
+    same = {**_result(pr_id), "proposer_model": "m-1", "review_model": "m-1"}
+
+    merge = org.merge_by_agent(handles, store, same)
+
+    assert merge is not None and merge["merged"] is False
+    assert "same model" in merge["reason"]
+    assert ray.get(handles["Workspace"].merged.remote(pr_id)) is False
+    assert promotion.due("ai", same) is None
+    assert promotion.due("ai", {**same, "review_model": "m-2"}) == pr_id

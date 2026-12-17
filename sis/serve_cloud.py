@@ -119,6 +119,21 @@ def promotion_source(canaried: str, merged: str) -> tuple[str, str | None]:
                     "which the canary never judged")
 
 
+def unread_merge(merged: str, *, readable: bool) -> str | None:
+    """Why the canaried source is served unchecked, or None. Pure (OMNI-284).
+
+    ``""`` from a version-control system that keeps merged state (GitHub) is
+    not "nothing to read back", as it is in memory: the merged file is absent
+    on the base branch (deleted, or the Contents API has not caught up). The
+    canaried source is still served, as before, but not silently.
+    """
+    if merged or not readable:
+        return None
+    return ("the merged file could not be read back from the base branch (absent: "
+            "deleted, or not visible yet): serving the canaried source, unchecked "
+            "against what was merged")
+
+
 class ServeCloud:
     """``Cloud`` over Ray Serve: weighted split, shadow dispatch, live windows.
 

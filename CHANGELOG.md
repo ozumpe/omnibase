@@ -13,6 +13,31 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-280 (M52): AI promotion follow-ups. A merge GitHub did not show yet
+  was recorded as not merged and dropped the hold; it now stays held and the
+  loop's next poll promotes it, recorded as the agent's merge. A review by the
+  proposer's own model no longer lets the agent merge. `merge_feature_pr`
+  re-reads the head after its checks and refuses one that moved. The log no
+  longer says "promoted" for a merge that was not.
+- OMNI-284 (M55): Serve canary follow-ups. Green's replica gets the router's
+  timeout and kills a hung sandbox worker at it, instead of keeping it (and
+  the calls queued behind it) for the worker's own timeout; an infinite or
+  NaN `green_timeout_s` is refused. A merged file GitHub cannot read back is
+  promoted with an `unverified` warning instead of silently. A release on the
+  legacy path reports its `fallback`. `loop.feature_min_step_gain` above 1 is
+  refused (config keys may now declare a `maximum`).
+- OMNI-282 (M54): holds per contract (OMNI-142) follow-ups. The episodic
+  state remembers one pending PR per contract, so a PR for another contract
+  no longer replaces it and a merge or close made meanwhile is still recorded
+  on the contract's next run; an older single record still reads. A surviving
+  detached cluster's green canary for another contract's PR no longer holds a
+  run, and `main.py --contract` asks the VCS for its own contract's PRs.
+- OMNI-281 (M53): provider adapter follow-ups. Tool-call arguments that are
+  already an object are accepted and unreadable ones are charged; Gemini's
+  blocked prompt is a refusal, a missing text is empty, and tool calls get
+  unique ids; a request with no tools sends no tool fields; 429 and 5xx
+  replies are retried up to three times; the workbench reserves its review
+  at the reviewer's price.
 - OMNI-283 (M51): the scheduled runner's SIGTERM gaps. A SIGTERM that landed
   between the run's last line and the tear-down's deferral, or inside an
   error handler, escaped `run_once` and could leave the box up while `main`

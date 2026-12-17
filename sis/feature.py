@@ -93,7 +93,7 @@ def holds(pr_contract: str | None, running: str, *, per_contract: bool) -> bool:
     read from its title (:func:`contract_from_title`) still holds them all,
     since erring towards holding is the safe side.
     """
-    return not per_contract or pr_contract is None or pr_contract == running
+    return not per_contract or not pr_contract or pr_contract == running
 
 
 def holding(prs: Iterable[PullRequest], running: str, known: Iterable[str], *,

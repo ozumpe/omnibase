@@ -553,3 +553,161 @@ def test_the_cycle_reserves_for_the_dearer_of_proposer_and_reviewer(
     assert org.proposal_estimate_usd(0.0) == pytest.approx(
         org.retry_estimate_usd(limit, "claude-fable-5-1"))
     assert org.proposal_estimate_usd(0.0) > cheap
+
+
+# --- OMNI-281: follow-ups to the provider adapters ---------------------------
+
+
+def _client_with(monkeypatch: pytest.MonkeyPatch, provider: str,
+                 reply: dict[str, Any]) -> tuple[Any, list[dict[str, Any]]]:
+    """A *provider* client whose every POST answers *reply*; the bodies sent."""
+    install, model = FAKES[provider]
+    install(monkeypatch, "text")   # prices the model
+    sent: list[dict[str, Any]] = []
+
+    def transport(method: str, url: str, body: dict[str, Any] | None,
+                  headers: dict[str, str], timeout: float) -> dict[str, Any]:
+        sent.append({"url": url, "body": body})
+        return reply
+
+    monkeypatch.setattr(llm, "_http_transport", transport)
+    return llm.get_llm_client(provider, model), sent
+
+
+_COUNTS = {"usage": {"prompt_tokens": IN_TOKENS, "completion_tokens": OUT_TOKENS},
+           "usageMetadata": {"promptTokenCount": IN_TOKENS, "candidatesTokenCount": OUT_TOKENS}}
+
+
+def test_openai_tool_arguments_sent_as_an_object_are_used(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    message = {"role": "assistant", "content": None, "tool_calls": [
+        {"id": "c1", "type": "function",
+         "function": {"name": "run_python", "arguments": TOOL_INPUT}}]}
+    client, _ = _client_with(monkeypatch, "openai", {
+        "choices": [{"message": message, "finish_reason": "tool_calls"}],
+        "usage": _COUNTS["usage"]})
+    turn = client.converse(system="s", messages=[{"role": "user", "content": "u"}],
+                           tools=[TOOL], max_tokens=64, allow_tools=True)
+    assert [c.input for c in turn.calls] == [TOOL_INPUT]
+
+
+@pytest.mark.parametrize("provider,reply", [
+    ("openai", {"choices": [{"message": {"role": "assistant", "content": None,
+                                         "tool_calls": "garbled"},
+                             "finish_reason": "tool_calls"}], "usage": _COUNTS["usage"]}),
+    ("gemini", {"candidates": [{"content": {"role": "model", "parts": [
+        {"functionCall": "garbled"}]}, "finishReason": "STOP"}],
+        "usageMetadata": _COUNTS["usageMetadata"]}),
+])
+def test_tool_calls_that_cannot_be_read_still_charge_the_turn(
+        monkeypatch: pytest.MonkeyPatch, provider: str, reply: dict[str, Any]) -> None:
+    client, _ = _client_with(monkeypatch, provider, reply)
+    with pytest.raises(llm.LLMCallFailed) as caught:
+        client.converse(system="s", messages=[{"role": "user", "content": "u"}],
+                        tools=[TOOL], max_tokens=64, allow_tools=True)
+    assert caught.value.cost_usd == pytest.approx(
+        cost.cost_usd(IN_TOKENS, OUT_TOKENS, model=client.model))
+    assert caught.value.cost_usd > 0
+
+
+def test_a_gemini_prompt_blocked_before_any_candidate_is_a_refusal(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = _client_with(monkeypatch, "gemini", {
+        "promptFeedback": {"blockReason": "SAFETY"},
+        "usageMetadata": {"promptTokenCount": IN_TOKENS}})
+    response = client.complete(system="s", user="u", max_tokens=64)
+    assert response.text == "" and response.stop_reason == "refusal"
+
+
+@pytest.mark.parametrize("provider", ["gemini", "openai"])
+def test_a_turn_without_tools_sends_no_tool_fields(
+        monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
+    reply = (_openai_reply("text") if provider == "openai" else _gemini_reply("text"))
+    client, sent = _client_with(monkeypatch, provider, reply)
+    client.converse(system="s", messages=[{"role": "user", "content": "u"}],
+                    tools=[], max_tokens=64, allow_tools=False)
+    body = sent[-1]["body"]
+    assert body is not None
+    assert not {"tools", "tool_choice", "toolConfig"} & set(body)
+
+
+def test_a_missing_text_is_empty_not_none() -> None:
+    messages = [{"role": "assistant", "content": [{"type": "text", "text": None}]},
+                {"role": "user", "content": [
+                    {"type": "tool_result", "tool_use_id": "c1",
+                     "content": [{"type": "text", "text": None}]},
+                    {"type": "text", "text": None}]}]
+    rendered = json.dumps(llm.to_chat_messages("s", messages))
+    assert "None" not in rendered and "null" not in rendered.replace('"content": null', "")
+
+
+def test_a_gemini_text_part_of_none_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = _client_with(monkeypatch, "gemini", {
+        "candidates": [{"content": {"role": "model", "parts": [{"text": None}, {"text": "ok"}]},
+                        "finishReason": "STOP"}],
+        "usageMetadata": _COUNTS["usageMetadata"]})
+    assert client.complete(system="s", user="u", max_tokens=64).text == "ok"
+
+
+def test_gemini_calls_without_an_id_get_ids_unique_across_turns(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = _client_with(monkeypatch, "gemini", {
+        "candidates": [{"content": {"role": "model", "parts": [
+            {"functionCall": {"name": "run_python", "args": TOOL_INPUT}}]},
+            "finishReason": "STOP"}],
+        "usageMetadata": _COUNTS["usageMetadata"]})
+    ids = [call.id for _ in range(3)
+           for call in client.converse(system="s", messages=[{"role": "user", "content": "u"}],
+                                       tools=[TOOL], max_tokens=64, allow_tools=True).calls]
+    assert len(ids) == 3 and len(set(ids)) == 3
+
+
+def test_gemini_count_without_a_total_falls_back_to_a_bound(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    client, _ = _client_with(monkeypatch, "gemini", {})
+    counted = client.count_input(system="s" * 500, messages=[{"role": "user", "content": "u"}],
+                                 tools=[TOOL])
+    assert counted >= 500
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_http_transport_retries_a_busy_or_failing_provider(
+        monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    import requests
+
+    answers = [SimpleNamespace(status_code=status, text="busy", headers={"Retry-After": "2"},
+                               json=lambda: {}),
+               SimpleNamespace(status_code=200, text="{}", headers={},
+                               json=lambda: {"ok": True})]
+    slept: list[float] = []
+    monkeypatch.setattr(requests, "request", lambda *a, **k: answers.pop(0))
+    monkeypatch.setattr(llm, "_sleep", slept.append)
+    assert llm._http_transport("POST", "https://api.example/v1", {}, {}, 30.0) == {"ok": True}
+    assert slept == [2.0]
+
+
+def test_http_transport_gives_up_after_its_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    import requests
+
+    calls: list[int] = []
+
+    def busy(*a: Any, **k: Any) -> SimpleNamespace:
+        calls.append(1)
+        return SimpleNamespace(status_code=503, text="down", headers={}, json=lambda: {})
+
+    monkeypatch.setattr(requests, "request", busy)
+    monkeypatch.setattr(llm, "_sleep", lambda s: None)
+    with pytest.raises(llm.ProviderHTTPError) as raised:
+        llm._http_transport("POST", "https://api.example/v1", {}, {}, 30.0)
+    assert raised.value.status_code == 503 and len(calls) == llm.HTTP_ATTEMPTS
+    assert llm.refused_before_billing(raised.value)
+
+
+def test_gemini_malformed_prompt_feedback_is_charged_as_failed_call(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-281: promptFeedback parsing runs inside _turn's try block so a
+    # non-dict promptFeedback still charges worst-case cost via LLMCallFailed.
+    client, _ = _client_with(monkeypatch, "gemini", {"promptFeedback": "blocked"})
+    with pytest.raises(llm.LLMCallFailed) as caught:
+        client.complete(system="s", user="u", max_tokens=64)
+    assert caught.value.cost_usd > 0

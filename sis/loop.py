@@ -621,6 +621,26 @@ def canary_in_flight(deployment: Mapping[str, Any]) -> str | None:
     return str(green) if green else None
 
 
+def holding_canary(deployment: Mapping[str, Any], running: str, *,
+                   per_contract: bool) -> str | None:
+    """The green version that holds a run of *running*, if any. Pure (OMNI-282).
+
+    :func:`canary_in_flight`, unless ``loop.hold_per_contract`` is on and the
+    canary waits on a PR of another contract: a surviving detached SelfModel
+    then still holds green for that contract, and a run of this one goes on as
+    a fresh process would. A canary whose PR's contract is unknown holds every
+    run (:func:`sis.feature.holds`).
+    """
+    from sis.feature import holds
+
+    green = canary_in_flight(deployment)
+    if green is None:
+        return None
+    pending = deployment.get("pending_contract")
+    return green if holds(None if pending is None else str(pending), running,
+                          per_contract=per_contract) else None
+
+
 def pending_merge(deployment: Mapping[str, Any]) -> str | None:
     """The PR whose merge would release the current canary, if any. Pure.
 
@@ -771,7 +791,8 @@ def serve(
         held_by = None
         if one_canary_in_flight and not breaker_open:
             deployment = ray.get(self_model.deployment.remote())
-            held_by = canary_in_flight(deployment)
+            held_by = holding_canary(deployment, org.running_contract(),
+                                     per_contract=bool(config.get("loop.hold_per_contract")))
             # Check for a human merge *before* deciding to hold, so the tick
             # that observes the merge is also the tick that may start the next
             # cycle — rather than idling one whole interval after the release.
@@ -790,7 +811,9 @@ def serve(
                           f"[sis] PR {pending} was {seen.get('reason')}: hold released",
                           flush=True)
                     store = episodic.get_episodic_store()
-                    org.record_decision(store, seen)
+                    # The agent's own merge, seen late, is still the agent's (OMNI-280).
+                    org.record_decision(store, seen,
+                                        merged_by=org.pending_merged_by(store, pending))
                     org.forget_pending_pr(store, pending)
                     if develop is not None and (
                             judged := org.apply_develop_judgment(handles, store, develop,

@@ -168,8 +168,15 @@ def reserved_usd(spec: Any, estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float
     backend, runs = str(config.get("proposer.backend")), int(config.get("proposer.workbench_runs"))
     if not workbench.applies(spec, backend, runs):
         return one_shot
+    # The workbench caps the proposer's own spend; the review after it is
+    # priced at the reviewer's model (OMNI-281). One with no price keeps the
+    # one-shot reservation: run_cycle refuses it before any spend (L25).
+    try:
+        reviewer = llm.configured_model(role="reviewer")
+    except (cost.UnpricedModel, ValueError):
+        return one_shot
     return max(one_shot, workbench_estimate_usd(
-        float(config.get("proposer.workbench_spend_usd")), llm.configured_model()))
+        float(config.get("proposer.workbench_spend_usd")), reviewer))
 
 
 def planned_estimate_usd(handles: dict[str, Any], contract_name: str | None = None,
@@ -250,8 +257,42 @@ def record_page_outcome(
         pass
 
 
-# The episodic-state key for a verified PR still awaiting a human (OMNI-126).
+# The episodic-state key for the verified PRs still awaiting a human
+# (OMNI-126): ``{"by_contract": {contract: record}}``, one per contract, so a
+# PR for one contract never replaces another's (OMNI-282). A record a
+# contract-less cycle left is kept under "".
 PENDING_PR_KEY = "pending_pr"
+
+
+def _pending_map(store: episodic.EpisodicStore) -> dict[str, dict[str, Any]]:
+    """Every remembered PR, by contract. Raises what ``load_state`` raises.
+
+    An older single record (``{"pr_id": ...}``, before OMNI-282) reads as the
+    one entry for its contract.
+    """
+    value = store.load_state(PENDING_PR_KEY) or {}
+    if value.get("pr_id"):
+        return {str(value.get("contract") or ""): dict(value)}
+    held = value.get("by_contract")
+    return {str(k): dict(v) for k, v in held.items()
+            if isinstance(v, dict) and v.get("pr_id")} if isinstance(held, dict) else {}
+
+
+def _save_pending_map(store: episodic.EpisodicStore,
+                      held: Mapping[str, Mapping[str, Any]]) -> None:
+    store.save_state(PENDING_PR_KEY, {"by_contract": {k: dict(v) for k, v in held.items()}})
+
+
+def remembered_prs(store: episodic.EpisodicStore) -> list[dict[str, Any]]:
+    """Every remembered PR still awaiting a human, oldest first. Raises what
+    ``load_state`` raises."""
+    return sorted(_pending_map(store).values(), key=lambda r: str(r.get("since", "")))
+
+
+def remembered_pr(store: episodic.EpisodicStore, pr_id: str) -> dict[str, Any] | None:
+    """The remembered record of *pr_id*, or None. Raises what ``load_state`` raises."""
+    return next((r for r in _pending_map(store).values()
+                 if str(r.get("pr_id")) == str(pr_id)), None)
 
 
 def _earlier_rejections(store: episodic.EpisodicStore) -> list[dict[str, Any]]:
@@ -313,7 +354,9 @@ def remember_pending_pr(
     if (record := pending_pr_record(result, repo=repo, now=now)) is None:
         return
     try:
-        store.save_state(PENDING_PR_KEY, record)
+        held = _pending_map(store)
+        held[str(record.get("contract") or "")] = record
+        _save_pending_map(store, held)
     except Exception as exc:  # noqa: BLE001 - like the brake state: loud, never fatal
         print(f"[sis] WARNING: pending PR {record['pr_id']} not persisted; a restart "
               f"will not wait for it: {exc}", file=sys.stderr)
@@ -322,12 +365,14 @@ def remember_pending_pr(
 def forget_pending_pr(store: episodic.EpisodicStore, pr_id: str) -> None:
     """Drop the remembered PR once a human has decided it. Never raises.
 
-    Only if it is *pr_id*: a stale caller must not clear a newer PR's hold.
+    Only if it is *pr_id*: a stale caller must not clear a newer PR's hold,
+    nor another contract's (OMNI-282).
     """
     try:
-        record = store.load_state(PENDING_PR_KEY)
-        if record and str(record.get("pr_id")) == str(pr_id):
-            store.save_state(PENDING_PR_KEY, {})
+        held = _pending_map(store)
+        kept = {k: r for k, r in held.items() if str(r.get("pr_id")) != str(pr_id)}
+        if kept != held:
+            _save_pending_map(store, kept)
     except Exception as exc:  # noqa: BLE001
         print(f"[sis] WARNING: resolved PR {pr_id} not forgotten; the next start "
               f"will check it again: {exc}", file=sys.stderr)
@@ -347,7 +392,18 @@ def merge_by_agent(
     returned dict is ``DevOps.observe_merge``'s answer plus ``merged_by``, so
     the loop can judge it on develop (OMNI-133). Never raises.
     """
-    if (pr_id := promotion.due(promotion.setting(), result)) is None:
+    mode = promotion.setting()
+    if (mode == "ai" and result.get("status") == promotion.VERIFIED
+            and result.get("pr_id") and result.get("review_approved") is True
+            and result.get("head_sha256") and result.get("target_path")
+            and promotion.self_reviewed(result)):
+        why = (f"its review was by the same model that wrote it ({result.get('review_model')}); "
+               "set reviewer.llm_model to another model")
+        print(f"[sis] PR {result['pr_id']} not merged by the agent; it waits for a human: {why}",
+              flush=True)
+        return {"pr": str(result["pr_id"]), "merged": False, "promoted": False,
+                "merged_by": None, "reason": why}
+    if (pr_id := promotion.due(mode, result)) is None:
         return None
     ws, devops = handles["Workspace"], handles["DevOps"]
     try:
@@ -366,11 +422,29 @@ def merge_by_agent(
         print(f"[sis] PR {pr_id} merged into develop by the agent; promotion not yet "
               f"observed: {exc}", flush=True)
         return {"pr": pr_id, "merged": True, "promoted": False, "merged_by": "agent"}
+    if not seen.get("merged"):
+        # GitHub can answer a read straight after the merge with the PR still
+        # open. The hold and the agent's mark stay; the loop's next poll
+        # observes the merge and records it as the agent's (OMNI-280).
+        print(f"[sis] PR {pr_id} merged into develop by the agent; the merge is not "
+              "visible yet, so the loop's next poll promotes it", flush=True)
+        return {**seen, "merged": True, "promoted": False, "merged_by": "agent"}
     record_decision(store, seen, merged_by="agent")
     forget_pending_pr(store, pr_id)
+    done = "promoted" if seen.get("promoted") else f"not promoted ({seen.get('reason')})"
     print(f"[sis] PR {pr_id} merged into develop by the agent "
-          f"({promotion.SETTING} ai): promoted", flush=True)
+          f"({promotion.SETTING} ai): {done}", flush=True)
     return {**seen, "merged_by": "agent"}
+
+
+def pending_merged_by(store: episodic.EpisodicStore, pr_id: str) -> str:
+    """Who merged *pr_id* as the remembered PR says: ``agent`` once the agent
+    noted its merge, else ``human``. Never raises."""
+    try:
+        record = remembered_pr(store, pr_id)
+    except Exception:  # noqa: BLE001 - attribution only; a human is the default
+        return "human"
+    return "agent" if record and record.get("merged_by") == "agent" else "human"
 
 
 def _mark_agent_merge(store: episodic.EpisodicStore, pr_id: str) -> None:
@@ -380,9 +454,11 @@ def _mark_agent_merge(store: episodic.EpisodicStore, pr_id: str) -> None:
     agent, not a human, as the one who merged (:func:`restore_pending_pr`).
     """
     try:
-        record = store.load_state(PENDING_PR_KEY)
-        if record and str(record.get("pr_id")) == str(pr_id):
-            store.save_state(PENDING_PR_KEY, {**record, "merged_by": "agent"})
+        held = _pending_map(store)
+        for key, record in held.items():
+            if str(record.get("pr_id")) == str(pr_id):
+                held[key] = {**record, "merged_by": "agent"}
+                _save_pending_map(store, held)
     except Exception as exc:  # noqa: BLE001
         print(f"[sis] WARNING: agent merge of PR {pr_id} not noted for a restart: {exc}",
               file=sys.stderr)
@@ -649,20 +725,25 @@ def running_contract() -> str:
 def restore_pending_pr(
     handles: Mapping[str, Any], store: episodic.EpisodicStore, *, repo: str | None
 ) -> str | None:
-    """Put back the hold the last process left, resolved against the PR as it is now.
+    """Put back the holds the last process left, resolved against each PR as it is now.
 
-    Returns the console line saying what happened, or None if there was
+    Returns the console lines saying what happened, or None if there was
     nothing to restore. Merged since → promoted; closed or gone → released;
     still open → held, so no cycle proposes the same change again (OMNI-126).
+    Each contract's PR is remembered on its own (OMNI-282).
     """
     if repo is None:
         return None
     try:
-        record = store.load_state(PENDING_PR_KEY)
+        records = remembered_prs(store)
     except episodic.StateUnreadable:
         return None  # the CEO has already booted with its breaker open over this file
-    if not record or not record.get("pr_id"):
-        return None
+    lines = [_restore_one(handles, store, record, repo=repo) for record in records]
+    return "\n".join(lines) if lines else None
+
+
+def _restore_one(handles: Mapping[str, Any], store: episodic.EpisodicStore,
+                 record: Mapping[str, Any], *, repo: str) -> str:
     pr_id, contract = str(record["pr_id"]), record.get("contract")
     label = f"PR {pr_id}" + (f" ({contract})" if contract else "")
     if record.get("repo") != repo:
@@ -670,14 +751,19 @@ def restore_pending_pr(
         return (f"[sis] forgot pending {label}: it is in {record.get('repo')}, "
                 f"this run uses {repo}")
     running = running_contract()
-    if not feature_mod.holds(None if contract is None else str(contract), running,
-                         per_contract=bool(config.get("loop.hold_per_contract"))):
+    per_contract = bool(config.get("loop.hold_per_contract"))
+    if not feature_mod.holds(None if not contract else str(contract), running,
+                         per_contract=per_contract):
         # Kept, not forgotten: a later run of its own contract restores it.
         return (f"[sis] {label} from the last run is not held: this run is for "
                 f"{running} (loop.hold_per_contract, OMNI-142)")
     try:
-        outcome = ray.get(handles["DevOps"].adopt_pending.remote(
-            pr_id, str(record["version"]), contract))
+        adopting = handles["DevOps"].adopt_pending
+        outcome = ray.get(
+            adopting.remote(pr_id, str(record["version"]), contract,
+                            running=running, per_contract=True)
+            if per_contract else
+            adopting.remote(pr_id, str(record["version"]), contract))
     except Exception as exc:  # noqa: BLE001 - an outage keeps the hold; it never releases it
         return (f"[sis] HOLDING for {label} from the last run: could not check it on "
                 f"{repo} ({exc}). No cycle starts until it can be checked.")
@@ -696,7 +782,7 @@ def restore_pending_pr(
 
 
 def hold_for_open_prs(
-    handles: Mapping[str, Any], store: episodic.EpisodicStore
+    handles: Mapping[str, Any], store: episodic.EpisodicStore, running: str | None = None
 ) -> tuple[bool, str | None]:
     """Whether a cycle must wait for a PR the VCS says is open: ``(hold, line)``.
 
@@ -710,13 +796,15 @@ def hold_for_open_prs(
     PR decided between the listing and the check releases as usual, but the
     hold stands while any other of the loop's PRs is still open; the next
     check adopts it. With ``loop.hold_per_contract`` on (OMNI-142), a PR for
-    another contract does not hold this run's.
+    another contract does not hold this run's. *running* is the contract this
+    run is for; None means :func:`running_contract` (OMNI-282).
     """
     per_contract = bool(config.get("loop.hold_per_contract"))
+    running = running or running_contract()
     try:
         # Off, asked exactly as before OMNI-142; on, for this run's contract only.
         asking = handles["DevOps"].adopt_open_pr
-        outcome = ray.get(asking.remote(running_contract(), True) if per_contract
+        outcome = ray.get(asking.remote(running, True) if per_contract
                           else asking.remote())
     except Exception as exc:  # noqa: BLE001 - an outage holds; it never lets a cycle through
         detail = " ".join(str(exc).split())[:200]
@@ -735,7 +823,7 @@ def hold_for_open_prs(
         forget_pending_pr(store, pr_id)
         return bool(others), f"[sis] PR {pr_id} was {outcome.get('reason')}: not held{also}"
     if outcome.get("promoted") or outcome.get("merged"):
-        record_decision(store, outcome)
+        record_decision(store, outcome, merged_by=pending_merged_by(store, pr_id))
         forget_pending_pr(store, pr_id)
         return bool(others), f"[sis] PR {pr_id} was merged: promoted; cycles build on it{also}"
     return True, (f"[sis] HOLDING: PR {pr_id} is open and awaits a human merge or close"
@@ -1540,6 +1628,8 @@ def run_cycle(
             "candidate_sha": impl.get("candidate_sha"),
             # The reviewed head an 'ai' promotion is pinned to (OMNI-132).
             "review_approved": impl.get("review_approved") is True,
+            "proposer_model": impl.get("model"),
+            "review_model": impl.get("review_model"),
             "head_sha256": impl.get("head_sha256"),
             "target_path": impl.get("target_path"),
             "baseline_latency": impl["baseline"],

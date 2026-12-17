@@ -177,7 +177,12 @@ touch the code a rule is about. History (what changed when) belongs in
     unchanged; a refused request (HTTP status ≥ 400) re-raised uncharged; a
     call lost after sending raised as `LLMCallFailed` with its worst case; an
     answer whose counts cannot price it charged its worst case, with a
-    warning and no usage; a free `check()`; and an unpriced model refused before any call.
+    warning and no usage; tool calls it cannot read still charged
+    (`LLMCallFailed` with the turn's cost); no tool fields sent when there are
+    no tools; a free `check()`; and an unpriced model refused before any call.
+    `_http_transport` asks a 429 or 5xx provider again (`HTTP_ATTEMPTS` in all,
+    honouring a capped `Retry-After`), and a Gemini prompt blocked before any
+    candidate is a `refusal` (OMNI-281).
   - Shipped: `anthropic` (the SDK); `gemini`, Google's Gemini API
     (`generateContent`, `adapters.gemini_base_url`): thinking tokens count as
     output, function calls go back with their thought signature, and
@@ -488,7 +493,7 @@ touch the code a rule is about. History (what changed when) belongs in
     may run code, the spend limit must hold for that turn and an answer after
     it at their worst (input at the cache-write rate, output at its limit), or
     the turn may only answer; so the cycle reserves the spend limit plus a
-    review (`org.workbench_estimate_usd`), and a cut-off answer's retry
+    review at the reviewer's model's price (`org.workbench_estimate_usd`), and a cut-off answer's retry
     reserves the same. Every turn's cost is added as soon as it is known, so
     a later turn that raises loses none of it. A turn cut off mid-way is
     discarded and the model told. `proposer.workbench_runs=0` keeps the
@@ -634,8 +639,12 @@ touch the code a rule is about. History (what changed when) belongs in
   merge as it would a human's (episodic `agent_merged`). Every adapter
   re-checks: base is the configured base and never `main`/`master`, a loop
   `feature/` branch in the same repo, only the target file changed, the head
-  file hashes to the reviewed version, merge pinned to that head commit. A
-  refusal leaves the PR for a human. Releases to `main` stay human-only.
+  file hashes to the reviewed version, merge pinned to that head commit, and
+  the head re-read after those checks (a head that moved is refused). A review
+  by the proposer's own model never qualifies: the PR waits for a human. A
+  merge GitHub does not show yet keeps the hold, and the loop's next poll
+  promotes it and records it as the agent's. A refusal leaves the PR for a
+  human. Releases to `main` stay human-only.
 - Hard LLM spend cap + cost-per-accepted-improvement SLO + circuit breaker (CEO brakes).
   **Brake state fails closed** (OMNI-61): written atomically (`sis/atomic.py`);
   a state file that exists but cannot be read boots the CEO with the breaker
@@ -953,11 +962,14 @@ in `CHANGELOG.md`):
 - **Holds per contract, off by default** (OMNI-142, `loop.hold_per_contract`,
   strict). On, a PR holds only runs of its own contract (`feature.holds`),
   read from its title; one whose title names no registered contract still
-  holds every run. A process runs one contract (`contracts.default`) and one
-  loop runs per box, so the green slot and the pending PR stay single: a run
-  of B neither adopts nor restores A's PR, and a remembered PR for A is kept
-  for A's next run (the VCS listing adopts it then if a later record replaced
-  it). Off, every open `feature/` PR holds every run, as above.
+  holds every run. A process runs one contract (`contracts.default`, or
+  `main.py`'s contract) and one loop runs per box, so the green slot stays
+  single, but the episodic state remembers one pending PR per contract
+  (OMNI-282): a run of B neither adopts nor restores A's PR, and A's record,
+  merged or closed meanwhile, is still there for A's next run. A green canary
+  that a surviving detached cluster still holds for A's PR does not hold a run
+  of B (`loop.holding_canary`); B's canary then takes green as a fresh process
+  would. Off, every open `feature/` PR holds every run, as above.
 - **It closes a PR it did not verify** (OMNI-70): a cycle that ends
   `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
   PR with a comment giving the outcome (`org.close_unverified_pr`,

@@ -321,3 +321,48 @@ def test_promotion_serves_what_was_merged_when_the_pr_changed_after_its_canary(h
     provenance = ray.get(handles["SelfModel"].provenance.remote())
     assert any(e["kind"] == "promoted_not_canaried" and e["detail"]["pr"] == pr.id
                for e in provenance)
+
+
+def test_a_merged_file_github_cannot_read_back_is_promoted_with_a_warning(handles) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-284: a 404 for the merged file (deleted, or the Contents API
+    # lagging) read as the in-memory "nothing kept" and promoted silently.
+    from sis.roles import _version_for
+
+    canaried = "def sort_numbers(values):\n    return sorted(values)\n"
+    pr = _open_pr(handles, "feature/merged-file-unread", canaried)
+    version = _version_for(pr)
+
+    def stage(devops, pr_id, version, source):  # type: ignore[no-untyped-def]
+        devops._cloud_for(devops._contract_for_live_pr(pr_id)).deploy_canary(
+            version, source=source)
+        devops._pr_backend[pr_id] = "serve"
+
+    def merge_unread(ws, pid):  # type: ignore[no-untyped-def]
+        ws.vcs.keeps_base_branch = True    # as GitHub: "" means a 404
+        ws.vcs.simulate_human_merge(pid)
+
+    ray.get(handles["DevOps"].__ray_call__.remote(stage, pr.id, version, canaried))
+    ray.get(handles["Workspace"].__ray_call__.remote(merge_unread, pr.id))
+    try:
+        outcome = ray.get(handles["DevOps"].observe_merge.remote(pr.id))
+    finally:
+        ray.get(handles["Workspace"].__ray_call__.remote(
+            lambda ws: ws.vcs.__dict__.pop("keeps_base_branch", None)))
+
+    assert outcome["promoted"] is True
+    assert "could not be read back" in outcome["unverified"]
+    provenance = ray.get(handles["SelfModel"].provenance.remote())
+    assert any(e["kind"] == "promoted_unverified" and e["detail"]["pr"] == pr.id
+               for e in provenance)
+
+
+def test_a_release_on_the_legacy_path_says_so_in_its_result(handles) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-284: _release dropped retire_canary's answer, so a closed PR this
+    # DevOps did not canary (restarted) left "fallback" out of observe_merge.
+    assert ray.get(handles["DevOps"].__ray_call__.remote(lambda d: bool(d._serve_clouds)))
+
+    outcome = ray.get(handles["DevOps"].__ray_call__.remote(
+        lambda d: d._release("PR-404", "feature/closed@404", "closed without merging")))
+
+    assert outcome["released"] is True
+    assert "was not canaried by this DevOps" in outcome["fallback"]

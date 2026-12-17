@@ -180,6 +180,11 @@ class Workspace:
     def live_target_source(self, path: str) -> str:
         return self.vcs.live_target_source(path)
 
+    def reads_base_branch(self) -> bool:
+        """Whether ``live_target_source`` reads a real base branch: then its ""
+        means the file is absent there, not that nothing is kept (OMNI-284)."""
+        return bool(getattr(self.vcs, "keeps_base_branch", True))
+
     def write_file(self, branch: str, path: str, content: str, message: str) -> None:
         self.vcs.write_file(branch, path, content, message)
 

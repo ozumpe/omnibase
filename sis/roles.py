@@ -1230,7 +1230,8 @@ class SWE(Role):
                 "contract": spec.name, "model": model, "review": verdict.summary(),
                 # What an 'ai' promotion is pinned to (OMNI-132): the reviewed
                 # head and the one file its PR may change.
-                "review_approved": True, "head_sha256": promotion.content_sha256(head),
+                "review_approved": True, "review_model": verdict.model,
+                "head_sha256": promotion.content_sha256(head),
                 "target_path": spec.target_path}
 
     def _review_rejected(
@@ -1649,11 +1650,13 @@ class DevOps(Role):
 
         **This never merges and never decides to promote.** It reads the PR
         back from the version-control port and does nothing at all unless
-        ``merged`` is already true. Since ``merge_pr()`` raises
-        ``RequiresHumanApproval`` in every adapter, the agent cannot make that
-        true — so the only thing this does is *apply* a decision a human
-        already made, which is what closes the loop the design always described
-        (docs/SERVE_CANARY.md, "nothing calls promote() today").
+        ``merged`` is already true. ``merge_pr()`` raises
+        ``RequiresHumanApproval`` in every adapter, and the one merge-shaped
+        port method, ``merge_feature_pr``, acts only under
+        ``policy.feature_promotion: ai`` and only into develop — so this only
+        *applies* a merge someone already made, which closes the loop the
+        design always described (docs/SERVE_CANARY.md, "nothing calls
+        promote() today").
 
         Idempotent: promoting an already-live version is a no-op, so a poll that
         fires twice on the same merge does not double-promote or double-record.
@@ -1683,8 +1686,9 @@ class DevOps(Role):
 
         backend, fallback = self._route(pr_id, version)
         not_canaried: str | None = None
+        unverified: str | None = None
         if backend == "serve":
-            from sis.serve_cloud import promotion_source
+            from sis.serve_cloud import promotion_source, unread_merge
 
             spec = self._contract_for_live_pr(pr_id)
             cloud = self._cloud_for(spec)
@@ -1693,9 +1697,17 @@ class DevOps(Role):
                         "promoted": False, "reason": "already live"}
             # What a human merged, not what was canaried, if the PR changed
             # in between (L31).
-            source, not_canaried = promotion_source(
-                cloud.green_source or "", self._merged_target_source(spec.target_path))
+            merged_text = self._merged_target_source(spec.target_path)
+            source, not_canaried = promotion_source(cloud.green_source or "", merged_text)
+            unverified = unread_merge(
+                merged_text, readable=bool(ray.get(self._ws.reads_base_branch.remote())))
             record = cloud.promote(version, source=source)
+            if unverified:
+                ray.get(self._sm.record.remote("promoted_unverified", version,
+                                               pr=pr_id, reason=unverified))
+                ray.get(self._ws.emit.remote("promoted_unverified", pr_id=pr_id,
+                                             version=version, reason=unverified))
+                print(f"[sis] WARNING: PR {pr_id}: {unverified}", file=sys.stderr, flush=True)
             if not_canaried:
                 ray.get(self._sm.record.remote("promoted_not_canaried", version,
                                                pr=pr_id, reason=not_canaried))
@@ -1726,7 +1738,8 @@ class DevOps(Role):
                 "slot": record.slot, "live": record.live,
                 "contract": merged.name if merged else None,
                 **({"fallback": fallback} if fallback else {}),
-                **({"not_canaried": not_canaried} if not_canaried else {})}
+                **({"not_canaried": not_canaried} if not_canaried else {}),
+                **({"unverified": unverified} if unverified else {})}
 
     def _release(self, pr_id: str, version: str | None, why: str) -> dict[str, Any]:
         """A human declined *pr_id* (or it is gone): retire its canary, free green.
@@ -1734,8 +1747,9 @@ class DevOps(Role):
         Before OMNI-57 nothing did this, so a closed PR held the canary, and
         under ``loop.serve`` the whole loop, forever.
         """
+        retired: dict[str, Any] = {}
         if version is not None:
-            self.retire_canary(version, pr_id)
+            retired = self.retire_canary(version, pr_id)
         else:  # nothing deployed to retire, but the hold itself must go
             ray.get(self._sm.set_slot.remote("green", None))
             ray.get(self._sm.set_pending_pr.remote(None))
@@ -1744,11 +1758,15 @@ class DevOps(Role):
         # human decision says which target it was about (OMNI-57, OMNI-121).
         spec: contract.OptimizationContract | None = ray.get(
             self._sm.contract_for_pr.remote(pr_id))
+        # A legacy-path fallback is reported here as on promotion (OMNI-284).
+        fallback = retired.get("fallback")
         return {"pr": pr_id, "version": version, "merged": False, "promoted": False,
-                "released": True, "reason": why, "contract": spec.name if spec else None}
+                "released": True, "reason": why, "contract": spec.name if spec else None,
+                **({"fallback": fallback} if fallback else {})}
 
     def adopt_pending(
-        self, pr_id: str, version: str, contract_name: str | None = None
+        self, pr_id: str, version: str, contract_name: str | None = None,
+        *, running: str | None = None, per_contract: bool = False,
     ) -> dict[str, Any]:
         """Put back a hold a previous process left, then resolve it (OMNI-126).
 
@@ -1765,13 +1783,17 @@ class DevOps(Role):
         check itself fails (an outage) the hold is already in place: failing
         closed, as the brake state does (OMNI-61).
 
-        A green slot already held by a *different* PR is left alone: a
-        surviving detached SelfModel knows better than a file does.
+        A green slot already held by a *different* PR is left alone unless
+        *per_contract* is set and the held PR is for another contract than
+        *running* (OMNI-282).
         """
         held = ray.get(self._sm.deployment.remote())
         if held["pending_pr"] not in (None, pr_id):
-            return {"pr": pr_id, "version": version, "adopted": False,
-                    "reason": f"green is already held for PR {held['pending_pr']}"}
+            held_blocks = running is None or feature_mod.holds(
+                held.get("pending_contract"), running, per_contract=per_contract)
+            if held_blocks:
+                return {"pr": pr_id, "version": version, "adopted": False,
+                        "reason": f"green is already held for PR {held['pending_pr']}"}
         if contract_name:
             ray.get(self._sm.set_pr_contract.remote(pr_id, contract_name))
         ray.get(self._sm.set_slot.remote("green", version))
@@ -1790,7 +1812,9 @@ class DevOps(Role):
         cycle. A PR its own cycle did not verify is closed by that cycle
         (``org.close_unverified_pr``); one whose close failed ends here too.
 
-        None when something is already held, or nothing of the loop's is open.
+        None when green is already held for this run (a PR of another contract
+        does not hold it under *per_contract*, OMNI-282), or nothing of the
+        loop's is open.
         Otherwise :meth:`adopt_pending`'s outcome, plus ``open``: every such PR,
         oldest first. The next one is adopted once this one is decided. A
         failure to list raises, so the caller never reads "could not ask" as
@@ -1798,7 +1822,9 @@ class DevOps(Role):
         OMNI-142, passed in: settings do not reach an actor), only the PRs
         that hold a run of *running* count (:func:`feature.holds`).
         """
-        if ray.get(self._sm.deployment.remote())["pending_pr"] is not None:
+        held = ray.get(self._sm.deployment.remote())
+        if held["pending_pr"] is not None and (running is None or feature_mod.holds(
+                held.get("pending_contract"), running, per_contract=per_contract)):
             return None
         waiting = feature_mod.awaiting_decision(ray.get(self._ws.open_prs.remote()))
         known = [c.name for c in contract.REGISTERED_CONTRACTS]
@@ -1808,7 +1834,8 @@ class DevOps(Role):
             return None
         pr = waiting[0]
         outcome = self.adopt_pending(
-            pr.id, _version_for(pr), feature_mod.contract_from_title(pr.title, known))
+            pr.id, _version_for(pr), feature_mod.contract_from_title(pr.title, known),
+            running=running, per_contract=per_contract)
         return {**outcome, "open": [p.id for p in waiting]}
 
     def retire_canary(self, version: str, pr_id: str | None = None) -> dict[str, Any]:
