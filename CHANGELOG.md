@@ -13,6 +13,20 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+## v0.11.0 — 2026-12-17
+
+Last batch of the hardening cycle (epic OMNI-233), cut before the 2026-12-17
+Thursday AWS run so it soaks on the box. New, all off by default: the loop
+can approve a verified feature into develop by AI (OMNI-132), size a feature
+by itself (OMNI-134) and hold a PR to its contract (OMNI-142); any model from
+any provider with an adapter (Anthropic, Gemini, OpenAI-compatible) can sit
+behind the LLM port (OMNI-275). Fixes: the Serve canary Lows (OMNI-72, 74,
+75, 76, 77), the docker sandbox image (OMNI-83), the AWS runner's SIGTERM
+handling (OMNI-266, OMNI-283), unmetered answers charged their worst case
+(OMNI-276), and review findings on AI merge, the LLM port, the canary router
+and test secrets (OMNI-277..282, OMNI-284), plus KNOWN_ISSUES bookkeeping
+(OMNI-85/86).
+
 - OMNI-280 (M52): AI promotion follow-ups. A merge GitHub did not show yet
   was recorded as not merged and dropped the hold; it now stays held and the
   loop's next poll promotes it, recorded as the agent's merge. A review by the
