@@ -18,13 +18,15 @@ _INNER = "OMNI59_INNER_RUN"
 
 def test_scrub_removes_sis_settings_and_credentials_and_nothing_else() -> None:
     env = {"SIS_ADAPTERS": "real", "SIS_ATLASSIAN_API_TOKEN": "t",
-           "ANTHROPIC_API_KEY": "sk", "AWS_SECRET_ACCESS_KEY": "s",
+           "ANTHROPIC_API_KEY": "sk", "OPENAI_API_KEY": "sk-o", "GEMINI_API_KEY": "gk",
+           "AWS_SECRET_ACCESS_KEY": "s",
            "PATH": "/bin", "HOME": "/h", "XSIS_ADAPTERS": "x"}
     removed = scrub_environment(env)
     assert env == {"PATH": "/bin", "HOME": "/h", "XSIS_ADAPTERS": "x"}
     assert removed == {"SIS_ADAPTERS": "real", "SIS_ATLASSIAN_API_TOKEN": "t",
-                       "ANTHROPIC_API_KEY": "sk", "AWS_SECRET_ACCESS_KEY": "s"}
-    assert "ANTHROPIC_API_KEY" in SCRUBBED_NAMES
+                       "ANTHROPIC_API_KEY": "sk", "OPENAI_API_KEY": "sk-o",
+                       "GEMINI_API_KEY": "gk", "AWS_SECRET_ACCESS_KEY": "s"}
+    assert {"ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"} <= SCRUBBED_NAMES
 
 
 @pytest.mark.skipif(os.environ.get(_INNER) != "1", reason="run by the test below")

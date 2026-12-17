@@ -721,6 +721,7 @@ class GeminiClient:
             candidates = data.get("candidates") or [{}]
             candidate = candidates[0]
             parts = list((candidate.get("content") or {}).get("parts") or [])
+            blocked = (data.get("promptFeedback") or {}).get("blockReason")
             usage = data.get("usageMetadata") or {}
             output = int(usage.get("candidatesTokenCount") or 0) + int(
                 usage.get("thoughtsTokenCount") or 0)
@@ -735,7 +736,6 @@ class GeminiClient:
                 f"{exc}); charged its worst case, ${worst:.4f}",
                 cost_usd=worst, model=self.model) from exc
         finish = candidate.get("finishReason")
-        blocked = (data.get("promptFeedback") or {}).get("blockReason")
         calls = any(isinstance(p, dict) and "functionCall" in p for p in parts)
         stop = ("refusal" if blocked and not data.get("candidates")
                 else "tool_use" if calls and finish in (None, "STOP")

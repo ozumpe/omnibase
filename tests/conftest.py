@@ -33,10 +33,10 @@ import pytest
 # Everything the engine reads as configuration or a credential: every SIS_*
 # name (config keys and EnvSecretSource's credentials alike).
 SCRUBBED_PREFIXES = ("SIS_",)
-# Credentials read outside that prefix: the Anthropic SDK reads its key from
-# the environment (sis/llm.py), boto3 its AWS credentials and profile.
+# Credentials read outside that prefix: provider SDKs/clients read their keys
+# from the environment (sis/llm.py), boto3 its AWS credentials and profile.
 SCRUBBED_NAMES = frozenset({
-    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY",
     "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_PROFILE",
 })
 
@@ -74,6 +74,8 @@ def real_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
     environment, so pass per-test configuration as an argument, as everywhere
     else. Restored when the test ends.
     """
+    if "SIS_SECRETS_FILE" not in SCRUBBED_FROM_SHELL:
+        monkeypatch.delenv("SIS_SECRETS_FILE", raising=False)
     for name, value in SCRUBBED_FROM_SHELL.items():
         monkeypatch.setenv(name, value)
     yield dict(SCRUBBED_FROM_SHELL)
@@ -84,6 +86,9 @@ def real_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, str]]:
 # leak a tripped breaker from one test into another). Tests that exercise a real
 # backend construct it directly on a tmp path or set SIS_EPISODIC_STORE themselves.
 os.environ.setdefault("SIS_EPISODIC_STORE", "none")
+# Point away from any local secrets.local.yml so developer credentials on disk
+# never leak into unit tests (OMNI-281); real_env restores the shell's default.
+os.environ.setdefault("SIS_SECRETS_FILE", os.devnull + ".nonexistent")
 
 # One accepted step per feature: a cycle that passes opens its PR at once, the
 # behaviour every cycle test before OMNI-130 was written against. The

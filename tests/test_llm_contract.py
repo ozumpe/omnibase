@@ -701,3 +701,13 @@ def test_http_transport_gives_up_after_its_retries(monkeypatch: pytest.MonkeyPat
         llm._http_transport("POST", "https://api.example/v1", {}, {}, 30.0)
     assert raised.value.status_code == 503 and len(calls) == llm.HTTP_ATTEMPTS
     assert llm.refused_before_billing(raised.value)
+
+
+def test_gemini_malformed_prompt_feedback_is_charged_as_failed_call(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-281: promptFeedback parsing runs inside _turn's try block so a
+    # non-dict promptFeedback still charges worst-case cost via LLMCallFailed.
+    client, _ = _client_with(monkeypatch, "gemini", {"promptFeedback": "blocked"})
+    with pytest.raises(llm.LLMCallFailed) as caught:
+        client.complete(system="s", user="u", max_tokens=64)
+    assert caught.value.cost_usd > 0
