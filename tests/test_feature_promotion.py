@@ -285,3 +285,38 @@ def test_github_refuses_when_the_head_moves_while_its_files_are_read(ai: None) -
     with pytest.raises(RequiresHumanApproval, match="moved"):
         gh.merge_feature_pr("7", path=TARGET, sha256=SHA)
     assert not _puts(http)
+
+
+def test_github_refuses_when_the_base_changes_while_its_files_are_read(ai: None) -> None:
+    # OMNI-280: retargeting the base branch (e.g. develop -> main) leaves head.sha
+    # unchanged, so the second PR read must also verify base.ref.
+    gh, http = _github()
+    bases = iter(["develop", "main"])
+    get = http.get
+
+    def retargeting(url: str, params: Any = None) -> _Resp:
+        response = get(url, params)
+        if url.endswith("/pulls/7"):
+            payload = dict(response.json())
+            payload["base"] = {"ref": next(bases, "main")}
+            return _Resp(payload)
+        return response
+
+    http.get = retargeting  # type: ignore[method-assign]
+    with pytest.raises(RequiresHumanApproval, match="base changed"):
+        gh.merge_feature_pr("7", path=TARGET, sha256=SHA)
+    assert not _puts(http)
+
+
+@pytest.mark.parametrize("status", ["qa_rejected", "canary_rejected"])
+def test_rejected_self_reviewed_cycle_does_not_emit_agent_merge_refusal(
+    ai: None, tmp_path: Path, status: str, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # OMNI-280: merge_by_agent must return None for non-VERIFIED cycles even if
+    # proposer_model == review_model and pr_id is present.
+    from sis import episodic, org
+
+    store = episodic.JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    rejected = _verified(status=status, proposer_model="m-1", review_model="m-1")
+    assert org.merge_by_agent({}, store, rejected) is None
+    assert capsys.readouterr().out == ""

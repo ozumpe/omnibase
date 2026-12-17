@@ -393,7 +393,10 @@ def merge_by_agent(
     the loop can judge it on develop (OMNI-133). Never raises.
     """
     mode = promotion.setting()
-    if mode == "ai" and result.get("pr_id") and promotion.self_reviewed(result):
+    if (mode == "ai" and result.get("status") == promotion.VERIFIED
+            and result.get("pr_id") and result.get("review_approved") is True
+            and result.get("head_sha256") and result.get("target_path")
+            and promotion.self_reviewed(result)):
         why = (f"its review was by the same model that wrote it ({result.get('review_model')}); "
                "set reviewer.llm_model to another model")
         print(f"[sis] PR {result['pr_id']} not merged by the agent; it waits for a human: {why}",

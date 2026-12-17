@@ -736,6 +736,7 @@ class GitHubVersionControl:
         if response.status_code == 404:
             raise PullRequestNotFound(f"{self._s.owner}/{self._s.repo} has no PR #{pr_id}")
         data = _json(response)
+        base = str(cast("dict[str, Any]", data["base"])["ref"])
         head = cast("dict[str, Any]", data["head"])
         head_sha = str(head["sha"])
         pr = PullRequest(id=str(data["number"]), branch=str(head["ref"]),
@@ -753,18 +754,24 @@ class GitHubVersionControl:
             status = entry.get("status")
             if status is not None and status not in {"added", "modified"}:
                 changed.append(f"{filename} ({status})")
-        # The file list is not pinned to a commit: the head is read again, and a
-        # head that moved meanwhile is refused (OMNI-280). The merge below is
-        # pinned to head_sha, so a later move fails it on GitHub's side.
-        again = cast("dict[str, Any]", _json(self._http.get(self._api(f"/pulls/{pr_id}")))["head"])
-        if str(again["sha"]) != head_sha:
+        # The file list is not pinned to a commit: the PR is read again, and a
+        # head or base that changed meanwhile is refused (OMNI-280). The merge
+        # below is pinned to head_sha, so a later move fails on GitHub's side.
+        again_data = _json(self._http.get(self._api(f"/pulls/{pr_id}")))
+        again_head = cast("dict[str, Any]", again_data["head"])
+        again_base = str(cast("dict[str, Any]", again_data["base"])["ref"])
+        if str(again_head["sha"]) != head_sha:
             raise RequiresHumanApproval(
-                f"PR #{pr_id}'s head moved from {head_sha} to {again['sha']} while it was "
+                f"PR #{pr_id}'s head moved from {head_sha} to {again_head['sha']} while it was "
+                "checked; it waits for a human")
+        if again_base != base:
+            raise RequiresHumanApproval(
+                f"PR #{pr_id}'s base changed from {base!r} to {again_base!r} while it was "
                 "checked; it waits for a human")
         # The file at the head *commit*, not the branch: the merge below is
         # pinned to that commit, so what was hashed is what merges (OMNI-132).
         promotion.require_ai_merge(
-            pr, base=str(cast("dict[str, Any]", data["base"])["ref"]),
+            pr, base=base,
             configured_base=self._s.default_base,
             head_source=self._get_file(head_sha, path), path=path, sha256=sha256,
             changed=sorted(changed),
