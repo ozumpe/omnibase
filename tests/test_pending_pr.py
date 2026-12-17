@@ -371,7 +371,8 @@ def test_a_remembered_pr_that_holds_is_restored(
     monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", per_contract)
     adopted: list[str] = []
 
-    def adopt_pending(pr_id: str, version: str, contract: str | None) -> dict[str, Any]:
+    def adopt_pending(pr_id: str, version: str, contract: str | None,
+                      **_kw: Any) -> dict[str, Any]:
         adopted.append(pr_id)
         return {"adopted": True, "pr": pr_id}
 
@@ -421,7 +422,8 @@ def test_each_contracts_remembered_pr_is_restored_on_its_own(
     monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
     adopted: list[str] = []
 
-    def adopt_pending(pr_id: str, version: str, contract: str | None) -> dict[str, Any]:
+    def adopt_pending(pr_id: str, version: str, contract: str | None,
+                      **_kw: Any) -> dict[str, Any]:
         adopted.append(pr_id)
         return {"adopted": True, "pr": pr_id}
 
@@ -463,6 +465,7 @@ def _deployment(pending_contract: str | None) -> dict[str, Any]:
     (True, "sort", False),              # on: another contract's canary does not hold
     (True, "sum_of_divisors", True),    # on: its own
     (True, None, True),                 # on: an unknown contract holds every run
+    (True, "", True),                   # on: empty contract fails closed
     (False, "sort", True),              # off: as before
 ])
 def test_a_surviving_canary_holds_only_the_runs_it_should(
@@ -471,3 +474,88 @@ def test_a_surviving_canary_holds_only_the_runs_it_should(
     deployment = _deployment(pending)
     held = loop.holding_canary(deployment, "sum_of_divisors", per_contract=per_contract)
     assert held == ("feature/story-58@11" if holds else None)
+
+
+def test_devops_adopts_another_contracts_pr_on_a_surviving_cluster(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-282: with loop.hold_per_contract on, a detached cluster still holding
+    # contract A's PR must not block adopting contract B's PR via adopt_open_pr
+    # or adopt_pending. Off (or same/unknown contract), green stays untouched.
+    from sis import roles
+    from sis.adapters import InMemoryCloud, InMemoryTelemetry, InMemoryVersionControl
+
+    def _remote_proxy(obj: Any) -> Any:
+        class _Proxy:
+            def __getattr__(self, name: str) -> Any:
+                attr = getattr(obj, name)
+                return types.SimpleNamespace(remote=attr)
+        return _Proxy()
+
+    sm = SelfModel.__ray_actor_class__()  # type: ignore[attr-defined]
+    tel = InMemoryTelemetry()
+    vcs = InMemoryVersionControl(tel, default_base="develop")
+    cloud = InMemoryCloud(tel)
+
+    class _WS:
+        def open_prs(self) -> list[Any]:
+            return vcs.open_prs()
+
+        def get_pr(self, pr_id: str, path: str | None = None) -> Any:
+            return vcs.get_pr(pr_id, path=path)
+
+        def emit(self, event: str, **fields: Any) -> None:
+            tel.emit(event, **fields)
+
+        def promote(self, version: str) -> Any:
+            return cloud.promote(version)
+
+        def live_version(self) -> str | None:
+            return cloud.live_version
+
+        def rollback(self, version: str) -> None:
+            cloud.rollback(version)
+
+        def reads_base_branch(self) -> bool:
+            return False
+
+        def live_target_source(self, path: str) -> str:
+            return ""
+
+    # Open PR-1 for contract A ("sort") and seed detached SelfModel holding it.
+    vcs.create_branch("feature/story-1", base="develop")
+    pr_a = vcs.open_pr("feature/story-1", "Optimise sort: 1 step (OMNI-1)",
+                       artifact="def f(): return 0\n", path="runtime/target.py")
+    sm.set_pr_contract(pr_a.id, "sort")
+    sm.set_slot("green", f"feature/story-1@{pr_a.id}")
+    sm.set_pending_pr(pr_a.id)
+
+    # Open PR-2 for contract B ("sum_of_divisors") on the VCS.
+    vcs.create_branch("feature/story-2", base="develop")
+    pr_b = vcs.open_pr("feature/story-2", "Optimise sum_of_divisors: 1 step (OMNI-2)",
+                       artifact="def f(): return 1\n", path="runtime/target.py")
+
+    devops = object.__new__(roles.DevOps.__ray_actor_class__)  # type: ignore[attr-defined]
+    devops.name, devops.role = "DevOps", "DevOps"
+    devops._ws = _remote_proxy(_WS())
+    devops._sm = _remote_proxy(sm)
+    devops._serve_clouds = {}
+    devops._pr_backend = {}
+    monkeypatch.setattr(roles.ray, "get", lambda ref: ref)
+
+    # Off: still refuses to take green from PR-1.
+    refused = devops.adopt_pending(pr_b.id, f"feature/story-2@{pr_b.id}", "sum_of_divisors",
+                                   running="sum_of_divisors", per_contract=False)
+    assert refused["adopted"] is False
+    assert sm.deployment()["pending_pr"] == pr_a.id
+
+    # On: adopt_open_pr adopts contract B's PR even though PR-1 is held for "sort".
+    adopted = devops.adopt_open_pr("sum_of_divisors", per_contract=True)
+    assert adopted is not None and adopted["adopted"] is True and adopted["pr"] == pr_b.id
+    assert sm.deployment()["pending_pr"] == pr_b.id
+    assert sm.deployment()["pending_contract"] == "sum_of_divisors"
+
+    # And once PR-B merges, observe_merge promotes it.
+    vcs.simulate_human_merge(pr_b.id)
+    merged = devops.observe_merge(pr_b.id)
+    assert merged["merged"] is True and merged["promoted"] is True

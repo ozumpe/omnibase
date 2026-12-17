@@ -1765,7 +1765,8 @@ class DevOps(Role):
                 **({"fallback": fallback} if fallback else {})}
 
     def adopt_pending(
-        self, pr_id: str, version: str, contract_name: str | None = None
+        self, pr_id: str, version: str, contract_name: str | None = None,
+        *, running: str | None = None, per_contract: bool = False,
     ) -> dict[str, Any]:
         """Put back a hold a previous process left, then resolve it (OMNI-126).
 
@@ -1782,13 +1783,17 @@ class DevOps(Role):
         check itself fails (an outage) the hold is already in place: failing
         closed, as the brake state does (OMNI-61).
 
-        A green slot already held by a *different* PR is left alone: a
-        surviving detached SelfModel knows better than a file does.
+        A green slot already held by a *different* PR is left alone unless
+        *per_contract* is set and the held PR is for another contract than
+        *running* (OMNI-282).
         """
         held = ray.get(self._sm.deployment.remote())
         if held["pending_pr"] not in (None, pr_id):
-            return {"pr": pr_id, "version": version, "adopted": False,
-                    "reason": f"green is already held for PR {held['pending_pr']}"}
+            held_blocks = running is None or feature_mod.holds(
+                held.get("pending_contract"), running, per_contract=per_contract)
+            if held_blocks:
+                return {"pr": pr_id, "version": version, "adopted": False,
+                        "reason": f"green is already held for PR {held['pending_pr']}"}
         if contract_name:
             ray.get(self._sm.set_pr_contract.remote(pr_id, contract_name))
         ray.get(self._sm.set_slot.remote("green", version))
@@ -1829,7 +1834,8 @@ class DevOps(Role):
             return None
         pr = waiting[0]
         outcome = self.adopt_pending(
-            pr.id, _version_for(pr), feature_mod.contract_from_title(pr.title, known))
+            pr.id, _version_for(pr), feature_mod.contract_from_title(pr.title, known),
+            running=running, per_contract=per_contract)
         return {**outcome, "open": [p.id for p in waiting]}
 
     def retire_canary(self, version: str, pr_id: str | None = None) -> dict[str, Any]:

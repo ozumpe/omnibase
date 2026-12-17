@@ -748,14 +748,19 @@ def _restore_one(handles: Mapping[str, Any], store: episodic.EpisodicStore,
         return (f"[sis] forgot pending {label}: it is in {record.get('repo')}, "
                 f"this run uses {repo}")
     running = running_contract()
-    if not feature_mod.holds(None if contract is None else str(contract), running,
-                         per_contract=bool(config.get("loop.hold_per_contract"))):
+    per_contract = bool(config.get("loop.hold_per_contract"))
+    if not feature_mod.holds(None if not contract else str(contract), running,
+                         per_contract=per_contract):
         # Kept, not forgotten: a later run of its own contract restores it.
         return (f"[sis] {label} from the last run is not held: this run is for "
                 f"{running} (loop.hold_per_contract, OMNI-142)")
     try:
-        outcome = ray.get(handles["DevOps"].adopt_pending.remote(
-            pr_id, str(record["version"]), contract))
+        adopting = handles["DevOps"].adopt_pending
+        outcome = ray.get(
+            adopting.remote(pr_id, str(record["version"]), contract,
+                            running=running, per_contract=True)
+            if per_contract else
+            adopting.remote(pr_id, str(record["version"]), contract))
     except Exception as exc:  # noqa: BLE001 - an outage keeps the hold; it never releases it
         return (f"[sis] HOLDING for {label} from the last run: could not check it on "
                 f"{repo} ({exc}). No cycle starts until it can be checked.")
