@@ -116,6 +116,14 @@ blue's answer: a paired comparison on the same request at the same moment, plus
 the agreement check, at double compute. `SPLIT` routes each request to one
 version; the agreement gate is skipped and `LiveSample.baseline_response` is
 `None`.
+Every call to green is bounded by the router's own `green_timeout_s`
+(`DEFAULT_GREEN_TIMEOUT_S` in `sis/serving.py`): a green call that outlives it
+counts as a green error, so a slow or hung candidate never holds a client
+longer than that. Green's replica gets the same bound (`invoke_within`) and
+kills its sandbox worker at it, so a hung call does not keep the worker, or
+the green calls queued behind it, until the worker's own timeout (OMNI-284).
+The bound must be positive and finite. Blue's calls have no router bound; the
+client's own timeout applies.
 
 ## The loop around it (`sis/loop.py`)
 
@@ -128,10 +136,28 @@ version; the agreement gate is skipped and `LiveSample.baseline_response` is
   cycle while green is occupied (`canary_in_flight`).
 - **Promotion follows an observed merge** (OMNI-15): on each held tick the loop
   reads the pending PR back (`DevOps.observe_merge`); merged, it promotes and
-  frees green; closed unmerged, it releases the hold. The agent cannot make a
-  merge: `merge_pr()` raises in every adapter and `Workspace` has no
-  merge-shaped method (`test_no_role_can_reach_a_merge_at_all`). Polling, not a
+  frees green; closed unmerged, it releases the hold. `merge_pr()` raises in
+  every adapter; `Workspace.merge_feature_pr`, its one merge-shaped method, acts
+  only when the host sets `policy.feature_promotion: ai`, and only into
+  `develop` (`test_no_role_can_reach_a_merge_at_all`). Polling, not a
   webhook: the loop already ticks, and a webhook needs an inbound endpoint.
+  Blue then serves what was merged, read back from the base branch, not the
+  source the canary was deployed with. When the two differ (the PR changed
+  after its canary started), the promotion reports `not_canaried`, records and
+  emits `promoted_not_canaried`, and prints a warning
+  (`serve_cloud.promotion_source`). When GitHub cannot read the merged file
+  back (a 404: deleted, or not visible yet), the canaried source is served as
+  before, but the promotion reports `unverified`, records and emits
+  `promoted_unverified`, and prints a warning (`serve_cloud.unread_merge`);
+  the in-memory adapter keeps no merged state, so its `""` stays quiet.
+- **A PR goes back to the backend it was canaried on.** DevOps remembers that
+  per PR in memory only, so a release that names no PR, or a call on a PR a
+  restarted DevOps never canaried, takes the legacy path. When a Serve canary
+  may hold it (one is up in this DevOps, or `canary.backend` is `serve`), that
+  is reported, not silent: a `fallback` reason in the result (a release's
+  too, OMNI-284), a
+  `canary_route_fallback` self-model record and event, and
+  a `[sis] WARNING` line (`roles.canary_route`). Check Serve by hand then.
 
 ## Not covered here
 

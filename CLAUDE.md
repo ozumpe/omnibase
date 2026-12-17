@@ -32,6 +32,7 @@ gauntlet → canary → human merge → promote/rollback → log → circuit bre
 - CEO/CTO/PM + SWE/QA/DevOps/Designer are Ray actors; `Workspace` and `SelfModel` hold shared state.
 - Actors coordinate through artifacts (Confluence, Jira, Git), not in-memory chat.
 - External systems sit behind ports in `sis/ports.py`, in-memory by default, real ones in `sis/adapters_real.py` (`SIS_ADAPTERS=real`): Document Store, Work Tracker, Version Control, Cloud, Telemetry, Notifier (SNS), Sensor.
+- **LLMs** go through the `sis/llm.py` port: any provider with an adapter (`anthropic`, `gemini`, `openai`-compatible), chosen per role (`proposer.*`, `reviewer.*`); a model without a price row in `sis/cost.py` is refused (OMNI-275).
 - **Sensor:** a `Reading` has a unit, `event_time` and `known_at`; every read names its `TimeAxis`. A replay never shows a value before its `known_at`.
 - **Sensor input is untrusted.** It enters only through `sensor_input.sanitise`; a real adapter builds no `Reading` itself.
 - `EIASensor` captures EIA's bulk file into an append-only trace (`scripts/capture_sensor.py`, `runtime/sensor_traces/eia.jsonl`).
@@ -60,12 +61,12 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pinned `gauntlet-requirements.txt`, and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, AI promotion, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pinned `gauntlet-requirements.txt`, and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.
 - **The only write path into `specs/` is human-approved** (`sis/contract_author.py`, `promote` with a reviewed digest). Automating it is OMNI-215.
-- **The loop never merges.** `merge_pr()` raises in every adapter. Promotion follows only an *observed* human merge (`DevOps.observe_merge`).
+- **The loop never merges, unless the host sets `policy.feature_promotion: ai`** (OMNI-132, env/CLI only). `merge_pr()` raises in every adapter; `merge_feature_pr` merges a reviewed, verified loop PR into develop only, never `main`. Promotion follows only an *observed* merge (`DevOps.observe_merge`).
 - **Brakes:** hard spend cap, cost per accepted improvement, and a circuit breaker.
   - Brake state fails closed; spend is reserved before it is spent; an older snapshot never replaces a newer one.
   - An exception inside a cycle is a charged outcome.
@@ -116,7 +117,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - Planning lives in Jira project `OMNI` (cloudId `760ca470-0091-4601-9704-a56633b5e9b6`), the source of truth for what to work on next. `TES` is the loop's own scratch project. Confluence space SD mirrors the docs.
 
 ## Current status
-Latest release: **v0.10.2** (2026-12-10). The AWS box runs the latest release
+Latest release: **v0.11.0** (2026-12-17). The AWS box runs the latest release
 tag, not `develop`. What to work on next is in Jira, not here; defects are in
 `docs/KNOWN_ISSUES.md`.
 - omnitrack Phase A is done.

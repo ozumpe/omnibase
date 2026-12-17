@@ -43,7 +43,7 @@ from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
-from sis import config, sensor_trace
+from sis import config, promotion, sensor_trace
 from sis.adapters import (
     InMemoryTelemetry,
     SimSensor,
@@ -730,6 +730,59 @@ class GitHubVersionControl:
         raise RequiresHumanApproval(
             f"merging {pr_id} to {self._s.default_base} is the mandatory human-review gate"
         )
+
+    def merge_feature_pr(self, pr_id: str, *, path: str, sha256: str) -> PullRequest:
+        response = self._http.get(self._api(f"/pulls/{pr_id}"))
+        if response.status_code == 404:
+            raise PullRequestNotFound(f"{self._s.owner}/{self._s.repo} has no PR #{pr_id}")
+        data = _json(response)
+        base = str(cast("dict[str, Any]", data["base"])["ref"])
+        head = cast("dict[str, Any]", data["head"])
+        head_sha = str(head["sha"])
+        pr = PullRequest(id=str(data["number"]), branch=str(head["ref"]),
+                         title=str(data["title"]), merged=bool(data.get("merged", False)),
+                         closed=data.get("state") == "closed")
+        repo = cast("dict[str, Any] | None", head.get("repo")) or {}
+        files = self._http.get(self._api(f"/pulls/{pr_id}/files"), params={"per_page": 100})
+        files.raise_for_status()
+        changed: list[str] = []
+        for entry in cast("list[dict[str, Any]]", files.json()):
+            filename = str(entry["filename"])
+            changed.append(filename)
+            if prev := entry.get("previous_filename"):
+                changed.append(str(prev))
+            status = entry.get("status")
+            if status is not None and status not in {"added", "modified"}:
+                changed.append(f"{filename} ({status})")
+        # The file list is not pinned to a commit: the PR is read again, and a
+        # head or base that changed meanwhile is refused (OMNI-280). The merge
+        # below is pinned to head_sha, so a later move fails on GitHub's side.
+        again_data = _json(self._http.get(self._api(f"/pulls/{pr_id}")))
+        again_head = cast("dict[str, Any]", again_data["head"])
+        again_base = str(cast("dict[str, Any]", again_data["base"])["ref"])
+        if str(again_head["sha"]) != head_sha:
+            raise RequiresHumanApproval(
+                f"PR #{pr_id}'s head moved from {head_sha} to {again_head['sha']} while it was "
+                "checked; it waits for a human")
+        if again_base != base:
+            raise RequiresHumanApproval(
+                f"PR #{pr_id}'s base changed from {base!r} to {again_base!r} while it was "
+                "checked; it waits for a human")
+        # The file at the head *commit*, not the branch: the merge below is
+        # pinned to that commit, so what was hashed is what merges (OMNI-132).
+        promotion.require_ai_merge(
+            pr, base=base,
+            configured_base=self._s.default_base,
+            head_source=self._get_file(head_sha, path), path=path, sha256=sha256,
+            changed=sorted(changed),
+            same_repo=repo.get("full_name") == f"{self._s.owner}/{self._s.repo}")
+        merged = self._http.put(self._api(f"/pulls/{pr_id}/merge"), json={
+            "sha": head_sha, "merge_method": "merge",
+            "commit_title": f"Merge PR #{pr_id}: {pr.title} (agent, OMNI-132)"})
+        merged.raise_for_status()
+        self._tel.emit("pr.merged", pr_id=pr_id, by="ai", sha=head_sha)
+        return PullRequest(id=pr.id, branch=pr.branch, title=pr.title, merged=True,
+                           closed=True)
 
 
 # --------------------------------------------------------------------------

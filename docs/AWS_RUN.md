@@ -23,7 +23,7 @@ This document has four parts:
 
 | | |
 |---|---|
-| Code | release tag **`v0.10.2`** (`var.repo_ref`), never a branch — see [Which code runs](#which-code-runs) |
+| Code | release tag **`v0.11.0`** (`var.repo_ref`), never a branch — see [Which code runs](#which-code-runs) |
 | Box | one `m7i.xlarge`, `us-east-1`, **no inbound ports**; shell via SSM only |
 | Contract | Class 1, one with room left: `sort` and `sum_of_divisors` have both converged, so re-seed a naive one on `ozumpe/testrun`'s `develop` first ([Before every run](#before-every-run-a-target-with-room-left)). Or Class 2: `roman` (built from its spec, no re-seed) or `ca_price_wholesale`, which the weekly scheduled run uses (its private episodes must be in the artifacts bucket) |
 | Where artifacts land | Jira `TES`, GitHub `ozumpe/testrun` (PRs against `develop`) |
@@ -616,7 +616,14 @@ log every minute, presses Ctrl-C in the pane once when the loop holds for a PR
 minutes to finish its cycle and sync (step 5d), and **stops (or destroys) the
 instance on every way out**, an error included. A failed log read is retried
 (five in a row end the run), and SIGTERM (the task killed) presses Ctrl-C,
-gives the loop 3 minutes to sync, then takes the box down (OMNI-266). It prints the run's `[cycle]`, `[loop]`
+gives the loop 1 minute to sync, then takes the box down (OMNI-266). A
+running `tofu apply` or `destroy` is never cut short by SIGTERM, since a
+killed tofu can leave the state lock held; the run stops once it ends. tofu
+runs in its own session, so a SIGTERM sent to the runner's process group
+(`timeout`, a terminal) does not reach it; a systemd unit that kills its whole
+cgroup still does, so use `KillMode=mixed` there. Wherever the SIGTERM lands,
+the box still comes down and the run still reports (OMNI-283). Give
+whatever sends SIGTERM a few minutes before SIGKILL, or the box can be left up. It prints the run's `[cycle]`, `[loop]`
 and sync lines, and exits 0 only for a run that ended, with the box stopped
 or destroyed.
 
@@ -772,7 +779,7 @@ lock, because a task on another machine applies and destroys it
 
 ### Which code runs
 
-The box runs the **release tag** in `var.repo_ref` — `v0.10.2` by default
+The box runs the **release tag** in `var.repo_ref` — `v0.11.0` by default
 (OMNI-63). A tag, not `develop`: a run's results are only worth something if
 they name the code that produced them, and a branch names whatever it pointed
 at when the box booted. `tofu plan` refuses a branch unless

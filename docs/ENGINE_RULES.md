@@ -164,6 +164,46 @@ touch the code a rule is about. History (what changed when) belongs in
   carries the reason.
 - Control loop: monitor → budget/goal gate → propose Python on a branch → validation
   gauntlet → canary → promote/rollback → log → circuit breaker.
+- **LLM providers** (OMNI-275): any model from any provider that has an
+  adapter. The port is `sis/llm.py`: `LLMClient` (`complete`, `check`) and,
+  for the workbench, `ToolLLMClient` (`converse`, `count_input`). Messages and
+  tools stay in the Anthropic Messages format; an adapter translates them,
+  and maps its stop reasons onto `end_turn` / `max_tokens` / `tool_use`.
+  - **Adding a provider** = one adapter class + one line in `_PROVIDERS` +
+    its key's variable in `KEY_ENV`, and a fake in `tests/test_llm_contract.py`
+    (the test refuses a provider without one). The contract every adapter
+    passes: a text answer with its `TokenUsage`, dollar cost and stop reason;
+    a cut-off answer marked `truncated`; tool calls that can be sent back
+    unchanged; a refused request (HTTP status ≥ 400) re-raised uncharged; a
+    call lost after sending raised as `LLMCallFailed` with its worst case; an
+    answer whose counts cannot price it charged its worst case, with a
+    warning and no usage; tool calls it cannot read still charged
+    (`LLMCallFailed` with the turn's cost); no tool fields sent when there are
+    no tools; a free `check()`; and an unpriced model refused before any call.
+    `_http_transport` asks a 429 or 5xx provider again (`HTTP_ATTEMPTS` in all,
+    honouring a capped `Retry-After`), and a Gemini prompt blocked before any
+    candidate is a `refusal` (OMNI-281).
+  - Shipped: `anthropic` (the SDK); `gemini`, Google's Gemini API
+    (`generateContent`, `adapters.gemini_base_url`): thinking tokens count as
+    output, function calls go back with their thought signature, and
+    `count_input` is the free `countTokens`; and `openai`, any server that
+    speaks OpenAI's Chat Completions API (`adapters.openai_base_url`), whose
+    `count_input` is bounded by the request's size in bytes, since that API
+    has no free counter. The base URLs are forbidden keys: they decide where
+    prompts and the key go. Neither has a default model, and both count every
+    prompt token at the full input rate (cached ones too).
+  - **Per role:** the proposer uses `proposer.llm_provider` / `llm_model`;
+    the agent's review uses `reviewer.llm_provider` / `llm_model`, which fall
+    back to the proposer's (the model only while the provider is the same).
+    The cycle reserves for the dearer of the two; `check_connections.py`
+    preflights each distinct choice.
+  - **Price:** a model needs a row in `sis/cost.py` (forbidden, so a human
+    adds it) or the cycle is refused before spend (L25). No row means no call,
+    never a free one; a local server's models are free only if a human writes
+    a zero row.
+  - **Keys:** each provider's variable (`ANTHROPIC_API_KEY`,
+    `GEMINI_API_KEY`, `OPENAI_API_KEY`), else `<provider>: {api_key: ...}` in
+    `secrets.local.yml` or the Secrets Manager document (`Settings.llm_keys`).
 
 ## Hard rules
 - Generated/untrusted code NEVER runs in the main process. The gauntlet sandboxes every
@@ -453,7 +493,7 @@ touch the code a rule is about. History (what changed when) belongs in
     may run code, the spend limit must hold for that turn and an answer after
     it at their worst (input at the cache-write rate, output at its limit), or
     the turn may only answer; so the cycle reserves the spend limit plus a
-    review (`org.workbench_estimate_usd`), and a cut-off answer's retry
+    review at the reviewer's model's price (`org.workbench_estimate_usd`), and a cut-off answer's retry
     reserves the same. Every turn's cost is added as soon as it is known, so
     a later turn that raises loses none of it. A turn cut off mid-way is
     discarded and the model told. `proposer.workbench_runs=0` keeps the
@@ -586,8 +626,25 @@ touch the code a rule is about. History (what changed when) belongs in
   so unconditionally made promotion unreachable rather than gated. Its only
   caller is `DevOps.observe_merge()`, which promotes solely when the PR reads
   back as `merged`. The agent cannot manufacture that — `merge_pr()` still raises
-  in every adapter and `Workspace` exposes no merge-shaped method at all (both
-  asserted by tests). It applies a human's decision; it never makes one.
+  in every adapter, and `Workspace`'s one merge-shaped method,
+  `merge_feature_pr`, refuses unless the host set `policy.feature_promotion`
+  to `ai` (both asserted by tests). By default it applies a human's decision
+  and never makes one.
+- **The agent may merge into `develop` only when the host turns it on**
+  (OMNI-132, `sis/promotion.py`, FORBIDDEN). `policy.feature_promotion` is
+  `human` by default; only `SIS_FEATURE_PROMOTION` or the CLI flag can set
+  `ai` (`config.yml` may hold only `human`, the operator UI cannot edit it).
+  With `ai`, the driver merges the PR of a cycle that ended
+  `verified_awaiting_human_merge` after an approving review, then observes the
+  merge as it would a human's (episodic `agent_merged`). Every adapter
+  re-checks: base is the configured base and never `main`/`master`, a loop
+  `feature/` branch in the same repo, only the target file changed, the head
+  file hashes to the reviewed version, merge pinned to that head commit, and
+  the head re-read after those checks (a head that moved is refused). A review
+  by the proposer's own model never qualifies: the PR waits for a human. A
+  merge GitHub does not show yet keeps the hold, and the loop's next poll
+  promotes it and records it as the agent's. A refusal leaves the PR for a
+  human. Releases to `main` stay human-only.
 - Hard LLM spend cap + cost-per-accepted-improvement SLO + circuit breaker (CEO brakes).
   **Brake state fails closed** (OMNI-61): written atomically (`sis/atomic.py`);
   a state file that exists but cannot be read boots the CEO with the breaker
@@ -635,7 +692,12 @@ touch the code a rule is about. History (what changed when) belongs in
   worst case (every request byte as an input token at the cache-write rate,
   plus the whole output limit) and the proposal, workbench turn or review
   charges it (OMNI-267); a request refused with an HTTP error status cost
-  nothing and is charged nothing. `org.run_cycle` records anything else that raises as status `error`:
+  nothing and is charged nothing. An answer whose token counts cannot price
+  it is charged the same worst case, with a stderr warning, and reports no
+  usage, so the workbench sizes its next prompt from its own bound
+  (OMNI-276): no usage block (some OpenAI-compatible servers leave it out), a
+  negative count, no input counted, or no output counted for a reply with
+  text or a tool call. Counts that price a turn include its cache tokens. `org.run_cycle` records anything else that raises as status `error`:
   charged, counted toward the breaker in full, a bug filed, a human paged, a
   canary set by that cycle retired. Only the refusals before any spend still
   raise, and a CEO that cannot be told: a loop that cannot reach its brakes
@@ -804,7 +866,8 @@ touch the code a rule is about. History (what changed when) belongs in
   --reason "..."` (OMNI-61) — acts on the live CEO, audited to
   `runtime/operator_audit.jsonl`. `pause` idles the loop without tripping anything.
 - Docker sandbox image: `docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .`
-  It installs the gate tools (mypy, pytest, hypothesis and what they need) from
+  It installs the gate tools (mypy, pytest and what they need; not hypothesis,
+  whose invariant harness runs on the host since OMNI-146) from
   `gauntlet-requirements.txt`, hash-locked from `poetry.lock` (OMNI-83). After
   `poetry lock` moves one of them, run `poetry run python
   scripts/gauntlet_requirements.py` (`tests/test_gauntlet_requirements.py` fails
@@ -896,6 +959,17 @@ in `CHANGELOG.md`):
   Deliberately not in `bootstrap()`, which tools that never start a cycle also
   call. The real GitHub adapter also keeps the pending PR in the episodic
   state, checked at boot (OMNI-126).
+- **Holds per contract, off by default** (OMNI-142, `loop.hold_per_contract`,
+  strict). On, a PR holds only runs of its own contract (`feature.holds`),
+  read from its title; one whose title names no registered contract still
+  holds every run. A process runs one contract (`contracts.default`, or
+  `main.py`'s contract) and one loop runs per box, so the green slot stays
+  single, but the episodic state remembers one pending PR per contract
+  (OMNI-282): a run of B neither adopts nor restores A's PR, and A's record,
+  merged or closed meanwhile, is still there for A's next run. A green canary
+  that a surviving detached cluster still holds for A's PR does not hold a run
+  of B (`loop.holding_canary`); B's canary then takes green as a fresh process
+  would. Off, every open `feature/` PR holds every run, as above.
 - **It closes a PR it did not verify** (OMNI-70): a cycle that ends
   `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
   PR with a comment giving the outcome (`org.close_unverified_pr`,

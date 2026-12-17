@@ -18,11 +18,12 @@ from typing import Any
 
 import pytest
 
-from sis import feature, org
+from sis import feature, loop, org
 from sis.adapters import InMemoryTelemetry, InMemoryVersionControl
 from sis.episodic import JsonlEpisodicStore
 from sis.ports import PullRequest, PullRequestNotFound
 from sis.roles import pr_resolution
+from sis.self_model import SelfModel
 
 _REPO = "ozumpe/testrun"
 _VERIFIED: dict[str, Any] = {
@@ -84,7 +85,7 @@ def _store(tmp_path: Path) -> JsonlEpisodicStore:
 def test_remembered_next_to_the_brake_state(tmp_path: Path) -> None:
     store = _store(tmp_path)
     org.remember_pending_pr(store, _VERIFIED, repo=_REPO)
-    record = store.load_state(org.PENDING_PR_KEY)
+    record = org.remembered_pr(store, "11")
     assert record is not None and record["pr_id"] == "11" and record["repo"] == _REPO
     assert (tmp_path / "episodic_state.json").exists()
 
@@ -93,9 +94,9 @@ def test_forgetting_only_clears_the_pr_that_was_decided(tmp_path: Path) -> None:
     store = _store(tmp_path)
     org.remember_pending_pr(store, _VERIFIED, repo=_REPO)
     org.forget_pending_pr(store, "9")        # a stale caller: not this PR
-    assert store.load_state(org.PENDING_PR_KEY)["pr_id"] == "11"  # type: ignore[index]
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11"]
     org.forget_pending_pr(store, "11")
-    assert not store.load_state(org.PENDING_PR_KEY)
+    assert not org.remembered_prs(store)
 
 
 # --- restoring: the paths that return before any actor is asked -------------
@@ -117,7 +118,7 @@ def test_a_pr_in_another_repo_is_forgotten_not_waited_on(tmp_path: Path) -> None
     org.remember_pending_pr(store, _VERIFIED, repo="someone/else")
     line = org.restore_pending_pr({}, store, repo=_REPO)
     assert line is not None and "someone/else" in line and _REPO in line
-    assert not store.load_state(org.PENDING_PR_KEY)
+    assert not org.remembered_prs(store)
 
 
 def test_unreadable_state_restores_nothing(tmp_path: Path) -> None:
@@ -286,3 +287,275 @@ def test_a_listing_that_fails_holds(monkeypatch: pytest.MonkeyPatch, tmp_path: P
     hold, line = org.hold_for_open_prs({"DevOps": devops}, _store(tmp_path))
     assert hold is True
     assert line is not None and "could not list open PRs" in line and "unreachable" in line
+
+
+# --- holds per contract (OMNI-142) ----------------------------------------------
+
+_KNOWN = ["sort", "sum_of_divisors"]
+
+
+def _pr(pr_id: str, title: str) -> PullRequest:
+    return PullRequest(id=pr_id, branch=f"feature/story-{pr_id}", title=title)
+
+
+@pytest.mark.parametrize(("pr_contract", "running", "per_contract", "held"), [
+    ("sort", "sum_of_divisors", False, True),    # off: every PR holds every contract
+    ("sort", "sort", False, True),
+    (None, "sort", False, True),
+    ("sort", "sum_of_divisors", True, False),    # on: another contract's PR does not
+    ("sort", "sort", True, True),                # its own does
+    (None, "sort", True, True),                  # an unreadable title holds them all
+])
+def test_which_open_pr_holds_which_run(
+    pr_contract: str | None, running: str, per_contract: bool, held: bool
+) -> None:
+    assert feature.holds(pr_contract, running, per_contract=per_contract) is held
+
+
+def test_on_a_pr_for_a_holds_a_but_not_b_and_an_unreadable_one_holds_both() -> None:
+    a = _pr("13", "Optimise sort: 3 steps (TES-1)")
+    unreadable = _pr("14", "edited by a human")
+    for running, expected in (("sort", ["13", "14"]), ("sum_of_divisors", ["14"])):
+        assert [p.id for p in feature.holding(
+            [a, unreadable], running, _KNOWN, per_contract=True)] == expected
+    assert [p.id for p in feature.holding([a], "sum_of_divisors", _KNOWN,
+                                          per_contract=True)] == []
+    # Off: unchanged, everything holds.
+    assert [p.id for p in feature.holding([a, unreadable], "sum_of_divisors", _KNOWN,
+                                          per_contract=False)] == ["13", "14"]
+
+
+def test_off_the_vcs_is_asked_exactly_as_before(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.delenv("SIS_HOLD_PER_CONTRACT", raising=False)
+    asked: list[tuple[Any, ...]] = []
+
+    def remote(*args: Any) -> None:
+        asked.append(args)
+
+    devops = types.SimpleNamespace(adopt_open_pr=types.SimpleNamespace(remote=remote))
+    monkeypatch.setattr(org.ray, "get", lambda ref: ref)
+    assert org.hold_for_open_prs({"DevOps": devops}, _store(tmp_path)) == (False, None)
+    assert asked == [()]
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
+    monkeypatch.setenv("SIS_CONTRACT", "sort")
+    org.hold_for_open_prs({"DevOps": devops}, _store(tmp_path))
+    assert asked[-1] == (org.running_contract(), True)
+
+
+def test_on_a_remembered_pr_for_another_contract_is_kept_not_held(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    store = _store(tmp_path)
+    org.remember_pending_pr(store, _VERIFIED, repo=_REPO)      # PR 11, for sort
+    monkeypatch.setattr(org, "running_contract", lambda: "sum_of_divisors")
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
+    line = org.restore_pending_pr({}, store, repo=_REPO)       # no actor is asked
+    assert line is not None and "not held" in line and "sum_of_divisors" in line
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11"], "kept for a run of sort"
+
+
+@pytest.mark.parametrize(("per_contract", "running", "remembered"), [
+    ("false", "sum_of_divisors", "sort"),     # off: held as before
+    ("true", "sort", "sort"),                 # on: its own contract
+    ("true", "sum_of_divisors", None),        # on: no contract recorded holds them all
+])
+def test_a_remembered_pr_that_holds_is_restored(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, per_contract: str, running: str,
+    remembered: str | None,
+) -> None:
+    store = _store(tmp_path)
+    org.remember_pending_pr(store, {**_VERIFIED, "contract": remembered}, repo=_REPO)
+    monkeypatch.setattr(org, "running_contract", lambda: running)
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", per_contract)
+    adopted: list[str] = []
+
+    def adopt_pending(pr_id: str, version: str, contract: str | None,
+                      **_kw: Any) -> dict[str, Any]:
+        adopted.append(pr_id)
+        return {"adopted": True, "pr": pr_id}
+
+    devops = types.SimpleNamespace(adopt_pending=types.SimpleNamespace(remote=adopt_pending))
+    monkeypatch.setattr(org.ray, "get", lambda ref: ref)
+    line = org.restore_pending_pr({"DevOps": devops}, store, repo=_REPO)
+    assert adopted == ["11"] and line is not None and "HOLDING" in line
+
+
+def test_holding_per_contract_is_off_by_default() -> None:
+    from sis import config
+
+    assert config.key_for("loop.hold_per_contract").default is False
+
+
+# --- OMNI-282: one remembered PR per contract --------------------------------
+
+
+_OTHER: dict[str, Any] = {**_VERIFIED, "pr_id": "12", "contract": "sum_of_divisors",
+                          "canary": {"version": "feature/story-59@12"}}
+
+
+def test_another_contracts_pr_does_not_replace_the_remembered_one(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    org.remember_pending_pr(store, _VERIFIED, repo=_REPO)    # PR 11, for sort
+    org.remember_pending_pr(store, _OTHER, repo=_REPO)      # PR 12, for sum_of_divisors
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11", "12"]
+    org.forget_pending_pr(store, "12")
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11"]
+
+
+def test_a_record_written_before_omni_282_is_still_read(tmp_path: Path) -> None:
+    store = _store(tmp_path)
+    store.save_state(org.PENDING_PR_KEY, {"pr_id": "11", "version": "v", "repo": _REPO,
+                                          "contract": "sort", "since": "2026-01-01T00:00:00+00:00"})
+    org.remember_pending_pr(store, _OTHER, repo=_REPO)
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11", "12"]
+
+
+def test_each_contracts_remembered_pr_is_restored_on_its_own(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    store = _store(tmp_path)
+    org.remember_pending_pr(store, _VERIFIED, repo=_REPO)
+    org.remember_pending_pr(store, _OTHER, repo=_REPO)
+    monkeypatch.setattr(org, "running_contract", lambda: "sort")
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
+    adopted: list[str] = []
+
+    def adopt_pending(pr_id: str, version: str, contract: str | None,
+                      **_kw: Any) -> dict[str, Any]:
+        adopted.append(pr_id)
+        return {"adopted": True, "pr": pr_id}
+
+    devops = types.SimpleNamespace(adopt_pending=types.SimpleNamespace(remote=adopt_pending))
+    monkeypatch.setattr(org.ray, "get", lambda ref: ref)
+    line = org.restore_pending_pr({"DevOps": devops}, store, repo=_REPO)
+    assert adopted == ["11"]
+    assert line is not None and "HOLDING" in line and "PR 12" in line and "not held" in line
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11", "12"]
+
+
+def test_the_vcs_is_asked_for_the_contract_this_run_is_for(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    asked: list[tuple[Any, ...]] = []
+
+    def remote(*args: Any) -> None:
+        asked.append(args)
+
+    devops = types.SimpleNamespace(adopt_open_pr=types.SimpleNamespace(remote=remote))
+    monkeypatch.setattr(org.ray, "get", lambda ref: ref)
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
+    monkeypatch.setenv("SIS_CONTRACT", "sort")
+    org.hold_for_open_prs({"DevOps": devops}, _store(tmp_path), "sum_of_divisors")
+    assert asked == [("sum_of_divisors", True)]
+
+
+def _deployment(pending_contract: str | None) -> dict[str, Any]:
+    model = SelfModel.__ray_actor_class__()  # type: ignore[attr-defined]
+    if pending_contract is not None:
+        model.set_pr_contract("11", pending_contract)
+    model.set_slot("green", "feature/story-58@11")
+    model.set_pending_pr("11")
+    deployment: dict[str, Any] = model.deployment()
+    return deployment
+
+
+@pytest.mark.parametrize(("per_contract", "pending", "holds"), [
+    (True, "sort", False),              # on: another contract's canary does not hold
+    (True, "sum_of_divisors", True),    # on: its own
+    (True, None, True),                 # on: an unknown contract holds every run
+    (True, "", True),                   # on: empty contract fails closed
+    (False, "sort", True),              # off: as before
+])
+def test_a_surviving_canary_holds_only_the_runs_it_should(
+    per_contract: bool, pending: str | None, holds: bool
+) -> None:
+    deployment = _deployment(pending)
+    held = loop.holding_canary(deployment, "sum_of_divisors", per_contract=per_contract)
+    assert held == ("feature/story-58@11" if holds else None)
+
+
+def test_devops_adopts_another_contracts_pr_on_a_surviving_cluster(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-282: with loop.hold_per_contract on, a detached cluster still holding
+    # contract A's PR must not block adopting contract B's PR via adopt_open_pr
+    # or adopt_pending. Off (or same/unknown contract), green stays untouched.
+    from sis import roles
+    from sis.adapters import InMemoryCloud, InMemoryTelemetry, InMemoryVersionControl
+
+    def _remote_proxy(obj: Any) -> Any:
+        class _Proxy:
+            def __getattr__(self, name: str) -> Any:
+                attr = getattr(obj, name)
+                return types.SimpleNamespace(remote=attr)
+        return _Proxy()
+
+    sm = SelfModel.__ray_actor_class__()  # type: ignore[attr-defined]
+    tel = InMemoryTelemetry()
+    vcs = InMemoryVersionControl(tel, default_base="develop")
+    cloud = InMemoryCloud(tel)
+
+    class _WS:
+        def open_prs(self) -> list[Any]:
+            return vcs.open_prs()
+
+        def get_pr(self, pr_id: str, path: str | None = None) -> Any:
+            return vcs.get_pr(pr_id, path=path)
+
+        def emit(self, event: str, **fields: Any) -> None:
+            tel.emit(event, **fields)
+
+        def promote(self, version: str) -> Any:
+            return cloud.promote(version)
+
+        def live_version(self) -> str | None:
+            return cloud.live_version
+
+        def rollback(self, version: str) -> None:
+            cloud.rollback(version)
+
+        def reads_base_branch(self) -> bool:
+            return False
+
+        def live_target_source(self, path: str) -> str:
+            return ""
+
+    # Open PR-1 for contract A ("sort") and seed detached SelfModel holding it.
+    vcs.create_branch("feature/story-1", base="develop")
+    pr_a = vcs.open_pr("feature/story-1", "Optimise sort: 1 step (OMNI-1)",
+                       artifact="def f(): return 0\n", path="runtime/target.py")
+    sm.set_pr_contract(pr_a.id, "sort")
+    sm.set_slot("green", f"feature/story-1@{pr_a.id}")
+    sm.set_pending_pr(pr_a.id)
+
+    # Open PR-2 for contract B ("sum_of_divisors") on the VCS.
+    vcs.create_branch("feature/story-2", base="develop")
+    pr_b = vcs.open_pr("feature/story-2", "Optimise sum_of_divisors: 1 step (OMNI-2)",
+                       artifact="def f(): return 1\n", path="runtime/target.py")
+
+    devops = object.__new__(roles.DevOps.__ray_actor_class__)  # type: ignore[attr-defined]
+    devops.name, devops.role = "DevOps", "DevOps"
+    devops._ws = _remote_proxy(_WS())
+    devops._sm = _remote_proxy(sm)
+    devops._serve_clouds = {}
+    devops._pr_backend = {}
+    monkeypatch.setattr(roles.ray, "get", lambda ref: ref)
+
+    # Off: still refuses to take green from PR-1.
+    refused = devops.adopt_pending(pr_b.id, f"feature/story-2@{pr_b.id}", "sum_of_divisors",
+                                   running="sum_of_divisors", per_contract=False)
+    assert refused["adopted"] is False
+    assert sm.deployment()["pending_pr"] == pr_a.id
+
+    # On: adopt_open_pr adopts contract B's PR even though PR-1 is held for "sort".
+    adopted = devops.adopt_open_pr("sum_of_divisors", per_contract=True)
+    assert adopted is not None and adopted["adopted"] is True and adopted["pr"] == pr_b.id
+    assert sm.deployment()["pending_pr"] == pr_b.id
+    assert sm.deployment()["pending_contract"] == "sum_of_divisors"
+
+    # And once PR-B merges, observe_merge promotes it.
+    vcs.simulate_human_merge(pr_b.id)
+    merged = devops.observe_merge(pr_b.id)
+    assert merged["merged"] is True and merged["promoted"] is True

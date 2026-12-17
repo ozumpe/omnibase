@@ -277,3 +277,36 @@ def test_the_worst_case_covers_every_request_byte_and_the_output_limit() -> None
     in_price, out_price = cost.price("claude-opus-4-8")
     bound = llm.worst_case_usd(request, "claude-opus-4-8")
     assert bound >= (3000 * 1.25 * in_price + 1000 * out_price) / 1_000_000
+
+
+@pytest.mark.parametrize("status", [301, 302, 307, 308])
+def test_http_transport_disables_and_refuses_redirects(
+    monkeypatch: pytest.MonkeyPatch, status: int,
+) -> None:
+    # OMNI-278: requests does not strip custom headers like x-goog-api-key on
+    # redirects, and redirects widen SSRF.
+    from types import SimpleNamespace
+
+    import requests
+
+    seen: dict[str, object] = {}
+
+    def fake_request(method: str, url: str, **kwargs: object) -> SimpleNamespace:
+        seen["method"] = method
+        seen["url"] = url
+        seen.update(kwargs)
+        return SimpleNamespace(
+            status_code=status,
+            text='{"ok": true}',
+            headers={"Location": "http://169.254.169.254/secret"},
+            json=lambda: {"ok": True},
+        )
+
+    monkeypatch.setattr(requests, "request", fake_request)
+    with pytest.raises(llm.ProviderHTTPError, match="redirect refused") as raised:
+        llm._http_transport(
+            "POST", "https://api.example/v1", {"a": 1}, {"x-goog-api-key": "top-secret"}, 30.0)
+    assert seen["allow_redirects"] is False
+    assert raised.value.status_code == status
+    assert "top-secret" not in str(raised.value)
+    assert "169.254.169.254" not in str(raised.value)

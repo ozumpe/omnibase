@@ -13,7 +13,7 @@ import pytest
 
 ray = pytest.importorskip("ray")
 
-from sis import loop, org  # noqa: E402
+from sis import loop, org, promotion  # noqa: E402
 from sis.ports import RequiresHumanApproval  # noqa: E402
 
 
@@ -85,20 +85,26 @@ def test_no_role_can_reach_a_merge_at_all() -> None:  # type: ignore[no-untyped-
     # The load-bearing half of the design: promotion is gated on `pr.merged`,
     # so the guarantee is only worth as much as the agent's inability to set it.
     # Two independent locks, and this asserts both:
-    #   1. Workspace — the ONLY surface a role has — exposes no merge at all.
-    #   2. The adapter underneath raises even if something reached it.
+    #   1. Workspace — the ONLY surface a role has — exposes one merge, the
+    #      feature merge into develop (OMNI-132), and nothing else.
+    #   2. The adapter underneath raises, by default for that one too.
     from sis.adapters import InMemoryTelemetry, InMemoryVersionControl
     from sis.workspace import Workspace
 
-    assert not [m for m in dir(Workspace) if "merge" in m.lower()], (
+    assert [m for m in dir(Workspace) if "merge" in m.lower()] == ["merge_feature_pr"], (
         "Workspace grew a merge-shaped method; a role could then authorise its "
         "own promotion"
     )
 
-    vcs = InMemoryVersionControl(InMemoryTelemetry())
-    pr = vcs.open_pr(vcs.create_branch("feature/y").name, "t", path="runtime/target.py")
+    vcs = InMemoryVersionControl(InMemoryTelemetry(), default_base="develop")
+    pr = vcs.open_pr(vcs.create_branch("feature/y", base="develop").name, "t",
+                     artifact="x", path="runtime/target.py")
     with pytest.raises(RequiresHumanApproval):
         vcs.merge_pr(pr.id)
+    # policy.feature_promotion is 'human' unless the host says otherwise.
+    with pytest.raises(RequiresHumanApproval, match="'human'"):
+        vcs.merge_feature_pr(pr.id, path="runtime/target.py",
+                             sha256=promotion.content_sha256("x"))
     assert vcs.get_pr(pr.id, path=None).merged is False
 
 
@@ -264,7 +270,7 @@ def test_a_restart_waits_for_the_last_runs_pr(handles, tmp_path, monkeypatch, ca
     result = _real_cycle(handles)
     assert result["status"] == "verified_awaiting_human_merge"
     pr_id = str(result["pr_id"])
-    assert store.load_state(org.PENDING_PR_KEY)["pr_id"] == pr_id
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == [pr_id]
 
     _forget_in_memory(handles)                 # a new process knows nothing...
     capsys.readouterr()
@@ -276,7 +282,7 @@ def test_a_restart_waits_for_the_last_runs_pr(handles, tmp_path, monkeypatch, ca
 
     _mark_closed(handles, pr_id)               # the human declines it
     assert _consulted(handles), "the loop stayed held after the PR was closed"
-    assert not store.load_state(org.PENDING_PR_KEY), "a decided PR is still remembered"
+    assert not org.remembered_prs(store), "a decided PR is still remembered"
 
 
 def test_a_pr_merged_offline_is_promoted_at_startup(handles, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
@@ -294,7 +300,7 @@ def test_a_pr_merged_offline_is_promoted_at_startup(handles, tmp_path, monkeypat
     deployment = _deployment(handles)
     assert deployment["live_version"] == result["canary"]["version"]
     assert loop.canary_in_flight(deployment) is None
-    assert not store.load_state(org.PENDING_PR_KEY)
+    assert not org.remembered_prs(store)
 
 
 def test_a_single_run_starts_no_cycle_while_a_pr_awaits_a_human(handles, canary, capsys) -> None:  # type: ignore[no-untyped-def]
@@ -330,7 +336,7 @@ def test_a_pr_declined_offline_is_released_and_logged(handles, tmp_path, monkeyp
     assert loop.canary_in_flight(_deployment(handles)) is None
     declined = [e for e in store.events() if e.outcome == "human_declined"]
     assert [(e.pr_id, e.contract) for e in declined] == [(pr_id, result["contract"])]
-    assert not store.load_state(org.PENDING_PR_KEY)
+    assert not org.remembered_prs(store)
 
 
 # --- the VCS knows what is open, whatever this process remembers (OMNI-136) ----

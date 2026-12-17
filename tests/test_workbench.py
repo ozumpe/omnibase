@@ -186,6 +186,27 @@ def test_a_cut_off_turn_is_discarded_and_a_cut_off_answer_is_not_judged(
                for b in client.requests[1]["messages"][-1]["content"])
 
 
+def test_an_unmetered_turn_never_shrinks_the_next_prompt_bound(
+        real_proposer: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-276: a turn whose reply had no usable counts reports usage None; the
+    # bound on the next prompt then grows from the last bound, not from zero.
+    turn = _run_turn("print(1)", "a")
+    unmetered = replace(turn, response=replace(turn.response, usage=None))
+    client = _Fake(unmetered, _answer())
+    monkeypatch.setattr(llm, "get_llm_client", lambda *a, **k: client)
+    sizes: list[int] = []
+    may_run = workbench.may_run_code
+
+    def spy(spent: float, input_size: int, *args: Any) -> bool:
+        sizes.append(input_size)
+        return may_run(spent, input_size, *args)
+
+    monkeypatch.setattr(workbench, "may_run_code", spy)
+    assert proposer.propose("", 0.0, contract=_spec()) == MODULE
+    assert real_proposer == ["print(1)"]
+    assert len(sizes) == 2 and sizes[1] > sizes[0] == 5000
+
+
 def test_the_spend_limit_closes_the_workbench_before_it_is_reached(
         real_proposer: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
     # Room for the answer, but not for a run and an answer after it.
@@ -338,3 +359,22 @@ def test_the_loop_polls_with_what_the_cycle_will_reserve(monkeypatch: pytest.Mon
     assert org.reserved_usd(ROMAN) == org.DEFAULT_ESTIMATE_USD, "no training split"
     monkeypatch.setenv("SIS_PROPOSER", "stub")
     assert org.reserved_usd(_spec()) == org.DEFAULT_ESTIMATE_USD
+
+
+def test_a_workbench_cycle_reserves_the_review_at_the_reviewers_price(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-281: the review part was priced at the proposer's model.
+    monkeypatch.setenv("SIS_PROPOSER", "claude")
+    monkeypatch.setenv("SIS_LLM_MODEL", "claude-haiku-5-5")
+    monkeypatch.setenv("SIS_REVIEWER_LLM_MODEL", "claude-opus-4-8")
+    spend = float(config.get("proposer.workbench_spend_usd"))
+    assert org.reserved_usd(_spec()) >= org.workbench_estimate_usd(spend, "claude-opus-4-8")
+    assert org.workbench_estimate_usd(spend, "claude-opus-4-8") > org.workbench_estimate_usd(
+        spend, "claude-haiku-5-5")
+
+
+def test_an_unpriced_reviewer_keeps_the_one_shot_reservation(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SIS_PROPOSER", "claude")
+    monkeypatch.setenv("SIS_REVIEWER_LLM_MODEL", "no-such-model")
+    assert org.reserved_usd(_spec()) == org.proposal_estimate_usd()

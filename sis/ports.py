@@ -253,6 +253,17 @@ class VersionControl(Protocol):
     def merge_pr(self, pr_id: str) -> PullRequest:  # to main → human-gated
         ...
 
+    def merge_feature_pr(self, pr_id: str, *, path: str, sha256: str) -> PullRequest:
+        """Merge one of the loop's feature PRs into the configured develop base.
+
+        Refused (``RequiresHumanApproval``) unless ``policy.feature_promotion``
+        is ``ai``, and always for ``main``: :func:`sis.promotion.require_ai_merge`
+        holds every rule (OMNI-132). *path* is the one file the PR may change
+        and *sha256* the hash of the version its review approved; the merge is
+        pinned to the head commit that holds it.
+        """
+        ...
+
 
 @runtime_checkable
 class Cloud(Protocol):

@@ -614,3 +614,19 @@ def test_a_string_with_a_control_character_is_refused(bad: str) -> None:
     paths = config.key_for("policy.target_paths")
     with pytest.raises(ValueError, match="control character"):
         config.parse_value(paths, ["runtime/target.py", bad], config.Source.FILE)
+
+
+@pytest.mark.parametrize(("raw", "ok"), [
+    ("nan", False), ("-0.1", False), ("1.5", False), ("1", True), ("0", True), ("0.05", True),
+])
+def test_the_minimum_step_gain_is_a_fraction(
+    monkeypatch: pytest.MonkeyPatch, raw: str, ok: bool
+) -> None:
+    # OMNI-284: a gain above the whole baseline ended every feature after its
+    # first step, without a word.
+    monkeypatch.setenv("SIS_FEATURE_MIN_STEP_GAIN", raw)
+    if ok:
+        assert config.get("loop.feature_min_step_gain") == float(raw)
+    else:
+        with pytest.raises(ValueError, match="SIS_FEATURE_MIN_STEP_GAIN"):
+            config.get("loop.feature_min_step_gain")

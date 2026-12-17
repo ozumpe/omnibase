@@ -67,6 +67,7 @@ def test_summary_reports_config_without_secrets() -> None:
         "env": "aws", "adapters": "real",
         "atlassian_configured": True, "github_configured": True,
         "aws_region": "eu-west-1", "credential_fields_masked": ["api_token"],
+        "llm_keys_configured": [],
     }
     blob = json.dumps(summary)
     assert "ATATT-secret-zzz" not in blob and "ghp-secret-zzz" not in blob  # no token leaked

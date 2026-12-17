@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 from typing import Any, Protocol
@@ -107,6 +108,9 @@ class Settings:
     github: GitHubSettings | None = None
     aws: AwsSettings | None = None
     frontend: FrontendSettings | None = None
+    # LLM provider -> API key, from each ``<provider>: {api_key: ...}`` block
+    # (OMNI-275). Never shown: repr leaves it out.
+    llm_keys: Mapping[str, str] = field(default_factory=dict, repr=False)
 
     def require_atlassian(self) -> AtlassianSettings:
         if self.atlassian is None:
@@ -244,9 +248,13 @@ def _build_settings(env: str, adapters: str, raw: dict[str, Any]) -> Settings:
         cookie_secret=str(flat.get("frontend_cookie_secret", "")),
     )
 
+    llm_keys = {key.removesuffix("_api_key"): str(value).strip()
+                for key, value in flat.items()
+                if key.endswith("_api_key") and value and str(value).strip()}
+
     return Settings(
         env=env, adapters=adapters, atlassian=atlassian, github=github, aws=aws,
-        frontend=frontend,
+        frontend=frontend, llm_keys=llm_keys,
     )
 
 
@@ -353,6 +361,23 @@ def version_control_base(settings: Settings | None = None) -> str:
     return resolved.github.default_base if resolved.github else "main"
 
 
+def llm_key(provider: str, env_name: str | None) -> str | None:
+    """An LLM provider's API key (OMNI-275): the variable *env_name* if set,
+    else the secrets source's ``<provider>.api_key``; None if neither has one.
+
+    A secrets source that cannot be read holds no key: the provider then
+    refuses the call, which is where a missing key should show.
+    """
+    if env_name:
+        value = os.environ.get(env_name, "").strip()
+        if value:
+            return value
+    try:
+        return cached_settings().llm_keys.get(provider) or None
+    except Exception:  # noqa: BLE001 - an unreadable source holds no key
+        return None
+
+
 def settings_summary(settings: Settings) -> dict[str, Any]:
     """A safe, log-friendly view of which integrations are configured (no secrets)."""
     return {
@@ -360,6 +385,7 @@ def settings_summary(settings: Settings) -> dict[str, Any]:
         "adapters": settings.adapters,
         "atlassian_configured": settings.atlassian is not None,
         "github_configured": settings.github is not None,
+        "llm_keys_configured": sorted(settings.llm_keys),
         "aws_region": settings.aws.region if settings.aws else None,
         # Touch dataclass fields so a refactor that drops repr-masking is caught.
         "credential_fields_masked": [f.name for f in fields(AtlassianSettings) if not f.repr],

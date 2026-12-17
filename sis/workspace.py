@@ -169,11 +169,21 @@ class Workspace:
     def close_pr(self, pr_id: str, comment: str) -> PullRequest:
         return self.vcs.close_pr(pr_id, comment=comment)
 
+    def merge_feature_pr(self, pr_id: str, path: str, sha256: str) -> PullRequest:
+        # The one merge a role can reach, and only into develop with
+        # policy.feature_promotion 'ai': the adapter refuses otherwise (OMNI-132).
+        return self.vcs.merge_feature_pr(pr_id, path=path, sha256=sha256)
+
     def unproposed_branches(self, prefix: str) -> list[BranchState]:
         return self.vcs.unproposed_branches(prefix)
 
     def live_target_source(self, path: str) -> str:
         return self.vcs.live_target_source(path)
+
+    def reads_base_branch(self) -> bool:
+        """Whether ``live_target_source`` reads a real base branch: then its ""
+        means the file is absent there, not that nothing is kept (OMNI-284)."""
+        return bool(getattr(self.vcs, "keeps_base_branch", True))
 
     def write_file(self, branch: str, path: str, content: str, message: str) -> None:
         self.vcs.write_file(branch, path, content, message)

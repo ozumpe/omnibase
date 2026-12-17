@@ -209,12 +209,14 @@ def check_pager(settings: Settings) -> bool | None:
 
 
 def check_llm() -> bool | None:
-    """The proposer's key and model (``LLMClient.check``). Read-only, and free.
+    """Each LLM role's key and model (``LLMClient.check``). Read-only, and free.
 
     A credential like the others (OMNI-82, L37). The scheduled run of
     2026-10-29 started with a key the API rejected; this check passed it, and
     every cycle then failed inside the SWE's step after filing its spec, epic
-    and story. The stub proposer calls no model, so it needs no key.
+    and story. The proposer and the reviewer may use different providers
+    (OMNI-275), so each distinct choice is checked once. The stub proposer
+    calls no model, so it needs no key.
     """
     from sis import config, llm
 
@@ -222,14 +224,23 @@ def check_llm() -> bool | None:
     if backend == "stub":
         _line(SKIP, "LLM", "stub proposer, no model is called")
         return None
-    try:
-        client = llm.get_llm_client()   # an unpriced model is refused here (L25)
-        name = client.check()
-    except Exception as exc:  # noqa: BLE001
-        _line(FAIL, "LLM", _summarise(exc))
-        return False
-    _line(OK, "LLM", f"{client.model} ({name}) for proposer.backend={backend}")
-    return True
+    roles: dict[tuple[str, str | None], list[str]] = {}
+    for role in llm.ROLES:
+        roles.setdefault(llm.role_choice(role), []).append(role)
+    ok = True
+    for (provider, model), users in roles.items():
+        label = "LLM" if len(roles) == 1 else f"LLM ({' + '.join(users)})"
+        try:
+            # an unpriced model is refused here (L25)
+            client = llm.get_llm_client(provider, model, role=users[0])
+            name = client.check()
+        except Exception as exc:  # noqa: BLE001
+            _line(FAIL, label, _summarise(exc))
+            ok = False
+            continue
+        _line(OK, label, f"{provider} {client.model} ({name}) for "
+              f"{' and '.join(users)}, proposer.backend={backend}")
+    return ok
 
 
 def check_sensor() -> bool | None:

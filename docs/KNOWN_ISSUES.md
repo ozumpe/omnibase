@@ -20,38 +20,6 @@ None open.
 
 ## Low
 
-- [OMNI-72] **L26** — A live-canary rejection files two bugs for the same event. Fix:
-  file one.
-- [OMNI-74] **L28** — Candidate return values are unpickled by value inside the
-  (unscrubbed) router and DevOps processes during a live canary — a second,
-  more roundabout way for candidate code to run outside any sandbox, lower
-  severity than H3/M19 because it needs a return type whose deserialisation
-  itself runs code. Fix: deserialise live-canary responses into a
-  restricted, data-only representation.
-- [OMNI-75] **L29** — A live canary has no per-call timeout, and SHADOW mode awaits
-  green fully before answering the caller, so a slow or hung candidate stalls
-  every live client and can wedge DevOps. Fix: bound the green call with its
-  own timeout, independent of the client's.
-- [OMNI-76] **L31** — Promotion serves the source snapshotted at canary time, not
-  necessarily what a human actually merged if the PR was amended after the
-  canary started. Fix: re-fetch the merged source at `observe_merge` time and
-  compare shas before promoting.
-- [OMNI-77] **L32** — Canary backend routing silently falls back to the legacy
-  in-memory path when `retire_canary` is called without a `pr_id`, or after a
-  DevOps restart — leaving Serve's green attached, or "promoting" only in
-  bookkeeping with nothing changing online. Fix: make the fallback loud.
-
-- [OMNI-85] **L41** — `commit-lint` exempts any commit whose subject starts with
-  `fixup!`/`squash!` from needing an OMNI key or `No-Ticket:` trailer, on the
-  assumption they're rebased away before merge — nothing enforces that
-  assumption, so a `--no-verify` commit titled `fixup! ...` can reach
-  `develop` with neither. Fix: fail on a `fixup!`/`squash!` subject reaching
-  CI instead of exempting it.
-- [OMNI-86] **L42** — The SLO gate (`sis/slo.py`) replays a fixed workload the same way
-  the pre-OMNI-41 benchmark did, and has the same memoisation hole (noted in
-  the OMNI-41 Resolved entry below, previously without an ID). No shipped
-  contract declares an SLO yet, so this is latent. Fix: apply the OMNI-41
-  fresh-input design here too before any contract ships an SLO.
 - [OMNI-87] **L43** — CLAUDE.md's Hard Rules describe "cost/brakes" as one FORBIDDEN
   unit, but only `sis/cost.py` (spend accounting) actually is; the
   breaker/threshold decision logic (`evaluate_brakes`, `failure_weight`,
@@ -137,11 +105,17 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-276] **L89** — a reply with no usage block, or counts that cannot price it, was charged what its counts said ($0 or less); it is now charged its worst case, with a warning and no usage
+- [OMNI-74] **L28** — a live canary unpickled the candidate's return values in the router and DevOps; since OMNI-48 a replica gets them from its sandbox worker as JSON (errors as a builtin exception with a message), and a test now pins that only plain data leaves a replica
+- [OMNI-76] **L31** — promotion served the source snapshotted when the canary started, even if the PR was amended and merged as amended; blue now serves what was merged, and a promotion whose merged source the canary never judged says so
+- [OMNI-77] **L32** — canary routing fell back to the legacy path in silence on a release without a `pr_id` or after a DevOps restart; when a Serve canary may hold it, the fallback is now reported in the result, the self-model, telemetry and a warning line
+- [OMNI-75] **L29** — a live canary awaited green in full before answering the caller, so a slow or hung candidate stalled every live client; the router now bounds each green call with its own timeout and counts a late answer as a green error
+- [OMNI-72] **L26** — a live-canary rejection filed two bugs for one event, one from DevOps and one from the cycle; the cycle now reuses the bug DevOps filed
 - [OMNI-86] **L42** — The SLO gate's warm-up call and repeated runs of the same input let a memoising candidate answer its timed calls from a cache; each round is now a fresh process and scratch that times each distinct input once
 - [OMNI-183] **L68** — three small cleanups from OMNI-163: one sha256 helper (`backtest.sha256_hex`) for the private index and its check, `build_fixture.py` states a fixture's last week once, and `private_backtests` lost its unused `root=`
 - [OMNI-143] **L48** — the runbook's hand sync after a `--loop` copied the run again under a folder named for the time of the copy; the loop now names its folder before its first cycle, and the runbook aims at it
 - [OMNI-85] **L41** — `commit-lint` exempted `fixup!`/`squash!` commits from the key rule on the assumption they are squashed before merge; it now fails any `fixup!`/`squash!`/`amend!` commit that reaches CI
-- [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `gauntlet-requirements.txt`, hash-locked from `poetry.lock`, and the gauntlet refuses an image built from other pins
+- [OMNI-83] **L38** — `Dockerfile.gauntlet` installed `mypy`/`pytest`/`hypothesis` unpinned; it now installs `mypy`/`pytest` from `gauntlet-requirements.txt`, hash-locked from `poetry.lock` (`hypothesis` dropped: no gate uses it in the container), and the gauntlet refuses an image built from other pins
 - [OMNI-141] **L58** — `test_fast_on_typical_inputs_but_slower_in_total_is_rejected` (and OMNI-274's full cycle) came out `inconclusive` under `-n auto`, which oversubscribes the benchmark's CPUs; such tests are now marked `timing` and run serially
 - [OMNI-81] **L36** — `scripts/aws_secret.py` uploaded a run's secrets whose Confluence spaces pointed at the real `SD` docs space
 - [OMNI-80] **L35** — `ConfluenceDocumentStore.create_page` overwrote a same-title page without approval, even one a person had edited
@@ -198,6 +172,11 @@ None open.
 - [OMNI-250] **L81 — `bootstrap()` returned before every role actor had registered, so a registry read straight after it saw half the org**
 - [OMNI-248] **L80 — Four small gaps: `sis.admin` could not reset a tripped breaker with no loop running; a forecast note reached the viewer as Markdown; the release calendar left out PADD 5 utilisation, so a fixture rebuild was refused; the docs named the AWS account and a personal email**
 - [OMNI-247] **L79 — CI never built the sandbox image, so every docker test skipped**
+- [OMNI-283] **M51 — The scheduled runner could skip the tear-down on a SIGTERM that landed just before it or inside an error handler, kept a held SIGTERM for a later step, and let a process-group SIGTERM reach tofu**
+- [OMNI-280] **M52 — AI promotion: a merge GitHub did not show yet dropped the hold, a self-review could approve, and a head that moved after the checks could merge**
+- [OMNI-281] **M53 — Provider adapters: object tool arguments, unreadable tool calls uncharged, Gemini blocked prompts and duplicate tool ids, no retry on 429/5xx, workbench review priced at the proposer's model**
+- [OMNI-282] **M54 — Holds per contract: one pending-PR record for all contracts, a surviving canary held other contracts' runs, and `main.py --contract` asked the VCS for the default contract**
+- [OMNI-284] **M55 — Serve canary: a hung green worker outlived the router's timeout, an unread merged file promoted silently, a release dropped its fallback, and the minimum step gain had no upper bound**
 - [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
@@ -462,3 +441,9 @@ None open.
 [OMNI-255]: https://olafzumpe.atlassian.net/browse/OMNI-255
 [OMNI-256]: https://olafzumpe.atlassian.net/browse/OMNI-256
 [OMNI-257]: https://olafzumpe.atlassian.net/browse/OMNI-257
+[OMNI-276]: https://olafzumpe.atlassian.net/browse/OMNI-276
+[OMNI-283]: https://olafzumpe.atlassian.net/browse/OMNI-283
+[OMNI-280]: https://olafzumpe.atlassian.net/browse/OMNI-280
+[OMNI-281]: https://olafzumpe.atlassian.net/browse/OMNI-281
+[OMNI-282]: https://olafzumpe.atlassian.net/browse/OMNI-282
+[OMNI-284]: https://olafzumpe.atlassian.net/browse/OMNI-284
