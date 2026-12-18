@@ -306,6 +306,27 @@ def test_a_key_another_provider_rejects_is_not_uploaded(
     assert no_upload == []
 
 
+def test_a_rejected_unneeded_key_is_skipped_without_blocking_the_needed_provider(
+    tmp_path: pathlib.Path, no_upload: list[Any], capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-293 follow-up: an expired/stale key for a provider the run does not
+    # use must not block uploading a valid --provider key; it is warned and omitted.
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret-value-GGGG")
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-stale-XXXX")
+    monkeypatch.setattr(
+        aws_secret, "check_key",
+        lambda provider, key: None if provider == "gemini" else "OpenAI rejected it (HTTP 401)")
+    assert aws_secret.main(["--upload", "--provider", "gemini",
+                            "--secrets-file", str(_secrets(tmp_path))]) == 0
+    [(payload, _, _)] = no_upload
+    assert payload["gemini"] == {"api_key": "gemini-secret-value-GGGG"}
+    assert "openai" not in payload
+    out = capsys.readouterr().out
+    assert "Skipping unneeded openai key" in out
+    assert "sk-openai-stale" not in out and "…XXXX" in out
+
+
 def test_the_key_checks_send_each_providers_own_header(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[Any] = []
 

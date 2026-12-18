@@ -486,6 +486,8 @@ touch the code a rule is about. History (what changed when) belongs in
     digest starts its budget at zero. It refuses with fewer than
     `brakes.holdout_rotation_min_weeks` fresh weeks and says which week makes
     enough: a small held-out set lets a lucky candidate clear the skill margin.
+    Only weeks the build makes episodes of count (OMNI-298): a catch-up week or
+    a withdrawn one is no episode. The new set starts at its first episode.
     A plain build or `--training` of a promoted private fixture keeps its
     committed weeks, because adding fresh weeks to a judged set would give
     judged weeks a new budget. The training split stays public series only.
@@ -882,6 +884,8 @@ touch the code a rule is about. History (what changed when) belongs in
 - Operate a running loop: `poetry run python -m sis.admin status|pause|resume|reset-breaker
   --reason "..."` (OMNI-61) — acts on the live CEO, audited to
   `runtime/operator_audit.jsonl`. `pause` idles the loop without tripping anything.
+  With no loop running it changes the saved state instead, after settling a
+  reservation no cycle reported on as the next CEO would (OMNI-301).
 - Docker sandbox image: `docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .`
   It installs the gate tools (mypy, pytest and what they need; not hypothesis,
   whose invariant harness runs on the host since OMNI-146) from

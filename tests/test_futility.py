@@ -82,6 +82,15 @@ def test_the_latest_retrain_with_nothing_after_it_is_not_judged() -> None:
     assert not verdict.stop and verdict.streak == 2
 
 
+def test_an_unmeasured_latest_retrain_is_not_counted_as_unchanged() -> None:
+    # OMNI-299 follow-up: current_mae=None means nothing has been measured
+    # after the latest retrain yet; matching current_predictor must not count it.
+    started = _started([0.30, 0.30, 0.30], predictors=["v1", "v1", "v1"])
+    verdict = judge(started, C, basis=BASIS, current_mae=None, rule=RULE,
+                    current_predictor="v1")
+    assert not verdict.stop and verdict.streak == 2
+
+
 def test_a_retrain_that_changed_no_predictor_did_not_cut_the_error() -> None:
     # OMNI-299 (M62): three retrains were rejected, so the same predictor "v1"
     # kept serving, and the market alone moved the error 0.40 -> 0.30 -> 0.20.

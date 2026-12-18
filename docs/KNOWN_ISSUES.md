@@ -16,64 +16,7 @@ None open.
 
 ## Medium
 
-- [OMNI-293] **M56** — `scripts/aws_secret.py` and `scripts/aws_scheduled_run.py`
-  remain hardwired to Anthropic after OMNI-275 and OMNI-285 *(found 2026-12-17
-  by the post-v0.11.0 review)*. `aws_secret.py` refuses `--upload` without
-  `ANTHROPIC_API_KEY`, ignores `$GEMINI_API_KEY` and `$OPENAI_API_KEY`, and
-  omits Gemini/OpenAI from `describe()` and preflight; `aws_scheduled_run.py`
-  exits 1 without `.anthropic.api_key`, exports neither `GEMINI_API_KEY` nor
-  `OPENAI_API_KEY`, and exposes no `RunConfig` flags for `proposer.llm_*` or
-  `reviewer.llm_*`.
-- [OMNI-294] **M57** — `_workbench_complete` mixes `text` blocks into
-  `tool_result` user turns, breaking Gemini's `functionResponse` turn schema
-  *(found 2026-12-17 by the post-v0.11.0 review)*. Appending `_WORKBENCH_CLOSED`
-  or a truncation note via `_add_text(messages[-1], ...)` leaves a user turn
-  with both `tool_result` and `text` blocks, which `to_gemini_contents` packs
-  into one `Content.parts` array that Gemini `v1beta` rejects with HTTP 400.
-- [OMNI-295] **M58** — Retrain-beats-incumbent (OMNI-237) falls back to the
-  naive baseline on incumbent worker timeout/error, and `QA.review` omits
-  `incumbent_source` on local/memory targets or resumed retrains *(found
-  2026-12-17 by the post-v0.11.0 review)*. Any failure or >10s call in the
-  incumbent worker substitutes the oracle baseline `base`, accepting retrains
-  worse than the merged incumbent; `QA.review` checks `merged` rather than
-  `baseline_source`, and `SWE` does not return `feature["retrain"]` on resumed
-  revision cycles.
-- [OMNI-296] **M59** — `sis/events.py` drops two weeks every year across
-  `America/New_York` DST transitions and never withdraws an outage flag when
-  EIA blanks utilisation *(found 2026-12-17 by the post-v0.11.0 review)*.
-  `events.outages` subtracts `timedelta(days=7)` (168h) across 167h/169h DST
-  boundaries, and omits later-blanked weeks from `Fetched.values` rather than
-  writing an `"absent"` withdrawal line to `events.jsonl`.
-- [OMNI-297] **M60** — `backtest.check_training` contradicts
-  `fixture_builder.build_training` on Monday/delayed captures, leaves a
-  `question_at` lookahead gap, and `load_training` does not reject licensed
-  series *(found 2026-12-17 by the post-v0.11.0 review)*. `check_training`
-  compares against midnight UTC of `min(starts)` rather than `first_question_at`,
-  and `load_training` checks `_simulated` without checking `EIA_RULES.licensed`.
-- [OMNI-298] **M61** — `scripts/build_fixture.py --rotate` counts withdrawn and
-  catch-up-skipped weeks toward `brakes.holdout_rotation_min_weeks` and shifts
-  `held_out_from` on later `--training` rebuilds *(found 2026-12-17 by the
-  post-v0.11.0 review)*.
-- [OMNI-299] **M62** — `holdout.judged_holdout` misses seven post-backtest
-  `harness:` reasons that omit the word `"gate"`, and `futility.judge` resets
-  the retrain streak on natural market-noise dips after unmerged retrains
-  *(found 2026-12-17 by the post-v0.11.0 review)*.
-- [OMNI-300] **M63** — `EpisodicStore.save_state` overwrites corrupt non-dict
-  state (and raises raw JSON errors in DuckDB instead of `StateUnreadable`),
-  and `DuckDBEpisodicStore.events()` orders by `ts` without a `seq` tie-breaker
-  *(found 2026-12-17 by the post-v0.11.0 review)*.
-- [OMNI-301] **M64** — `sis.admin` offline mode ignores unsettled `reserved_usd`
-  in saved CEO state (under-reporting spend/streak and allowing post-reset
-  re-trips on next boot) and crashes on `RuntimeError` from
-  `ray.init(address="auto")` *(found 2026-12-17 by the post-v0.11.0 review)*.
-- [OMNI-302] **M65** — Operator UI `build_config_panel` never refreshes its
-  `views` baseline after saving (blocking subsequent `soft_` saves or reverts
-  in the same session), and `operator.save_edits` has no file lock *(found
-  2026-12-17 by the post-v0.11.0 review)*.
-- [OMNI-303] **M66** — `sis/site_export.py` counts intermediate `feature_step`
-  and unmerged PR rows in `accepted` (understating `per_accepted_usd`), drops
-  the persistence baseline on the first week after any model promotion, and
-  hardcodes `margin_pct: 10` *(found 2026-12-17 by the post-v0.11.0 review)*.
+None open.
 
 ## Low
 
@@ -261,6 +204,11 @@ None open.
 - [OMNI-296] **M59 — The refinery-outage flags skipped the two weeks across each daylight-saving change, and a flag stayed set after EIA blanked its utilisation**
 - [OMNI-297] **M60 — The training split's declaration check refused a sound split or let one reach past the first held-out question, and loading did not refuse a licensed series**
 - [OMNI-299] **M62 — Benchmark and SLO harness faults that named no gate were left out of the holdout count, and a market dip after a rejected retrain reset the futility streak**
+- [OMNI-301] **M64 — With no loop running, `sis.admin` ignored a reservation no cycle reported on, so status under-reported spend and the next boot undid a reset; it also crashed when Ray raised `RuntimeError`**
+- [OMNI-300] **M63 — A save replaced saved state whose own key `load_state` refused (the DuckDB store raised a raw JSON error instead), and DuckDB returned records sharing a timestamp in no fixed order**
+- [OMNI-298] **M61 — `build_fixture.py --rotate` counted catch-up and withdrawn weeks toward the rotation minimum, and a skipped first fresh week made a later `--training` rebuild move `held_out_from`**
+- [OMNI-303] **M66 — The landing page counted every feature step and every PR record as an accepted improvement, showed no persistence baseline on a new model's first week, and always said 10%**
+- [OMNI-302] **M65 — The operator UI compared every save with the page as first loaded, so a saved `strict_` key or an unset choice blocked later `soft_` saves and a revert read as no change; two saves at once could overwrite each other**
 - [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
@@ -544,13 +492,7 @@ None open.
 [OMNI-290]: https://olafzumpe.atlassian.net/browse/OMNI-290
 [OMNI-291]: https://olafzumpe.atlassian.net/browse/OMNI-291
 [OMNI-292]: https://olafzumpe.atlassian.net/browse/OMNI-292
-[OMNI-293]: https://olafzumpe.atlassian.net/browse/OMNI-293
-[OMNI-294]: https://olafzumpe.atlassian.net/browse/OMNI-294
-[OMNI-295]: https://olafzumpe.atlassian.net/browse/OMNI-295
-[OMNI-296]: https://olafzumpe.atlassian.net/browse/OMNI-296
-[OMNI-297]: https://olafzumpe.atlassian.net/browse/OMNI-297
 [OMNI-298]: https://olafzumpe.atlassian.net/browse/OMNI-298
-[OMNI-299]: https://olafzumpe.atlassian.net/browse/OMNI-299
 [OMNI-300]: https://olafzumpe.atlassian.net/browse/OMNI-300
 [OMNI-301]: https://olafzumpe.atlassian.net/browse/OMNI-301
 [OMNI-302]: https://olafzumpe.atlassian.net/browse/OMNI-302

@@ -302,15 +302,20 @@ def main(argv: list[str] | None = None) -> int:
         print("\n✗ Refusing: " + "; ".join(f"{KEY_ENV[p]} is not set" for p in missing)
               + " (the run's proposer or reviewer needs it).")
         return 1
+    upload_keys = dict(keys)
     if not args.skip_key_check:
         for provider, key in keys.items():
             rejected = check_key(provider, key)
             if rejected is not None:
-                print(f"\n✗ Refusing: the {provider} key ending {key_hint(key)}: "
-                      f"{rejected}. Pass --skip-key-check to upload it anyway.")
-                return 1
-            print(f"  ✓ {provider} accepts the key")
-    version = upload(build_payload(raw, keys), args.secret_id, args.region)
+                if provider in needed:
+                    print(f"\n✗ Refusing: the {provider} key ending {key_hint(key)}: "
+                          f"{rejected}. Pass --skip-key-check to upload it anyway.")
+                    return 1
+                print(f"  ! Skipping unneeded {provider} key ending {key_hint(key)}: {rejected}")
+                upload_keys.pop(provider, None)
+            else:
+                print(f"  ✓ {provider} accepts the key")
+    version = upload(build_payload(raw, upload_keys), args.secret_id, args.region)
     print(f"\n✓ Uploaded {args.secret_id!r} in {args.region} (version {version}).")
     return 0
 

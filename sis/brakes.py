@@ -211,6 +211,39 @@ def streak_after(
     return streak + failure_weight(reject_gate, slo_failure_weight=slo_failure_weight)
 
 
+def settle_saved(snapshot: Mapping[str, Any], cfg: CEOConfig) -> dict[str, Any]:
+    """Saved CEO state with a reservation no cycle reported on settled. Pure.
+
+    What ``CEO._settle_unknown_outcome`` does to the same state when a CEO
+    boots from it: the reservation is counted as spent and the cycle as a
+    failure, and either may trip a brake. ``sis.admin`` reads and changes
+    saved state with no CEO running, so it settles first: otherwise its status
+    shows less spend than the next CEO will, and a reset it saves is undone
+    by the charge that CEO makes on boot. State with nothing reserved comes
+    back unchanged.
+    """
+    after = dict(snapshot)
+    reserved = float(after.get("reserved_usd") or 0.0)
+    if not reserved:
+        return after
+    after["spent_usd"] = float(after.get("spent_usd", 0.0)) + reserved
+    after["reserved_usd"] = 0.0
+    after["consecutive_failures"] = streak_after(
+        float(after.get("consecutive_failures", 0.0)), success=False, reject_gate=None,
+        slo_failure_weight=cfg.slo_failure_weight)
+    version = after.get("version")
+    if type(version) is int:
+        after["version"] = version + 1
+    reason = evaluate_brakes(
+        spent=after["spent_usd"], budget=cfg.budget_usd,
+        consecutive_failures=after["consecutive_failures"], threshold=cfg.breaker_threshold,
+        accepted=int(after.get("accepted", 0)),
+        max_cost_per_accepted=cfg.max_cost_per_accepted_usd, slo_min_spend=cfg.slo_min_spend_usd)
+    if reason and not after.get("tripped"):
+        after.update(tripped=True, trip_reason=reason)
+    return after
+
+
 def within_budget(*, spent: float, reserved: float, estimate: float, budget: float) -> bool:
     """May an attempt estimated at *estimate* start under the hard cap? Pure.
 

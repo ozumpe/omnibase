@@ -40,6 +40,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sis import brakes
 from sis.operator import (
     MIN_JUSTIFICATION_CHARS,
     OPERATOR_AUDIT_JSONL,
@@ -241,7 +242,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         # Any, like every role handle in sis.org: Ray's stubs type actor
         # methods too loosely to be worth fighting here.
         ceo: Any = ray.get_actor(CEO_NAME, namespace=NAMESPACE)
-    except (ConnectionError, ValueError) as exc:
+    except (ConnectionError, ValueError, RuntimeError) as exc:
+        # RuntimeError: what Ray raises when no cluster is there to reach.
         return _offline(args.action, args.reason, unreachable=str(exc))
 
     before: dict[str, Any] = ray.get(ceo.state_snapshot.remote())
@@ -301,6 +303,12 @@ def _offline(action: str, reason: str, *, unreachable: str) -> int:
             print("no loop is running and no CEO state is saved; nothing to change.",
                   file=sys.stderr if action != "status" else sys.stdout)
             return 0 if action == "status" else 1
+        # As the next CEO will see it (OMNI-301): a cycle that never reported
+        # is spend and a failure, so status shows it and a reset is not undone.
+        saved, before = before, brakes.settle_saved(before, brakes.ceo_config_from_env())
+        if before != saved:
+            print(f"a cycle never reported on its ${float(saved['reserved_usd']):.4f} "
+                  "reservation: counted as spent and as a failure, as the next loop would.")
         decided = plan(action, before, reason)
         if decided.method is None:
             print(f"no loop is running; saved state: {describe(before)}")
@@ -313,7 +321,7 @@ def _offline(action: str, reason: str, *, unreachable: str) -> int:
             print("the saved CEO state changed while this ran; run the command again.",
                   file=sys.stderr)
             return 1
-        _audit(action, before, after, reason, note="sis.admin (offline: saved state)")
+        _audit(action, saved, after, reason, note="sis.admin (offline: saved state)")
     print(f"no loop is running; changed its saved state. {decided.message}")
     print(describe(after))
     return 0

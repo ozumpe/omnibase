@@ -203,7 +203,8 @@ def judge(events: Iterable[EpisodicEvent], contract: str, *, basis: str,
         [(current_mae, current_predictor)] if started else [])
     streak = 0
     for retrain, (after, measured_on) in zip(reversed(started), reversed(afters), strict=True):
-        unchanged = retrain.predictor is not None and retrain.predictor == measured_on
+        unchanged = (after is not None and retrain.predictor is not None
+                     and retrain.predictor == measured_on)
         verdict = False if unchanged else improved(retrain.mae, after, rule.min_improvement)
         if verdict is None:
             if streak == 0:

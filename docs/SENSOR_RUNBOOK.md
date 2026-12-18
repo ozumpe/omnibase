@@ -156,8 +156,9 @@ When the held-out judgements run out (`python -m sis.admin holdout`), or earlier
    ```bash
    poetry run python scripts/build_fixture.py --fixture ca_price_wholesale --rotate
    ```
-   It needs at least `brakes.holdout_rotation_min_weeks` fresh weeks, and with
-   fewer it names the week that makes enough.
+   It needs at least `brakes.holdout_rotation_min_weeks` fresh weeks that
+   become episodes, and with fewer it names the week that makes enough, or the
+   weeks that are no episode (a catch-up release, or a withdrawn value).
 3. Sync `private/` to the bucket (as above) and open a PR with `private.json`,
    `training.json`, `README.md` and the calendar.
 

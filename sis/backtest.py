@@ -580,12 +580,14 @@ def build_script(
                 print("NOINCUMBENT", json.dumps({{"why": why}}))
                 sys.exit({EXIT_NO_INCUMBENT})
 
-            inc_deadline = _time.monotonic() + incumbent["timeout"]
+            inc_remaining = float(incumbent["timeout"])
             try:
                 with open(incumbent["source"], encoding="utf-8") as fh:
+                    _inc_t0 = _time.monotonic()
                     inc = _sw.SandboxWorker(
                         fh.read(), {entry!r}, name=incumbent["worker"],
                         call_timeout_s=incumbent["timeout"]).start()
+                    inc_remaining -= _time.monotonic() - _inc_t0
                 # Every early exit below closes it too (OMNI-253).
                 import atexit
                 atexit.register(inc.close)
@@ -710,16 +712,17 @@ def build_script(
             if inc is not None:
                 inc_answer = None
                 if inc:
-                    remaining = inc_deadline - _time.monotonic()
-                    if remaining <= 0:
+                    if inc_remaining <= 0:
                         _no_incumbent("it ran out of time")
+                    _inc_t0 = _time.monotonic()
                     try:
-                        reply = inc.call([inc_args], timeout_s=remaining).results[0]
+                        reply = inc.call([inc_args], timeout_s=inc_remaining).results[0]
                     except Exception as exc:
                         # Timed out or died: not a judgement of the incumbent's
                         # answers, and scoring the baseline instead would pass
                         # a retrain worse than it (OMNI-295).
                         _no_incumbent(f"a call failed ({{type(exc).__name__}})")
+                    inc_remaining -= _time.monotonic() - _inc_t0
                     inc_answer = canon.canonical(reply.value) if reply.ok else None
                 if not _number(inc_answer):
                     inc_answer = base

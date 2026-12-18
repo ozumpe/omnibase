@@ -26,7 +26,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from sis.adapters_real import EIA_PUBLIC_SERIES, EIA_SERIES
-from sis.episodic import ACCEPTED_OUTCOMES, ScoredWeek
+from sis.contract import REGISTERED_CONTRACTS
+from sis.episodic import ScoredWeek
 
 PUBLIC_TARGETS: frozenset[str] = EIA_PUBLIC_SERIES
 LICENSED_SERIES: frozenset[str] = frozenset(EIA_SERIES) - EIA_PUBLIC_SERIES
@@ -81,6 +82,14 @@ _OUTCOME_WORDS: Mapping[str, str] = {
 }
 
 
+# What makes one accepted improvement on the page: a pull request that passed
+# every gate (or a merge of one), counted once per PR, and none a human closed
+# without merging (OMNI-303). A feature's steps are not: its PR counts once.
+_IMPROVED = frozenset({"verified_awaiting_human_merge", "promoted", "human_merged",
+                       "agent_merged"})
+_DECLINED = frozenset({"human_declined", "pr_vanished"})
+
+
 class ExportRefused(ValueError):
     """The page data would show something it must not. Nothing is written."""
 
@@ -124,7 +133,17 @@ def weeks(series: Iterable[ScoredWeek], *, target: str, contract: str | None = N
         held = latest.get(row.week)
         if held is None or row.revision >= held.revision:
             latest[row.week] = row
-    value_at = {row.next_week: row.actual for row in latest.values()}
+    # A week's actual is the world's, not the predictor's: read from every row
+    # of this target and contract, its latest revision, so the first week a new
+    # predictor is scored still has persistence beside it (OMNI-303).
+    known: dict[str, ScoredWeek] = {}
+    for row in rows:
+        if row.actual is None:
+            continue
+        held = known.get(row.next_week)
+        if held is None or (row.ts, row.revision) >= (held.ts, held.revision):
+            known[row.next_week] = row
+    value_at = {week: row.actual for week, row in known.items()}
     return [Week(week=row.week, next_week=row.next_week, predicted=row.predicted,
                  baseline=value_at.get(row.week), actual=row.actual)
             for row in sorted(latest.values(), key=lambda row: row.week)
@@ -181,13 +200,40 @@ def cost(records: Iterable[Mapping[str, Any]], *, budget_usd: float) -> dict[str
     """Spend in these records, the budget, and the cost of each accepted improvement."""
     listed = list(records)
     spent = sum(float(record.get("cost_usd") or 0.0) for record in listed)
-    accepted = sum(1 for record in listed if record.get("outcome") in ACCEPTED_OUTCOMES)
+    accepted = improvements(listed)
     return {
         "spent_usd": round(spent, 2),
         "budget_usd": round(budget_usd, 2),
         "accepted": accepted,
         "per_accepted_usd": round(spent / accepted, 2) if accepted else None,
     }
+
+
+def improvements(records: Iterable[Mapping[str, Any]]) -> int:
+    """How many accepted improvements *records* show: one per pull request. Pure."""
+    prs: set[str] = set()
+    declined: set[str] = set()
+    unnamed = 0
+    for record in records:
+        outcome, pr = record.get("outcome"), record.get("pr_id")
+        if outcome in _DECLINED and pr:
+            declined.add(str(pr))
+        elif outcome in _IMPROVED:
+            if pr:
+                prs.add(str(pr))
+            else:
+                unnamed += 1
+    return len(prs - declined) + unnamed
+
+
+def margin_pct(contract: str) -> int:
+    """The margin *contract*'s skill check asks over its baseline, in percent."""
+    declared = next((c for c in REGISTERED_CONTRACTS if c.name == contract), None)
+    skill = getattr(declared, "skill", None)
+    if skill is None:
+        raise ExportRefused(f"{contract}: no skill check, so the page cannot say what it "
+                            "must beat")
+    return round(float(skill.margin) * 100)
 
 
 def page_data(*, records: Sequence[Mapping[str, Any]], series: Iterable[ScoredWeek],
@@ -206,7 +252,7 @@ def page_data(*, records: Sequence[Mapping[str, Any]], series: Iterable[ScoredWe
         "contract": contract,
         "question": QUESTIONS[contract],
         "baseline": "persistence: next week's price will be the same as this week's",
-        "margin_pct": 10,
+        "margin_pct": margin_pct(contract),
         "scoreboard": {
             "weeks": [{"week": w.week, "next_week": w.next_week,
                        "predicted": round(w.predicted, 3),

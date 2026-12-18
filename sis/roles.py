@@ -792,7 +792,8 @@ class SWE(Role):
                 # OMNI-135), and a full one's PR failed to open (OMNI-55).
                 # Finished now, without paying for another proposal; the
                 # review's spend is reported even if what follows raises.
-                paid.update(contract=spec.name, cost=0.0)
+                paid.update(contract=spec.name, cost=0.0,
+                            retrain=bool(building and (retrain or feature.get("retrain"))))
                 return self._finish_feature(
                     story_id, spec, feature, head, _sha(head),
                     "all gates passed" if building else str(enough), paid)

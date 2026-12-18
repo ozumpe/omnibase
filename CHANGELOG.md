@@ -15,14 +15,17 @@ release renames that heading to the new tag.
 
 - OMNI-293 (M56): `scripts/aws_secret.py` uploads every LLM key it finds
   (`$GEMINI_API_KEY`, `$OPENAI_API_KEY` or the file's blocks, as well as
-  Anthropic's), checks each with its provider, and requires the ones
-  `--provider` names (Anthropic by default). `aws_scheduled_run.py run` takes
+  Anthropic's), checks each with its provider (refusing on a rejected
+  `--provider` key and skipping a rejected unneeded one with a warning), and
+  requires the ones `--provider` names (Anthropic by default).
+  `aws_scheduled_run.py run` takes
   `--proposer-provider/--proposer-model/--reviewer-provider/--reviewer-model`,
   exports them and each provider's key on the box, and ends before any spend
   if the secret lacks one.
-- OMNI-294 (M57): a user turn holding tool results and text goes to Gemini as
-  two turns, the function responses first, so the workbench's closing note no
-  longer draws a 400.
+- OMNI-294 (M57): a user turn holding tool results and text folds the text
+  into the last `functionResponse` output for Gemini, avoiding both mixed
+  parts and consecutive `user` turns so the workbench's closing note no longer
+  draws a 400.
 - OMNI-295 (M58): when the merged model a retrain must beat cannot be asked
   (its worker breaks, hangs starting, or a call times out or dies), the
   backtest gate ends as a harness fault instead of scoring persistence for it.
@@ -48,6 +51,36 @@ release renames that heading to the new tag.
   version it started from (`trigger_predictor`); one whose error after was
   measured on that same version (rejected, or not merged yet) counts as no
   cut in error, so a market dip no longer resets the streak.
+- OMNI-301 (M64): with no loop running, `sis.admin` settles a reservation no
+  cycle reported on (`brakes.settle_saved`) before it shows or changes the
+  saved CEO state, as the next CEO would on boot: `status` counts it as spent
+  and as a failure, and a `reset-breaker` it saves is not undone by that
+  charge. A `RuntimeError` from `ray.init` falls back to the saved state too.
+- OMNI-300 (M63): `save_state` refuses, with `StateUnreadable`, to replace a
+  key whose saved state `load_state` would refuse (not an object, or in
+  DuckDB not JSON), as it already did for an unreadable file. DuckDB's
+  `episodes` gets a `seq` column, so records sharing a timestamp come back in
+  the order written, as the jsonl store gives them.
+- OMNI-298 (M61): `build_fixture.py --rotate` counts only the fresh weeks the
+  build makes episodes of toward `brakes.holdout_rotation_min_weeks`: a
+  catch-up week known before its question, or one withdrawn since, no longer
+  counts, and the refusal names them. The new held-out set and its training
+  split start at the first episode, so a later `--training` rebuild after
+  promotion gives the same `held_out_from`. The weeks the trace answers are
+  dated in the release calendar's timezone, as the build dates them.
+- OMNI-303 (M66): the landing page counts one accepted improvement per pull
+  request that passed every gate (or was merged), none for a feature's
+  intermediate steps, a second record of the same PR, or a PR a human closed
+  without merging (`site_export.improvements`). Persistence reads each week's
+  actual from every row of the contract, so a new model's first scored week
+  keeps its baseline. The margin shown is the contract's own skill margin.
+- OMNI-302 (M65): the operator UI's config panel re-reads `config.yml` after
+  each save and clears the `strict_` confirmation, so the next save compares
+  against what is on disk: a saved `strict_` key is not resubmitted, and
+  putting a value back is a change. An unset choice (`canary.backend`) offers
+  "(unset)" instead of showing its first choice, which made every save submit
+  a `strict_` change. `operator.save_edits` reads, writes and audits under an
+  exclusive lock (`runtime/config.lock`).
 - OMNI-288..292 (H16..H20): five High fixes from the post-v0.11.0 review.
   `main.py --loop --loop-trigger model-error` now resolves the watched
   forecaster before `bootstrap()` (and refuses an explicit non-forecasting

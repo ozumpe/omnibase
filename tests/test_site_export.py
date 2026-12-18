@@ -199,3 +199,66 @@ def test_the_scoreboard_shows_only_the_pages_own_contract() -> None:
     assert [w["predicted"] for w in data["scoreboard"]["weeks"]] == [4.69]
     assert [w.predicted for w in weeks(ours + theirs, target=CALIFORNIA,
                                        contract="ca_price_persistence")] == [9.99]
+
+
+# --- OMNI-303 (M66) -------------------------------------------------------------------
+
+
+def test_an_accepted_improvement_is_one_pull_request_not_every_step_or_record() -> None:
+    # A feature's steps are committed to its branch and become one PR; a PR a
+    # human then merged is one improvement, not two; one a human closed
+    # without merging is none. Counting records made $0.90 look like $0.18.
+    records = [
+        {"outcome": "feature_step", "cost_usd": 0.10},
+        {"outcome": "feature_step", "cost_usd": 0.10},
+        {"outcome": "verified_awaiting_human_merge", "pr_id": "24", "cost_usd": 0.30},
+        {"outcome": "human_merged", "pr_id": "24", "cost_usd": 0.0},
+        {"outcome": "verified_awaiting_human_merge", "pr_id": "25", "cost_usd": 0.40},
+        {"outcome": "human_declined", "pr_id": "25", "cost_usd": 0.0},
+    ]
+    assert cost(records, budget_usd=2.5) == {"spent_usd": 0.9, "budget_usd": 2.5,
+                                             "accepted": 1, "per_accepted_usd": 0.9}
+
+
+def test_a_merge_seen_without_its_cycle_still_counts_once() -> None:
+    # The cycle ran on an earlier box; this log only saw the merge.
+    records = [{"outcome": "agent_merged", "pr_id": "31", "cost_usd": 0.0},
+               {"outcome": "agent_merged", "pr_id": "31", "cost_usd": 0.0},
+               {"outcome": "rolled_back", "cost_usd": 0.5}]
+    assert cost(records, budget_usd=2.5)["accepted"] == 1
+
+
+def test_persistence_survives_a_new_predictor() -> None:
+    # The actual price of a week is the world's, not the predictor's: the
+    # first week the new model is scored still has persistence beside it.
+    series = [_row("2026-11-02", "2026-11-09", 4.60, 4.70, predictor="old", ts="2026-11-10"),
+              _row("2026-11-09", "2026-11-16", 4.72, 4.74, predictor="new", ts="2026-11-17")]
+    shown = weeks(series, target=CALIFORNIA)
+    assert [w.week for w in shown] == ["2026-11-09"]
+    assert shown[0].baseline == 4.70 and shown[0].beat_baseline is True
+
+
+def test_persistence_takes_the_latest_revision_of_the_actual() -> None:
+    series = [_row("2026-11-02", "2026-11-09", 4.60, 4.70, predictor="old", ts="2026-11-10"),
+              _row("2026-11-02", "2026-11-09", 4.60, 4.71, predictor="old", revision=1,
+                   ts="2026-11-12"),
+              _row("2026-11-09", "2026-11-16", 4.72, 4.74, predictor="new", ts="2026-11-17")]
+    assert weeks(series, target=CALIFORNIA)[0].baseline == 4.71
+
+
+def test_the_margin_shown_is_the_contracts_own(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    from sis import contract as contract_module
+    from sis import site_export
+    from sis.backtest import BacktestSkill
+
+    assert _page([])["margin_pct"] == 10
+    wholesale = next(c for c in contract_module.REGISTERED_CONTRACTS
+                     if c.name == "ca_price_wholesale")
+    wider = replace(wholesale, skill=BacktestSkill(baseline="persistence", margin=0.15))
+    monkeypatch.setattr(site_export, "REGISTERED_CONTRACTS", (wider,))
+    assert _page([])["margin_pct"] == 15
+    monkeypatch.setattr(site_export, "REGISTERED_CONTRACTS", ())
+    with pytest.raises(ExportRefused, match="no skill check"):
+        _page([])

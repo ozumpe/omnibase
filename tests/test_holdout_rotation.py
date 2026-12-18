@@ -189,3 +189,127 @@ def test_a_plain_rebuild_keeps_the_promoted_weeks_and_takes_no_fresh_ones(
     training = json.loads((load_staged("ca_price_wholesale").directory / TRAINING_FILE)
                           .read_text(encoding="utf-8"))
     assert training["held_out_from"] == "2022-09-12"
+
+
+# --- OMNI-298 (M61): only weeks that become episodes count ----------------------------
+
+
+def _late_calendar(tmp_path: pathlib.Path, released: dict[str, str]) -> None:
+    """Rewrite the test's calendar so each CA/US price week in *released* comes out late."""
+    path = tmp_path / "calendar.json"
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    raw["reports"]["gdu"]["releases"].update(released)
+    path.write_text(json.dumps(raw, sort_keys=True), encoding="utf-8")
+
+
+def _withdraw(tmp_path: pathlib.Path, week: str) -> None:
+    """Append a later capture in which EIA withdrew the CA price for *week*."""
+    from sis.adapters_real import EIA_RULES, eia_period, eia_published
+    from sis.sensor_trace import Fetched, capture_lines
+    from tests.test_fixture_builder import (
+        CA,
+        CA_PRICES,
+        FETCHED,
+        FRIDAYS,
+        MONDAYS,
+        STOCK_LEVELS,
+        STOCKS,
+        US,
+        US_PRICES,
+        WEEKDAYS,
+        _series,
+    )
+
+    first = _spot_trace()
+    prices: dict[str, object] = dict(CA_PRICES, **{week: "NA"})
+    spot = {day.isoformat(): round(2.0 + day.toordinal() % 97 / 100, 3) for day in WEEKDAYS}
+    second = capture_lines(
+        first, [Fetched(STOCKS, "Thousand Barrels", _series(FRIDAYS, STOCK_LEVELS, 27000.0)),
+                Fetched(CA, "Dollars per Gallon",
+                        [(eia_period(day.strftime("%Y%m%d")), prices.get(day.isoformat(), 4.60))
+                         for day in MONDAYS]),
+                Fetched(US, "Dollars per Gallon", _series(MONDAYS, US_PRICES, 3.90)),
+                Fetched(SPOT, "Dollars per Gallon", _series(WEEKDAYS, spot, 3.25))],
+        EIA_RULES, capture="eia-20261016T020000.000000Z-abcdef02",
+        fetched_at=FETCHED + datetime.timedelta(days=1), published=eia_published,
+        provenance={"url": "https://www.eia.gov/opendata/bulk/PET.zip", "sha256": "cd" * 32,
+                    "attribution": "Source: U.S. Energy Information Administration (Oct 2026)"})
+    (tmp_path / "eia.jsonl").write_text(
+        "".join(json.dumps(line, sort_keys=True) + "\n" for line in [*first, *second]),
+        encoding="utf-8")
+
+
+def test_a_catch_up_week_does_not_count_toward_the_rotation_minimum(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    # 2022-10-31's price came out after 2022-11-07's, so 2022-11-07 has no
+    # honest question and the build skips it. Five fresh weeks, four episodes:
+    # the plan counted five against a minimum of five and staged four.
+    script, args = _setup(tmp_path, monkeypatch)
+    _late_calendar(tmp_path, {"2022-10-31": "2022-11-09"})
+    before = _tree(tmp_path / "specs")
+    monkeypatch.setenv("SIS_HOLDOUT_ROTATION_MIN_WEEKS", "5")
+    assert script.main([*args, "--rotate", "--last", "2022-11-14"]) == 1
+    err = capsys.readouterr().err
+    assert "4 of the 5 fresh week(s) would be held-out episodes" in err
+    assert "at least 5 (brakes.holdout_rotation_min_weeks)" in err
+    assert "2022-11-07" in err
+    assert _tree(tmp_path / "specs") == before
+
+
+def test_a_withdrawn_week_does_not_count_toward_the_rotation_minimum(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    script, args = _setup(tmp_path, monkeypatch)
+    _withdraw(tmp_path, "2022-10-24")
+    monkeypatch.setenv("SIS_HOLDOUT_ROTATION_MIN_WEEKS", "5")
+    assert script.main([*args, "--rotate", "--last", "2022-11-14"]) == 1
+    err = capsys.readouterr().err
+    assert "4 of the 5 fresh week(s) would be held-out episodes" in err
+    assert "2022-10-24" in err
+
+
+def test_a_skipped_first_fresh_week_starts_the_held_out_set_where_a_rebuild_will(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    # 2022-10-10's price came out after 2022-10-17's, so the first fresh week is
+    # skipped. The held-out set then starts 2022-10-24; the training split said
+    # 2022-10-17, and a --training rebuild after promotion moved it.
+    script, args = _setup(tmp_path, monkeypatch)
+    _late_calendar(tmp_path, {"2022-10-10": "2022-10-19"})
+    monkeypatch.setenv("SIS_HOLDOUT_ROTATION_MIN_WEEKS", "4")
+    assert script.main([*args, "--rotate", "--last", "2022-11-14"]) == 0, \
+        capsys.readouterr().err
+    out = capsys.readouterr().out
+    assert "4 of the 5 fresh week(s) are held-out episodes, from 2022-10-24" in out
+    staged = load_staged("ca_price_wholesale")
+    files = {name: (staged.directory / name).read_text(encoding="utf-8")
+             for name in staged.files}
+    index = json.loads(files["private.json"])
+    assert [e["name"] for e in index["episodes"]] == \
+        [w.isoformat() for w in _weeks("2022-10-24", 4)]
+    rotated = json.loads(files[TRAINING_FILE])
+    assert rotated["held_out_from"] == "2022-10-24"
+
+    # Promote the held-out index, then rebuild the training split alone: it
+    # must come out the same, byte for byte.
+    (tmp_path / "specs" / "ca_price_wholesale" / "private.json").write_text(
+        files["private.json"], encoding="utf-8")
+    assert script.main([*args, "--training"]) == 0, capsys.readouterr().err
+    rebuilt = (load_staged("ca_price_wholesale").directory / TRAINING_FILE) \
+        .read_text(encoding="utf-8")
+    assert rebuilt == files[TRAINING_FILE]
+
+
+def test_the_weeks_the_trace_answers_are_dated_in_the_calendar_s_timezone() -> None:
+    from tests.test_fixture_builder import CA
+
+    script = _script()
+    tz = _spot_calendar().timezone
+    # Midnight UTC on Monday is Sunday evening in New York, where the build
+    # keys its weeks.
+    lines: list[dict[str, object]] = [
+        {"kind": "reading", "series": CA, "event_time": "2022-10-17T00:00:00+00:00"},
+        {"kind": "reading", "series": CA, "event_time": "2022-10-24T00:00:00-04:00"},
+    ]
+    assert script._answered(lines, CA, tz) == [D("2022-10-16"), D("2022-10-24")]
