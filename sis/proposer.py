@@ -483,7 +483,16 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
                                             client.model))
         if not open_:
             _add_text(messages[-1], _WORKBENCH_CLOSED)
+            if turns > 0:
+                size += len(_WORKBENCH_CLOSED.encode("utf-8"))
         limit = limits.turn_limit if open_ else final_limit
+        if _last_cost_usd + workbench.turn_bound_usd(size, limit, client.model) > limits.spend_usd:
+            raise ProposalCutOff(
+                f"the workbench reached its ${limits.spend_usd:g} spend limit before the "
+                f"final answer (max_tokens={limit}) could be sent")
+        remember = getattr(client, "remember_input_count", None)
+        if callable(remember):
+            remember(size)
         try:
             turn = client.converse(system=system, messages=messages, tools=tools,
                                    max_tokens=limit, allow_tools=open_)

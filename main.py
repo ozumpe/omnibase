@@ -125,11 +125,33 @@ class Intake:
     after_cycle: Callable[[loop.Work, Mapping[str, Any]], None] | None = None
 
 
+def resolve_loop_contract(contract_name: str | None, trigger: str, *,
+                          loop_mode: bool = True) -> str | None:
+    """The contract ``--loop`` runs on, resolved before :func:`org.bootstrap` (OMNI-288).
+
+    ``model-error`` watches a forecasting contract: with no contract chosen it
+    selects the twin (:func:`error_series.forecast_contract`), and an explicit
+    non-forecasting ``--contract`` is refused before any actor starts instead of
+    watching the twin while running cycles on the non-forecaster.
+    """
+    if not loop_mode or trigger != "model-error":
+        return contract_name
+    from sis import error_series
+
+    available = error_series.forecasters()
+    if contract_name is not None and contract_name not in {c.name for c in available}:
+        shown = ", ".join(c.name for c in available) or "none declared"
+        raise ValueError(
+            f"--loop-trigger model-error watches a forecasting contract ({shown}), "
+            f"not {contract_name!r}")
+    return error_series.forecast_contract(contract_name, available=available).name
+
+
 def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
     """``loop.trigger`` (OMNI-197); the model-error one behind the futility stop (OMNI-231)."""
     settings = config.config()
-    title, body = _proposal(contract_name)
     if settings.loop.trigger != "model-error":
+        title, body = _proposal(contract_name)
         return Intake(loop.repeat(title, body))
     from sis import error_series, futility
     from sis.ports import Severity
@@ -138,6 +160,7 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
     budget, floor, window = loop.model_error_rules(settings.model_error)
     store = episodic.get_episodic_store()
     watched = error_series.forecast_contract(contract_name or settings.contracts.default)
+    title, body = _proposal(watched.name)
     print(f"[main] model-error trigger on {watched.name}: MAE budget {budget.mae_budget:g}, "
           f"skill floor {floor.skill_floor:+g}, {budget.windows} window(s) of {window} "
           "week(s) in a row")
@@ -167,7 +190,7 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
                          min_improvement=float(brakes.futility_min_improvement))
     brake = loop.RetrainBrake(futility.Guard(store, Pager(), rule), watched.name,
                               loop.futility_basis(watched), target=CALIFORNIA,
-                              version=lambda: predictor().version)
+                              version=lambda: predictor().version, title=title, body=body)
     print(f"[main] futility stop: {rule.retrains} retrain(s) in a row that cut the error by "
           f"less than {rule.min_improvement:.0%} stop retraining {watched.name}")
     return Intake(loop.model_error_trigger(
@@ -180,13 +203,17 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
 def run_server_loop(
     canary_backend: str | None = None, contract_name: str | None = None
 ) -> None:
+    contract_name = resolve_loop_contract(
+        contract_name, config.config().loop.trigger, loop_mode=True)
+    if contract_name and config.config().contracts.default != contract_name:
+        config.apply_cli_overrides({"contracts.default": contract_name})
     handles = org.bootstrap()
     print("[main] server loop starting (Ctrl-C to stop gracefully)")
     pacing = config.config().loop
     # repeat() never runs dry, so loop.max_cycles is a clean bound and an
     # unbounded run keeps improving until Ctrl-C (rather than idling after one).
     # The contract itself reaches every cycle through contracts.default, which
-    # --contract set before bootstrap (the role actors read it at creation).
+    # --contract (or resolve_loop_contract) set before bootstrap (OMNI-288).
     # loop.serve prints each cycle's outcome and why it stopped (OMNI-123).
     intake = _intake(handles, contract_name)
     loop.serve(
@@ -196,6 +223,7 @@ def run_server_loop(
         interval_s=pacing.interval_seconds,
         max_cycles=pacing.max_cycles,
         canary_backend=canary_backend,
+        contract_name=contract_name,
     )
 
 
@@ -225,7 +253,15 @@ def main() -> None:
     # actors: a per-cycle choice belongs to the cycle, not to a file or an
     # environment that outlives it.
     settings = config.config()
-    contract_name = settings.contracts.default
+    loop_mode = "--loop" in sys.argv
+    try:
+        contract_name = resolve_loop_contract(
+            settings.contracts.default, settings.loop.trigger, loop_mode=loop_mode)
+    except ValueError as exc:
+        print(f"[sis] refused: {exc}", file=sys.stderr)
+        raise SystemExit(2) from None
+    if loop_mode and contract_name and settings.contracts.default != contract_name:
+        config.apply_cli_overrides({"contracts.default": contract_name})
     canary_backend = settings.canary.backend
 
     # Before bootstrap, not at the first cycle: `--loop` may idle for a long
@@ -241,7 +277,7 @@ def main() -> None:
         print(f"[sis] {exc}", file=sys.stderr)
         raise SystemExit(3) from None
 
-    if "--loop" in sys.argv:
+    if loop_mode:
         run_server_loop(canary_backend, contract_name)
     else:
         run_org_cycle(contract_name, canary_backend)

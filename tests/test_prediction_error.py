@@ -589,3 +589,47 @@ def test_the_contract_asks_when_its_fixture_asks() -> None:
 
     assert ca_price_wholesale().ask_after == \
         build.FIXTURES["ca_price_wholesale"].question.ask_after > datetime.timedelta(0)
+
+
+def test_ask_in_sandbox_records_predictor_worker_failures_but_reraises_harness_faults(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-289 (H17): a predictor that fails on import, exits the worker or
+    # hangs on one week must become failed step(s) (predicted=None) so the
+    # model-error trigger sees the failure, while a broken sandbox still raises.
+    from sis import sandbox_worker
+
+    asked = prediction_error.questions(*_readings())[:3]
+    broken_import = "import this_module_does_not_exist_omni_289\n"
+    import_answers = prediction_error.ask_in_sandbox(
+        broken_import, "predict_next_week", asked, timeout_s=5.0)
+    assert len(import_answers) == 3
+    assert all(isinstance(ans, BaseException) for ans in import_answers)
+    report = prediction_error.score(asked, import_answers)
+    assert all(prediction_error.failed(s) for s in report.steps)
+
+    target_as_of = asked[1].state["as_of"]
+    dies_on_second = (
+        "import os\n"
+        "def predict_next_week(state):\n"
+        f"    if state.get('as_of') == {target_as_of!r}:\n"
+        "        os._exit(2)\n"
+        "    return 4.25\n"
+    )
+    mixed = prediction_error.ask_in_sandbox(
+        dies_on_second, "predict_next_week", asked, timeout_s=5.0)
+    assert mixed[0] == pytest.approx(4.25)
+    assert isinstance(mixed[1], BaseException)
+    assert mixed[2] == pytest.approx(4.25)
+
+    class BrokenSandbox:
+        def __init__(self, *a: object, **k: object) -> None:
+            pass
+
+        def start(self) -> BrokenSandbox:
+            raise sandbox_worker.WorkerStartError("docker daemon down", harness=True)
+
+    monkeypatch.setattr(sandbox_worker, "SandboxWorker", BrokenSandbox)
+    with pytest.raises(sandbox_worker.WorkerStartError, match="docker daemon down"):
+        prediction_error.ask_in_sandbox("def predict_next_week(s): return 1.0\n",
+                                        "predict_next_week", asked, timeout_s=5.0)
+

@@ -48,6 +48,33 @@ release renames that heading to the new tag.
   version it started from (`trigger_predictor`); one whose error after was
   measured on that same version (rejected, or not merged yet) counts as no
   cut in error, so a market dip no longer resets the streak.
+- OMNI-288..292 (H16..H20): five High fixes from the post-v0.11.0 review.
+  `main.py --loop --loop-trigger model-error` now resolves the watched
+  forecaster before `bootstrap()` (and refuses an explicit non-forecasting
+  `--contract`) instead of running cycles on `sum_of_divisors` (OMNI-288).
+  `prediction_error.ask_in_sandbox` converts non-harness `WorkerError`s
+  (import failures, exits, crashes, timeouts) into failed-week answers so the
+  error series and `model_error` trigger record them, while re-raising
+  `harness=True` sandbox faults (OMNI-289). `_gate_slo` runs in an isolated
+  code directory (never mounting `ctx.tmpdir`'s backtest fixtures), protects
+  its report pipe and `perf_counter` with a per-round nonce and `BaseException`
+  handling, redacts held-out exception messages, and `_gate_backtest` runs
+  `TRAIN` episodes strictly before `HOLDOUT` episodes (OMNI-290). Step commits
+  record `Sis-Model:` so `promotion.self_reviewed` covers resumed and
+  multi-step features (failing closed on unattributed legacy commits), and
+  finishing a multi-step feature on `"no further gain"` records the branch
+  head's `candidate_sha` rather than the rejected step's (OMNI-291). Cut-off
+  retry reservation prices the review on `reviewer.llm_model`, workbench turns
+  check `spend_usd` before the closed final turn and bound worst-case charges
+  by pre-counted input tokens, and an unaffordable workbench retry refuses
+  cleanly instead of crashing as a cycle `"error"` (OMNI-292).
+- OMNI-287 (L91): a retrain still open when the weekly box run ends (its
+  cycle limit, the spend cap, the runner's time limit) is carried over to the
+  next box. The brake records it in the episodic log (`retrain_open`, closed
+  by `retrain_closed`, `sis/futility.py`), and the next box's loop carries it
+  on before reading any new firing, as the same retrain: no new page,
+  futility count or firing. Before, it was lost with the box and nothing
+  retried it for about 8 weeks.
 - OMNI-286 (L90): with `--loop-trigger model-error`, a tick that reads a
   new window prints one `[loop] model-error <trigger> (window to <date>): …`
   line per trigger, giving its reason and `k of N window(s) in a row` (or

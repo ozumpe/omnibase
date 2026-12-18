@@ -38,6 +38,14 @@ every retrain this lets through. The records are read from this box's store
 and the earlier runs' logs (:func:`sis.holdout.recorded_events`), so a new
 box remembers a stop. None of them is a judgement on the held-out fixture.
 
+**A retrain left open is carried to the next box** (OMNI-287). A retrain
+cycle that ends with more to do (a review sent it back, a gate rejected the
+attempt, a step was committed) records :data:`RETRAIN_OPEN`; the cycle that
+finishes it records :data:`RETRAIN_CLOSED`. A run that ends first (its cycle
+limit, the spend cap, the runner's time limit) leaves the open record, and
+the next box's loop carries the retrain on before it reads any new firing
+(:func:`open_retrain`), as the same retrain: no new record, page or count.
+
 Everything that decides is pure (:func:`judge`, :func:`worst_weeks`,
 :func:`page_body`); :class:`Guard` reads and writes the store and pages.
 """
@@ -58,7 +66,12 @@ from sis.ports import Notifier, Severity
 RETRAIN_STARTED = "retrain_started"
 FUTILE_STOPPED = "futile_stopped"
 FUTILITY_RESET = "futility_reset"
-OUTCOMES = frozenset({RETRAIN_STARTED, FUTILE_STOPPED, FUTILITY_RESET})
+RETRAIN_OPEN = "retrain_open"
+RETRAIN_CLOSED = "retrain_closed"
+OUTCOMES = frozenset({RETRAIN_STARTED, FUTILE_STOPPED, FUTILITY_RESET, RETRAIN_OPEN,
+                      RETRAIN_CLOSED})
+# The records that say where a contract's latest retrain stands (OMNI-287).
+_RETRAIN_STATE = frozenset({RETRAIN_STARTED, RETRAIN_OPEN, RETRAIN_CLOSED, FUTILE_STOPPED})
 
 # How many of the largest-error weeks a page names.
 WORST_WEEKS = 3
@@ -154,6 +167,21 @@ def acted_firings(events: Iterable[EpisodicEvent], contract: str, basis: str
     return frozenset(key for e in _since_reset(events, contract)
                      if e.outcome == RETRAIN_STARTED and e.trigger_basis == basis
                      for key in (e.trigger_firings or "").split(",") if key)
+
+
+def open_retrain(events: Iterable[EpisodicEvent], contract: str, basis: str
+                 ) -> EpisodicEvent | None:
+    """The :data:`RETRAIN_OPEN` record of a retrain left unfinished, else None. Pure.
+
+    Only while it is the latest word on *contract*'s retrains on *basis*
+    since the last reset: a later close, a newly started retrain or a futility
+    stop ends it, and another basis or a reset never inherits it.
+    """
+    latest = None
+    for event in _since_reset(events, contract):
+        if event.outcome in _RETRAIN_STATE and event.trigger_basis == basis:
+            latest = event
+    return latest if latest is not None and latest.outcome == RETRAIN_OPEN else None
 
 
 def judge(events: Iterable[EpisodicEvent], contract: str, *, basis: str,
@@ -282,6 +310,25 @@ class Guard:
             contract=contract, trigger=trigger, trigger_mae=mae, trigger_basis=basis,
             trigger_firings=",".join(firings) or None, trigger_predictor=predictor))
 
+    def opened(self, contract: str, *, basis: str, status: str, trigger: str,
+               mae: float | None, firings: Sequence[str] = ()) -> None:
+        """Record that a retrain cycle ended in *status* with more to do (OMNI-287)."""
+        self.store.append(EpisodicEvent(
+            cycle_id=EpisodicEvent.new_cycle_id(), ts=now_iso(self.clock),
+            outcome=RETRAIN_OPEN, contract=contract, reject_reason=status, trigger=trigger,
+            trigger_mae=mae, trigger_basis=basis, trigger_firings=",".join(firings) or None))
+
+    def closed(self, contract: str, *, basis: str, status: str) -> None:
+        """Record that the open retrain ended in *status*: nothing to carry on."""
+        self.store.append(EpisodicEvent(
+            cycle_id=EpisodicEvent.new_cycle_id(), ts=now_iso(self.clock),
+            outcome=RETRAIN_CLOSED, contract=contract, reject_reason=status,
+            trigger_basis=basis))
+
+    def open_retrain(self, contract: str, *, basis: str) -> EpisodicEvent | None:
+        """The retrain an earlier run (or this one) left open, from every recorded run."""
+        return open_retrain(self._events(), contract, basis)
+
     def acted(self, contract: str, *, basis: str) -> frozenset[str]:
         """The firings already acted on, on this box or an earlier one."""
         return acted_firings(self._events(), contract, basis)
@@ -307,6 +354,7 @@ def status(events: Iterable[EpisodicEvent], contract: str) -> str:
     return f"{contract}: {started} retrain(s) since the last reset, not stopped"
 
 
-__all__ = ["FUTILE_STOPPED", "FUTILITY_RESET", "OUTCOMES", "RETRAIN_STARTED", "WORST_WEEKS",
-           "Guard", "Retrain", "Rule", "Verdict", "acted_firings", "improved", "judge",
-           "page_body", "reset", "retrains", "status", "worst_weeks"]
+__all__ = ["FUTILE_STOPPED", "FUTILITY_RESET", "OUTCOMES", "RETRAIN_CLOSED", "RETRAIN_OPEN",
+           "RETRAIN_STARTED", "WORST_WEEKS", "Guard", "Retrain", "Rule", "Verdict",
+           "acted_firings", "improved", "judge", "open_retrain", "page_body", "reset",
+           "retrains", "status", "worst_weeks"]

@@ -120,6 +120,28 @@ def retry_estimate_usd(output_limit: int, model: str | None = None) -> float:
     return (output * out_price + _PROMPT_ALLOWANCE * in_price) / 1_000_000
 
 
+def _cross_model_retry_estimate_usd(
+    output_limit: int, proposer_model: str | None = None, *, seen_input_tokens: int = 0
+) -> float:
+    """Retry reservation pricing proposer on *proposer_model* and review on reviewer (OMNI-292).
+
+    At least :func:`retry_estimate_usd` so tests or single-model runs match it
+    exactly, while a dearer ``reviewer.llm_model`` (or a large counted prompt
+    from the cut-off call) reserves its own worst case.
+    """
+    base = retry_estimate_usd(output_limit, proposer_model)
+    p_in, p_out = cost.price(proposer_model or llm.DEFAULT_ANTHROPIC_MODEL)
+    try:
+        reviewer = llm.configured_model(role="reviewer")
+        r_in, r_out = cost.price(reviewer)
+    except (cost.UnpricedModel, ValueError):
+        r_in, r_out = p_in, p_out
+    proposer_input = max(_PROMPT_ALLOWANCE / 2, seen_input_tokens * 1.25)
+    proposer_usd = (output_limit * p_out + proposer_input * p_in) / 1_000_000
+    review_usd = (review.MAX_TOKENS * r_out + (_PROMPT_ALLOWANCE / 2) * r_in) / 1_000_000
+    return max(base, proposer_usd + review_usd)
+
+
 def workbench_estimate_usd(spend_usd: float, model: str | None = None) -> float:
     """What the CEO reserves for a cycle whose proposal uses the workbench. Pure.
 
@@ -395,7 +417,9 @@ def merge_by_agent(
             and result.get("pr_id") and result.get("review_approved") is True
             and result.get("head_sha256") and result.get("target_path")
             and promotion.self_reviewed(result)):
-        why = (f"its review was by the same model that wrote it ({result.get('review_model')}); "
+        why = ("its branch commits do not record which model wrote them"
+               if result.get("proposer_model_unknown") else
+               f"its review was by the same model that wrote it ({result.get('review_model')}); "
                "set reviewer.llm_model to another model")
         print(f"[sis] PR {result['pr_id']} not merged by the agent; it waits for a human: {why}",
               flush=True)
@@ -1442,34 +1466,55 @@ def run_cycle(
             first_usage = impl.get("usage")
             first_limit = (first_usage.get("output_limit")
                            if isinstance(first_usage, Mapping) else None)
-            retry_estimate = (estimate_usd if uses_workbench
-                              else retry_estimate_usd(retry_limit, impl.get("model")))
-            if not ray.get(ceo.reserve_retry.remote(cost_usd, retry_estimate)):
-                impl["reason"] = (f"{impl['reason']}; not retried at {retry_limit}: the "
-                                  f"retry's ${retry_estimate:.2f} would breach the spend cap")
+            seen_input = (int(first_usage.get("input_tokens", 0) or 0)
+                          + int(first_usage.get("cache_creation_tokens", 0) or 0)
+                          + int(first_usage.get("cache_read_tokens", 0) or 0)
+                          if isinstance(first_usage, Mapping) else 0)
+            wb_spend = float(config.get("proposer.workbench_spend_usd"))
+            wb_unaffordable = False
+            if uses_workbench:
+                try:
+                    wb_model = str(impl.get("model") or llm.configured_model(role="proposer"))
+                    wb_min = workbench.turn_bound_usd(0, retry_limit, wb_model)
+                    wb_unaffordable = wb_min > wb_spend
+                except (cost.UnpricedModel, ValueError):
+                    wb_min = 0.0
+            if uses_workbench and wb_unaffordable:
+                impl["reason"] = (
+                    f"{impl['reason']}; not retried at {retry_limit}: "
+                    f"proposer.workbench_spend_usd (${wb_spend:g}) cannot cover "
+                    f"{retry_limit} output tokens (${wb_min:.2f})")
             else:
-                seen.update(precharged=cost_usd, reserved=retry_estimate)
-                if (unsaved := _persist_brakes()) is not None:
-                    bug_id = _stop_unpersisted(unsaved)
-                    seen["charged"] = True  # the cut-off call is counted; nothing else ran
-                    return _record({"status": "circuit_breaker_open", "breaker_bug_id": bug_id,
-                                    "brakes_unpersisted": str(unsaved)}, cost_usd)
-                print(f"[sis] proposal cut off at {first_limit} output tokens "
-                      f"(${cost_usd:.4f}); retrying once at {retry_limit}", file=sys.stderr)
-                pending = swe.implement.remote(story_id, contract_name, retry_limit,
-                                               earlier=earlier, retrain=retrain)
-                seen["implementing"] = True
-                impl = ray.get(pending)
-                seen["implementing"] = False
-                cost_usd += float(impl.get("cost_usd", 0.0))
-                called["model"] = impl.get("model") or called["model"]
-                called["usage"] = impl.get("usage")
-                seen.update(cost_usd=cost_usd, pr_id=impl.get("pr_id"),
-                            candidate_sha=impl.get("candidate_sha"))
-                # The reason stays the retry's own, which the gate and the
-                # neutral statuses are read from; its usage shows the larger limit.
-                if impl.get("cut_off"):
-                    halt = cut_off_twice(first_limit, retry_limit)
+                retry_estimate = (
+                    estimate_usd if uses_workbench
+                    else _cross_model_retry_estimate_usd(
+                        retry_limit, impl.get("model"), seen_input_tokens=seen_input))
+                if not ray.get(ceo.reserve_retry.remote(cost_usd, retry_estimate)):
+                    impl["reason"] = (f"{impl['reason']}; not retried at {retry_limit}: the "
+                                      f"retry's ${retry_estimate:.2f} would breach the spend cap")
+                else:
+                    seen.update(precharged=cost_usd, reserved=retry_estimate)
+                    if (unsaved := _persist_brakes()) is not None:
+                        bug_id = _stop_unpersisted(unsaved)
+                        seen["charged"] = True  # the cut-off call is counted; nothing else ran
+                        return _record({"status": "circuit_breaker_open", "breaker_bug_id": bug_id,
+                                        "brakes_unpersisted": str(unsaved)}, cost_usd)
+                    print(f"[sis] proposal cut off at {first_limit} output tokens "
+                          f"(${cost_usd:.4f}); retrying once at {retry_limit}", file=sys.stderr)
+                    pending = swe.implement.remote(story_id, contract_name, retry_limit,
+                                                   earlier=earlier, retrain=retrain)
+                    seen["implementing"] = True
+                    impl = ray.get(pending)
+                    seen["implementing"] = False
+                    cost_usd += float(impl.get("cost_usd", 0.0))
+                    called["model"] = impl.get("model") or called["model"]
+                    called["usage"] = impl.get("usage")
+                    seen.update(cost_usd=cost_usd, pr_id=impl.get("pr_id"),
+                                candidate_sha=impl.get("candidate_sha"))
+                    # The reason stays the retry's own, which the gate and the
+                    # neutral statuses are read from; its usage shows the larger limit.
+                    if impl.get("cut_off"):
+                        halt = cut_off_twice(first_limit, retry_limit)
 
         # A "no change" outcome — the candidate is identical to the current baseline
         # — is not a failure: the loop correctly found nothing to improve. Record
@@ -1628,6 +1673,8 @@ def run_cycle(
             # The reviewed head an 'ai' promotion is pinned to (OMNI-132).
             "review_approved": impl.get("review_approved") is True,
             "proposer_model": impl.get("model"),
+            "proposer_models": impl.get("proposer_models"),
+            "proposer_model_unknown": impl.get("proposer_model_unknown", False),
             "review_model": impl.get("review_model"),
             "head_sha256": impl.get("head_sha256"),
             "target_path": impl.get("target_path"),
