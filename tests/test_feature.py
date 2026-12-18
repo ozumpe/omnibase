@@ -266,7 +266,10 @@ def test_a_step_message_reads_back_exactly() -> None:
     assert message.startswith("Step 2: optimise sort (TES-101)\n\n")
     assert feature.parse_step(message) == {
         "contract": "sort", "story": "TES-101", "spec": "6356994", "epic": "TES-100",
-        "baseline_s": 0.000123456789, "candidate_s": 4.5e-05}
+        "baseline_s": 0.000123456789, "candidate_s": 4.5e-05,
+        "model": None, "model_recorded": True}
+    with_model = feature.step_message("sort", _PLAN, 2, 0.001, 0.0005, model="claude-opus-4-8")
+    assert feature.parse_step(with_model)["model"] == "claude-opus-4-8"  # type: ignore[index]
     no_timing = feature.step_message("sort", _PLAN, 1, 0.001, None)
     assert feature.parse_step(no_timing)["candidate_s"] is None  # type: ignore[index]
 

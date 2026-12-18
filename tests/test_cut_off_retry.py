@@ -220,3 +220,38 @@ def test_a_retry_whose_process_dies_is_charged_its_reservation(
     assert result["cost_usd"] == pytest.approx(charged)
     state = ray.get(handles["CEO"].state_snapshot.remote())
     assert (state["spent_usd"], state["reserved_usd"]) == (pytest.approx(spent + charged), 0.0)
+
+
+def test_cross_model_retry_reservation_prices_the_review_at_the_dearer_reviewer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-292 (H20): a cheap proposer + dear reviewer must reserve the review
+    # half at the reviewer's rate rather than the proposer's.
+    monkeypatch.setenv("SIS_PROPOSER", "claude")
+    monkeypatch.setenv("SIS_LLM_MODEL", "claude-haiku-5-5")
+    monkeypatch.setenv("SIS_REVIEWER_LLM_MODEL", "claude-fable-5-1")
+    haiku_only = org.retry_estimate_usd(32000, "claude-haiku-5-5")
+    cross = org._cross_model_retry_estimate_usd(32000, "claude-haiku-5-5")
+    assert cross > 3 * haiku_only
+
+
+def test_a_workbench_retry_above_workbench_spend_usd_is_skipped_without_error(
+    handles: dict[str, Any], store: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-292 (H20): 32000 output tokens on claude-fable-5-1 costs $1.60 >
+    # workbench_spend_usd ($1.50); run_cycle must skip the doomed retry as a
+    # normal proposer rollback rather than launching it into WorkbenchRefused
+    # and tripping a cycle "error".
+    from sis import workbench
+
+    monkeypatch.setattr(workbench, "applies", lambda *a, **k: True)
+    monkeypatch.setattr(workbench, "refusal", lambda *a, **k: None)
+    fable_cut = {**_CUT, "model": "claude-fable-5-1"}
+    steps = _Steps(store, fable_cut)
+    result = org.run_cycle({**handles, "SWE": _swe(steps)}, "t", "b")
+    assert steps.limits == [None], "doomed retry was never sent"
+    assert result["status"] == "rolled_back"
+    assert "not retried at 32000" in result["reason"]
+    assert "workbench_spend_usd" in result["reason"]
+
+

@@ -16,10 +16,90 @@ None open.
 
 ## Medium
 
-None open.
+- [OMNI-293] **M56** — `scripts/aws_secret.py` and `scripts/aws_scheduled_run.py`
+  remain hardwired to Anthropic after OMNI-275 and OMNI-285 *(found 2026-12-17
+  by the post-v0.11.0 review)*. `aws_secret.py` refuses `--upload` without
+  `ANTHROPIC_API_KEY`, ignores `$GEMINI_API_KEY` and `$OPENAI_API_KEY`, and
+  omits Gemini/OpenAI from `describe()` and preflight; `aws_scheduled_run.py`
+  exits 1 without `.anthropic.api_key`, exports neither `GEMINI_API_KEY` nor
+  `OPENAI_API_KEY`, and exposes no `RunConfig` flags for `proposer.llm_*` or
+  `reviewer.llm_*`.
+- [OMNI-294] **M57** — `_workbench_complete` mixes `text` blocks into
+  `tool_result` user turns, breaking Gemini's `functionResponse` turn schema
+  *(found 2026-12-17 by the post-v0.11.0 review)*. Appending `_WORKBENCH_CLOSED`
+  or a truncation note via `_add_text(messages[-1], ...)` leaves a user turn
+  with both `tool_result` and `text` blocks, which `to_gemini_contents` packs
+  into one `Content.parts` array that Gemini `v1beta` rejects with HTTP 400.
+- [OMNI-295] **M58** — Retrain-beats-incumbent (OMNI-237) falls back to the
+  naive baseline on incumbent worker timeout/error, and `QA.review` omits
+  `incumbent_source` on local/memory targets or resumed retrains *(found
+  2026-12-17 by the post-v0.11.0 review)*. Any failure or >10s call in the
+  incumbent worker substitutes the oracle baseline `base`, accepting retrains
+  worse than the merged incumbent; `QA.review` checks `merged` rather than
+  `baseline_source`, and `SWE` does not return `feature["retrain"]` on resumed
+  revision cycles.
+- [OMNI-296] **M59** — `sis/events.py` drops two weeks every year across
+  `America/New_York` DST transitions and never withdraws an outage flag when
+  EIA blanks utilisation *(found 2026-12-17 by the post-v0.11.0 review)*.
+  `events.outages` subtracts `timedelta(days=7)` (168h) across 167h/169h DST
+  boundaries, and omits later-blanked weeks from `Fetched.values` rather than
+  writing an `"absent"` withdrawal line to `events.jsonl`.
+- [OMNI-297] **M60** — `backtest.check_training` contradicts
+  `fixture_builder.build_training` on Monday/delayed captures, leaves a
+  `question_at` lookahead gap, and `load_training` does not reject licensed
+  series *(found 2026-12-17 by the post-v0.11.0 review)*. `check_training`
+  compares against midnight UTC of `min(starts)` rather than `first_question_at`,
+  and `load_training` checks `_simulated` without checking `EIA_RULES.licensed`.
+- [OMNI-298] **M61** — `scripts/build_fixture.py --rotate` counts withdrawn and
+  catch-up-skipped weeks toward `brakes.holdout_rotation_min_weeks` and shifts
+  `held_out_from` on later `--training` rebuilds *(found 2026-12-17 by the
+  post-v0.11.0 review)*.
+- [OMNI-299] **M62** — `holdout.judged_holdout` misses seven post-backtest
+  `harness:` reasons that omit the word `"gate"`, and `futility.judge` resets
+  the retrain streak on natural market-noise dips after unmerged retrains
+  *(found 2026-12-17 by the post-v0.11.0 review)*.
+- [OMNI-300] **M63** — `EpisodicStore.save_state` overwrites corrupt non-dict
+  state (and raises raw JSON errors in DuckDB instead of `StateUnreadable`),
+  and `DuckDBEpisodicStore.events()` orders by `ts` without a `seq` tie-breaker
+  *(found 2026-12-17 by the post-v0.11.0 review)*.
+- [OMNI-301] **M64** — `sis.admin` offline mode ignores unsettled `reserved_usd`
+  in saved CEO state (under-reporting spend/streak and allowing post-reset
+  re-trips on next boot) and crashes on `RuntimeError` from
+  `ray.init(address="auto")` *(found 2026-12-17 by the post-v0.11.0 review)*.
+- [OMNI-302] **M65** — Operator UI `build_config_panel` never refreshes its
+  `views` baseline after saving (blocking subsequent `soft_` saves or reverts
+  in the same session), and `operator.save_edits` has no file lock *(found
+  2026-12-17 by the post-v0.11.0 review)*.
+- [OMNI-303] **M66** — `sis/site_export.py` counts intermediate `feature_step`
+  and unmerged PR rows in `accepted` (understating `per_accepted_usd`), drops
+  the persistence baseline on the first week after any model promotion, and
+  hardcodes `margin_pct: 10` *(found 2026-12-17 by the post-v0.11.0 review)*.
 
 ## Low
 
+- [OMNI-304] **L92** — `sis/review.py` static AST hygiene rules miss `locals()`
+  with concatenated dunder literals, `string.Formatter().get_field(...)`, and
+  five 2-hop stdlib foreign module re-exports (all contained at runtime by
+  Docker), and `parse_reply` uses a greedy `\{.*\}` regex *(found 2026-12-17 by
+  the post-v0.11.0 review)*.
+- [OMNI-305] **L93** — `contract_author.promote()` leaves superseded
+  `backtests/` episode files behind after `--rotate`, and `stage()` does not
+  unlink a dangling symlink at `runtime/staged_contracts/<name>` *(found
+  2026-12-17 by the post-v0.11.0 review)*.
+- [OMNI-306] **L94** — `GeminiClient.count_input` and
+  `AnthropicClient.converse` send empty `tools: []` when no tools are supplied
+  *(found 2026-12-17 by the post-v0.11.0 review)*.
+- [OMNI-307] **L95** — `GitHubVersionControl._put_file` swallows non-404
+  `GET /contents/{path}` errors (e.g. 403/5xx) as `{}` instead of raising
+  *(found 2026-12-17 by the post-v0.11.0 review)*.
+- [OMNI-308] **L96** — `install_proxy._end` (`os._exit`) and `_gate_backtest`'s
+  incumbent worker leak `/tmp/sis-worker-*` directories on timeout and orphan
+  subprocess-mode incumbent workers *(found 2026-12-17 by the post-v0.11.0
+  review)*.
+- [OMNI-309] **L97** — `sis/viewer.py` hardcodes `AUTUMN_2022` and
+  `CA_PRICE_PERSISTENCE` in `--trace` mode, and `docs/STAGED_DELIVERY.md` plus
+  `docs/ENGINE_RULES.md` have four doc-drift items *(found 2026-12-17 by the
+  post-v0.11.0 review)*.
 - [OMNI-249] **L57** — The scheduled-run keys can read every run secret
   through the box *(found 2026-10-26 by the weekly code review; narrowed
   2026-12-02)*. The runner policy (`infra/aws/scheduled_runner_policy.template.json`) grants
@@ -154,6 +234,11 @@ None open.
 
 ## Resolved
 
+- [OMNI-292] **H20 — Spend reservation & workbench retry gaps: cross-model `retry_estimate_usd` priced the review at the proposer's model, `_workbench_complete` skipped the `spend_usd` bound on the closed final turn and charged raw JSON bytes on pre-counted turns, and a cut-off retry above `workbench_spend_usd` crashed into a cycle `"error"`**
+- [OMNI-291] **H19 — `promotion.self_reviewed` failed open on resumed or multi-step features across models, and a multi-step Class-1 feature ending on `"no further gain"` stamped the rejected candidate's `candidate_sha` onto the PR**
+- [OMNI-290] **H18 — `_gate_slo` mounted `ctx.tmpdir` (with held-out and licensed backtest fixtures) into an in-process candidate script with no verdict nonce, and `_gate_backtest` could run `TRAIN` episodes after `HOLDOUT` in one worker**
+- [OMNI-289] **H17 — `prediction_error.ask_in_sandbox` let non-harness `WorkerError`s escape, writing zero failed-week rows so `model_error`'s crashing/hanging-predictor breach never fired**
+- [OMNI-288] **H16 — `main.py --loop --loop-trigger model-error` watched `ca_price_wholesale` while running retrain cycles on `sum_of_divisors` and burning the twin's firing and futility strike**
 - [OMNI-287] **L91 — A retrain still open when the weekly box run ended was lost with the box, and the next box read its firing as acted on**
 - [OMNI-257] **L88 — Over budget, the loop still asked the model-error trigger, which paged "an improvement cycle starts" and spent the firing before the loop stopped**
 - [OMNI-256] **L87 — A weekly retrain run stopped as idle after one cycle, so a review's revision or a second attempt never ran**
@@ -442,3 +527,25 @@ None open.
 [OMNI-284]: https://olafzumpe.atlassian.net/browse/OMNI-284
 [OMNI-286]: https://olafzumpe.atlassian.net/browse/OMNI-286
 [OMNI-287]: https://olafzumpe.atlassian.net/browse/OMNI-287
+[OMNI-288]: https://olafzumpe.atlassian.net/browse/OMNI-288
+[OMNI-289]: https://olafzumpe.atlassian.net/browse/OMNI-289
+[OMNI-290]: https://olafzumpe.atlassian.net/browse/OMNI-290
+[OMNI-291]: https://olafzumpe.atlassian.net/browse/OMNI-291
+[OMNI-292]: https://olafzumpe.atlassian.net/browse/OMNI-292
+[OMNI-293]: https://olafzumpe.atlassian.net/browse/OMNI-293
+[OMNI-294]: https://olafzumpe.atlassian.net/browse/OMNI-294
+[OMNI-295]: https://olafzumpe.atlassian.net/browse/OMNI-295
+[OMNI-296]: https://olafzumpe.atlassian.net/browse/OMNI-296
+[OMNI-297]: https://olafzumpe.atlassian.net/browse/OMNI-297
+[OMNI-298]: https://olafzumpe.atlassian.net/browse/OMNI-298
+[OMNI-299]: https://olafzumpe.atlassian.net/browse/OMNI-299
+[OMNI-300]: https://olafzumpe.atlassian.net/browse/OMNI-300
+[OMNI-301]: https://olafzumpe.atlassian.net/browse/OMNI-301
+[OMNI-302]: https://olafzumpe.atlassian.net/browse/OMNI-302
+[OMNI-303]: https://olafzumpe.atlassian.net/browse/OMNI-303
+[OMNI-304]: https://olafzumpe.atlassian.net/browse/OMNI-304
+[OMNI-305]: https://olafzumpe.atlassian.net/browse/OMNI-305
+[OMNI-306]: https://olafzumpe.atlassian.net/browse/OMNI-306
+[OMNI-307]: https://olafzumpe.atlassian.net/browse/OMNI-307
+[OMNI-308]: https://olafzumpe.atlassian.net/browse/OMNI-308
+[OMNI-309]: https://olafzumpe.atlassian.net/browse/OMNI-309

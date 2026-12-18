@@ -320,3 +320,43 @@ def test_rejected_self_reviewed_cycle_does_not_emit_agent_merge_refusal(
     rejected = _verified(status=status, proposer_model="m-1", review_model="m-1")
     assert org.merge_by_agent({}, store, rejected) is None
     assert capsys.readouterr().out == ""
+
+
+def test_step_model_provenance_survives_branch_recovery_and_blocks_multi_step_self_review() -> None:
+    # OMNI-291 (H19):
+    # 1. step_message + parse_step + resumable_feature preserve authoring model(s),
+    #    and legacy commits without Sis-Model mark proposer_model_unknown=True.
+    from sis import feature
+    from sis.ports import BranchState
+
+    plan = {"spec_id": "SPEC-1", "epic_id": "EPIC-1", "feature_story_id": "STORY-1"}
+    m1 = feature.step_message("sort", plan, 1, 0.10, 0.08, model="claude-opus-4-8")
+    m2 = feature.step_message("sort", plan, 2, 0.08, 0.06, model="gemini-2.5-pro")
+    recovered = feature.resumable_feature(
+        "sort", [BranchState(name="feature/story-1", behind_by=0, messages=(m1, m2))])
+    assert recovered is not None
+    models, unknown = feature.step_models(recovered["feature"])
+    assert models == ("claude-opus-4-8", "gemini-2.5-pro") and not unknown
+
+    # Either step's model reviewing the PR counts as self-reviewed; a third model does not.
+    assert promotion.self_reviewed(
+        _verified(proposer_models=models, review_model="claude-opus-4-8"))
+    assert promotion.self_reviewed(
+        _verified(proposer_models=models, review_model="gemini-2.5-pro"))
+    assert not promotion.self_reviewed(
+        _verified(proposer_models=models, review_model="claude-fable-5-1"))
+
+    # A legacy commit with no Sis-Model trailer fails closed when an LLM reviewer is used.
+    legacy = "\n".join(line for line in m1.splitlines() if not line.startswith("Sis-Model:"))
+    legacy_rec = feature.resumable_feature(
+        "sort", [BranchState(name="feature/story-1", behind_by=0, messages=(legacy,))])
+    assert legacy_rec is not None
+    leg_models, leg_unknown = feature.step_models(legacy_rec["feature"])
+    assert leg_models == () and leg_unknown is True
+    assert promotion.self_reviewed(
+        _verified(proposer_models=leg_models, proposer_model_unknown=True,
+                  review_model="claude-opus-4-8"))
+    assert promotion.due(
+        "ai", _verified(proposer_models=leg_models, proposer_model_unknown=True,
+                        review_model="claude-opus-4-8")) is None
+

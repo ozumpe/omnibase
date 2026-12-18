@@ -49,6 +49,7 @@ def test_steps_build_on_the_feature_and_one_pr_follows(handles: dict[str, Any]) 
     # feature is finished and its PR carries the head, not the rejected step.
     second = org.run_cycle(handles, "Speed up divisor-sum", "Too slow; same results.")
     assert second["status"] == "verified_awaiting_human_merge", second.get("reason")
+    assert second["candidate_sha"] == first["candidate_sha"]  # branch head, not rejected step
     pr = ray.get(ws.get_pr.remote(second["pr_id"], "runtime/target.py"))
     assert pr.branch == branch and pr.artifact == committed
     assert pr.title.startswith("Optimise sum_of_divisors: 1 step")

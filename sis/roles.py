@@ -35,6 +35,7 @@ from sis import (
     policy,
     promotion,
     proposer,
+    workbench,
 )
 from sis import feature as feature_mod
 from sis import review as review_mod
@@ -849,6 +850,19 @@ class SWE(Role):
                 findings=(feature_mod.review_state(feature)["findings"]
                           if revising else ()),
                 output_limit=output_limit)
+        except workbench.WorkbenchRefused as exc:
+            if output_limit is None:
+                raise
+            # A cut-off retry's larger output limit exceeded workbench_spend_usd
+            # before any turn was sent (OMNI-292): a proposer refusal at $0,
+            # not an engine crash after a paid call.
+            paid.update(proposing=False, proposed=False, cost=0.0)
+            reason = f"proposer: not retried at {output_limit}: {exc}"
+            ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, reason))
+            ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=reason))
+            return {"passed": False, **verdict_mod.carried(reason, "proposer"), "pr_id": None,
+                    "cost_usd": 0.0, "candidate_sha": None,
+                    "contract": spec.name, "model": proposer.last_model()}
         except proposer.ProposalCutOff as exc:
             # The proposer answered: what fails from here on is the step's.
             paid.update(proposing=False, proposed=True, cost=proposer.last_cost_usd())
@@ -924,10 +938,10 @@ class SWE(Role):
             if (feature["steps"] and not revising
                     and feature_mod.ends_feature(judged)):
                 # The head cannot be beaten: the feature is finished, and
-                # its PR carries the head, not this rejected candidate. Not
-                # while a review's changes are open: that head was sent back.
+                # its PR carries the head, not this rejected candidate (OMNI-291).
+                # Not while a review's changes are open: that head was sent back.
                 return self._finish_feature(
-                    story_id, spec, feature, current_source, candidate_sha,
+                    story_id, spec, feature, current_source, _sha(current_source),
                     f"no further gain ({report.reason})", paid, model=model)
             ray.get(self._sm.set_feature.remote(spec.name, feature))
             return {"passed": False, "reason": report.reason, verdict_mod.KEY: judged.to_dict(),
@@ -974,8 +988,9 @@ class SWE(Role):
         ray.get(self._ws.write_file.remote(
             feature["branch"], spec.target_path, candidate,
             feature_mod.step_message(spec.name, plan, step, baseline, report.latency_seconds,
-                                     building=building)))
-        feature = feature_mod.with_step(feature, story_id, baseline, report.latency_seconds)
+                                     building=building, model=model)))
+        feature = feature_mod.with_step(feature, story_id, baseline, report.latency_seconds,
+                                        model=model)
         paid["feature"] = feature  # committed: an error from here on keeps the step
         ray.get(self._sm.record.remote("commit", feature["branch"], story=story_id, step=step))
         if revising:
@@ -1053,6 +1068,8 @@ class SWE(Role):
         ray.get(self._sm.set_feature.remote(spec.name, None))
         ray.get(self._sm.set_plan.remote(spec.name, None))
         first, last = feature["steps"][0], feature["steps"][-1]
+        authored_models, model_unknown = feature_mod.step_models(feature)
+        reported_model = authored_models[-1] if authored_models else model
         ray.get(self._sm.record.remote(
             "pr", pr.id, story=story_id, steps=len(feature["steps"]),
             baseline=first["baseline_s"], candidate=last["candidate_s"]))
@@ -1060,10 +1077,13 @@ class SWE(Role):
                 "steps": len(feature["steps"]), "finished_because": finished_because,
                 "baseline": first["baseline_s"], "candidate_latency": last["candidate_s"],
                 "cost_usd": cost_usd, "candidate_sha": candidate_sha,
-                "contract": spec.name, "model": model, "review": verdict.summary(),
-                # What an 'ai' promotion is pinned to (OMNI-132): the reviewed
-                # head and the one file its PR may change.
+                "contract": spec.name, "model": reported_model, "review": verdict.summary(),
+                # What an 'ai' promotion is pinned to (OMNI-132, OMNI-291): the
+                # reviewed head, every model that authored its steps, and the
+                # one file its PR may change.
                 "review_approved": True, "review_model": verdict.model,
+                "proposer_models": authored_models,
+                "proposer_model_unknown": model_unknown,
                 "head_sha256": promotion.content_sha256(head),
                 "target_path": spec.target_path}
 

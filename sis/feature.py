@@ -195,11 +195,13 @@ def finished_by_size(feature: dict[str, Any], sizing: Sizing) -> str | None:
 
 
 def with_step(feature: dict[str, Any], story_id: str, baseline_s: float,
-              candidate_s: float | None) -> dict[str, Any]:
+              candidate_s: float | None, *, model: str | None = None,
+              model_recorded: bool = True) -> dict[str, Any]:
     """*feature* with one more committed step, and a note the next prompt sees."""
     gain = (f"{(1 - candidate_s / baseline_s) * 100:.1f}% faster"
             if candidate_s is not None and baseline_s else "accepted")
-    step = {"story": story_id, "baseline_s": baseline_s, "candidate_s": candidate_s}
+    step = {"story": story_id, "baseline_s": baseline_s, "candidate_s": candidate_s,
+            "model": model, "model_recorded": model_recorded}
     # A step that passed the gauntlet is the revision a review asked for, if
     # one was asked for: its findings are answered by the next review, not kept.
     state = review_state(feature)
@@ -207,6 +209,20 @@ def with_step(feature: dict[str, Any], story_id: str, baseline_s: float,
                if state["findings"] else feature)
     return with_note({**revised, "steps": [*feature["steps"], step]},
                      f"step {len(feature['steps']) + 1} accepted: {gain}")
+
+
+def step_models(feature: Mapping[str, Any]) -> tuple[tuple[str, ...], bool]:
+    """The models that wrote *feature*'s committed steps, and whether any is unknown. Pure.
+
+    Returns ``(models, unknown)`` (OMNI-291): *models* lists each non-stub model
+    recorded on ``feature["steps"]`` in commit order; *unknown* is True when at
+    least one committed step came from a commit that recorded no ``Sis-Model``
+    trailer at all.
+    """
+    steps = feature.get("steps") or ()
+    models = tuple(dict.fromkeys(str(s["model"]) for s in steps if s.get("model")))
+    unknown = bool(steps) and any(not s.get("model_recorded", True) for s in steps)
+    return models, unknown
 
 
 def with_rejection(feature: dict[str, Any], candidate_sha: str, baseline_sha: str,
@@ -356,15 +372,17 @@ _ID = re.compile(r"[\w.-]{1,64}")
 
 def step_message(contract_name: str, plan: Mapping[str, Any], step: int,
                  baseline_s: float, candidate_s: float | None, *,
-                 building: bool = False) -> str:
+                 building: bool = False, model: str | None = None) -> str:
     """The commit message of a feature's step: a subject, then trailers (OMNI-135).
 
     The trailers are what :func:`parse_step` reads back after a restart: the
-    contract, the plan the step worked under, and its timings for the PR's
-    evidence table. A built feature (*building*) has no timings: its step
-    records a baseline of 0 and no candidate time.
+    contract, the plan the step worked under, its timings for the PR's
+    evidence table, and the model that authored it (``none`` for the stub,
+    OMNI-291). A built feature (*building*) has no timings: its step records a
+    baseline of 0 and no candidate time.
     """
     story = plan["feature_story_id"]
+    recorded_model = "none" if not model else "".join(model.split())
     return "\n".join([
         f"Step {step}: {'build' if building else 'optimise'} {contract_name} ({story})",
         "",
@@ -374,6 +392,7 @@ def step_message(contract_name: str, plan: Mapping[str, Any], step: int,
         f"Sis-Epic: {plan['epic_id']}",
         f"Sis-Baseline-S: {baseline_s!r}",
         f"Sis-Candidate-S: {'none' if candidate_s is None else repr(candidate_s)}",
+        f"Sis-Model: {recorded_model}",
     ])
 
 
@@ -402,8 +421,12 @@ def parse_step(message: str) -> dict[str, Any] | None:
     if baseline is None or (candidate is None and raw_candidate != "none"):
         return None
     contract_name, story, spec, epic = ids
+    has_model = "Sis-Model" in trailers
+    raw_model = trailers.get("Sis-Model", "")
+    model = None if raw_model in ("", "none") else raw_model
     return {"contract": contract_name, "story": story, "spec": spec, "epic": epic,
-            "baseline_s": baseline, "candidate_s": candidate}
+            "baseline_s": baseline, "candidate_s": candidate,
+            "model": model, "model_recorded": has_model}
 
 
 def resumable_feature(
@@ -436,7 +459,9 @@ def resumable_feature(
     first = steps[0]
     feature = new_feature(name, first["story"])
     for s in steps:
-        feature = with_step(feature, s["story"], s["baseline_s"], s["candidate_s"])
+        feature = with_step(feature, s["story"], s["baseline_s"], s["candidate_s"],
+                            model=s.get("model"),
+                            model_recorded=bool(s.get("model_recorded", False)))
     plan = {"spec_id": first["spec"], "epic_id": first["epic"],
             "feature_story_id": first["story"]}
     return {"feature": feature, "plan": plan}
