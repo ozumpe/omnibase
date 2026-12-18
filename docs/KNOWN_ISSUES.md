@@ -178,6 +178,11 @@ None open.
 - [OMNI-281] **M53 — Provider adapters: object tool arguments, unreadable tool calls uncharged, Gemini blocked prompts and duplicate tool ids, no retry on 429/5xx, workbench review priced at the proposer's model**
 - [OMNI-282] **M54 — Holds per contract: one pending-PR record for all contracts, a surviving canary held other contracts' runs, and `main.py --contract` asked the VCS for the default contract**
 - [OMNI-284] **M55 — Serve canary: a hung green worker outlived the router's timeout, an unread merged file promoted silently, a release dropped its fallback, and the minimum step gain had no upper bound**
+- [OMNI-293] **M56 — `aws_secret.py` and the scheduled runner required an Anthropic key and could not upload, export or choose a Gemini or OpenAI one**
+- [OMNI-294] **M57 — The workbench's closing note shared a Gemini turn with function responses, which Gemini refuses with a 400**
+- [OMNI-295] **M58 — A retrain passed against persistence when the merged model's worker timed out or would not start, and QA skipped the merged-model check with nothing merged or on a revision**
+- [OMNI-296] **M59 — The refinery-outage flags skipped the two weeks across each daylight-saving change, and a flag stayed set after EIA blanked its utilisation**
+- [OMNI-297] **M60 — The training split's declaration check refused a sound split or let one reach past the first held-out question, and loading did not refuse a licensed series**
 - [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
@@ -448,5 +453,10 @@ None open.
 [OMNI-281]: https://olafzumpe.atlassian.net/browse/OMNI-281
 [OMNI-282]: https://olafzumpe.atlassian.net/browse/OMNI-282
 [OMNI-284]: https://olafzumpe.atlassian.net/browse/OMNI-284
+[OMNI-293]: https://olafzumpe.atlassian.net/browse/OMNI-293
+[OMNI-294]: https://olafzumpe.atlassian.net/browse/OMNI-294
+[OMNI-295]: https://olafzumpe.atlassian.net/browse/OMNI-295
+[OMNI-296]: https://olafzumpe.atlassian.net/browse/OMNI-296
+[OMNI-297]: https://olafzumpe.atlassian.net/browse/OMNI-297
 [OMNI-286]: https://olafzumpe.atlassian.net/browse/OMNI-286
 [OMNI-287]: https://olafzumpe.atlassian.net/browse/OMNI-287

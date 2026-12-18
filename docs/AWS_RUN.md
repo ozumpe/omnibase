@@ -166,6 +166,13 @@ poetry run python scripts/aws_secret.py
 poetry run python scripts/aws_secret.py --upload
 ```
 
+Gemini and OpenAI keys go the same way (OMNI-293): `$GEMINI_API_KEY` /
+`$OPENAI_API_KEY` or a `gemini:` / `openai:` block, each checked with its
+provider. Every key found is uploaded; `--provider gemini` (repeatable) names
+the ones the run uses, which must be there. The scheduled run picks them with
+`--proposer-provider`, `--proposer-model`, `--reviewer-provider` and
+`--reviewer-model` and ends before any spend if the secret lacks one.
+
 Upload again after every `tofu destroy`: the destroy deletes the secret, and
 `apply` recreates it empty.
 

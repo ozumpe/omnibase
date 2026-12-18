@@ -104,7 +104,9 @@ def test_the_runner_reads_the_key_on_the_box_and_never_prints_it() -> None:
 # A box cloned from a tag has a private index but not its files (OMNI-177, L62).
 _FAKE_AWS = """#!/bin/bash
 case "$1 $2" in
-  "secretsmanager get-secret-value") echo '{"anthropic": {"api_key": "sk-test-abcd"}}' ;;
+  "secretsmanager get-secret-value")
+    if [ -n "${FAKE_SECRET:-}" ]; then echo "$FAKE_SECRET"
+    else echo '{"anthropic": {"api_key": "sk-test-abcd"}}'; fi ;;
   "s3 sync")
     echo "aws s3 sync $3 $4" >> "$HOME/calls"
     src="$FAKE_BUCKET/${3#s3://*/}"
@@ -171,6 +173,10 @@ esac
 """
 _FAKE_POETRY = """#!/bin/bash
 echo "poetry $*" >> "$HOME/calls"
+case "$*" in *main.py*)
+  echo "llm ${SIS_LLM_PROVIDER:-} ${SIS_LLM_MODEL:-} ${SIS_REVIEWER_LLM_PROVIDER:-}\
+ anthropic=${ANTHROPIC_API_KEY:-} gemini=${GEMINI_API_KEY:-}" >> "$HOME/calls" ;;
+esac
 trace=runtime/sensor_traces/eia.jsonl
 case "$*" in
   *capture_sensor.py*)
@@ -231,9 +237,9 @@ def _box(tmp_path: pathlib.Path, *, uploaded: dict[str, bytes] | None,
 
 def _run_box(tmp_path: pathlib.Path, home: pathlib.Path, contract: str = "ca_price_wholesale",
              bucket: str | None = "the-bucket",
-             extra: dict[str, str] | None = None) -> tuple[int, str, str]:
+             extra: dict[str, str] | None = None, **cfg: Any) -> tuple[int, str, str]:
     script = tmp_path / "runner.sh"
-    script.write_text(sr.runner_script(_cfg(contract=contract)))
+    script.write_text(sr.runner_script(_cfg(contract=contract, **cfg)))
     env = {"HOME": str(home), "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
            "FAKE_BUCKET": str(tmp_path / "bucket"), **(extra or {})}
     if bucket is not None:
@@ -1393,3 +1399,50 @@ def test_tofu_runs_in_its_own_session(tmp_path: pathlib.Path) -> None:
     tofu.apply()
     tofu.destroy()
     assert sessions == [True, True, True]
+
+
+# --- other LLM providers (OMNI-293) -----------------------------------------------
+
+
+def test_the_providers_named_here_are_the_engines() -> None:
+    from sis import llm
+
+    assert sr.LLM_KEY_ENV == llm.KEY_ENV
+
+
+def test_a_gemini_run_exports_its_choice_and_its_key_and_needs_no_anthropic_one(
+        tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    secret = '{"gemini": {"api_key": "gm-test-wxyz"}}'
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={"FAKE_SECRET": secret},
+                                proposer_provider="gemini", proposer_model="gemini-2.5-pro")
+    assert code == 0, log
+    assert "gemini key from the secret ends ...wxyz" in log and "gm-test" not in log
+    assert "llm gemini gemini-2.5-pro  anthropic= gemini=gm-test-wxyz" in calls
+
+
+def test_a_run_whose_reviewer_has_no_key_in_the_secret_ends_before_any_spend(
+        tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    code, log, calls = _run_box(tmp_path, home, contract="roman", reviewer_provider="gemini")
+    assert code == 1
+    assert "no gemini key in the secret" in log
+    assert "check_connections" not in calls and "main.py" not in calls
+
+
+def test_the_default_run_is_anthropic_and_sets_no_model() -> None:
+    script = sr.runner_script(_cfg())
+    assert _cfg().providers == ("anthropic",)
+    assert "SIS_LLM_PROVIDER=anthropic" in script and "SIS_LLM_MODEL" not in script
+    assert "GEMINI_API_KEY" not in script
+
+
+@pytest.mark.parametrize("field, value", [
+    ("proposer_provider", "mistral"), ("reviewer_provider", "x; rm -rf /"),
+    ("proposer_model", "a b"), ("reviewer_model", "$(curl evil)"),
+])
+def test_a_provider_or_model_that_is_not_one_never_reaches_the_shell(
+        field: str, value: str) -> None:
+    with pytest.raises(ValueError):
+        _cfg(**{field: value})

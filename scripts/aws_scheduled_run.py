@@ -7,8 +7,8 @@ SSM plugin: start the stopped instance, start the loop on it in tmux with
 for a PR, stops by itself or runs past a wall-clock limit, wait for its S3
 sync, and stop the instance. The instance is stopped on every way out.
 
-This script never handles the run's credentials: the box reads the Anthropic
-key from Secrets Manager with its instance role, inside the tmux session, as
+This script never handles the run's credentials: the box reads each LLM
+provider's key from Secrets Manager with its instance role, inside the tmux session, as
 in step 5a. Nothing here prints a secret, and none reaches SSM's output. The
 caller's keys could still reach them: ``AWS-RunShellScript`` runs any command
 as root on the box, whose role reads the secret (L57, OMNI-249).
@@ -83,6 +83,12 @@ _SECRET_ID = re.compile(r"^[A-Za-z0-9/_+=.@-]{1,512}$")
 # ...and every value that reaches a tofu -var.
 _RELEASE_TAG = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
 _GIT_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
+_MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")
+# The LLM providers a run may use, each with the variable its key is exported
+# as. sis.llm.KEY_ENV, written out: the box runs a release tag (OMNI-293); a
+# test holds the two equal.
+LLM_KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY",
+               "openai": "OPENAI_API_KEY"}
 
 # SSM keeps 24,000 characters of a command's output; stay under it: the
 # status lines (at most 300 characters each) and the tail together.
@@ -110,6 +116,18 @@ class RunConfig:
     budget_usd: float = 2.50
     breaker_threshold: int | None = None
     secret_id: str = DEFAULT_SECRET_ID
+    # Who proposes and who reviews (OMNI-293): proposer.llm_* and
+    # reviewer.llm_*; None leaves the key at its default on the box.
+    proposer_provider: str = "anthropic"
+    proposer_model: str | None = None
+    reviewer_provider: str | None = None
+    reviewer_model: str | None = None
+
+    @property
+    def providers(self) -> tuple[str, ...]:
+        """The providers whose keys the run needs, the proposer's first."""
+        roles = (self.proposer_provider, self.reviewer_provider or self.proposer_provider)
+        return tuple(dict.fromkeys(roles))
 
     def __post_init__(self) -> None:
         if not _CONTRACT.match(self.contract):
@@ -124,6 +142,15 @@ class RunConfig:
             raise ValueError("budget_usd must be above 0 and at most 10")
         if self.breaker_threshold is not None and not 1 <= self.breaker_threshold <= 20:
             raise ValueError("breaker_threshold must be between 1 and 20")
+        for role, provider in (("proposer", self.proposer_provider),
+                               ("reviewer", self.reviewer_provider)):
+            if provider is not None and provider not in LLM_KEY_ENV:
+                raise ValueError(f"{role} provider {provider!r} is not one of "
+                                 f"{', '.join(sorted(LLM_KEY_ENV))}")
+        for role, model in (("proposer", self.proposer_model),
+                            ("reviewer", self.reviewer_model)):
+            if model is not None and not _MODEL.match(model):
+                raise ValueError(f"{role} model {model!r} is not a model id")
 
 
 def run_id_now(now: float | None = None) -> str:
@@ -406,10 +433,35 @@ fi
 """
 
 
+def llm_lines(cfg: RunConfig, end: str) -> str:
+    """Shell that picks the run's models and exports each one's key from ``$secret``.
+
+    Every provider the run uses must have ``<provider>.api_key`` in the
+    secret, or the run ends before any spend (OMNI-293). Only a key's last
+    four characters reach the log.
+    """
+    chosen = [("SIS_LLM_PROVIDER", cfg.proposer_provider),
+              ("SIS_LLM_MODEL", cfg.proposer_model),
+              ("SIS_REVIEWER_LLM_PROVIDER", cfg.reviewer_provider),
+              ("SIS_REVIEWER_LLM_MODEL", cfg.reviewer_model)]
+    lines = "".join(f"export {name}={value}\n" for name, value in chosen if value is not None)
+    for provider in cfg.providers:
+        variable = LLM_KEY_ENV[provider]
+        lines += f"""{variable}=$(printf '%s' "$secret" | jq -r .{provider}.api_key)
+export {variable}
+if [ -z "${variable}" ] || [ "${variable}" = null ]; then
+  echo "[scheduled] no {provider} key in the secret ({provider}.api_key)" | tee -a "$log"
+  echo "{end} 1" | tee -a "$log"; exit 1
+fi
+echo "[scheduled] {provider} key from the secret ends ...${{{variable}: -4}}" | tee -a "$log"
+"""
+    return lines
+
+
 def runner_script(cfg: RunConfig) -> str:
     """The script tmux runs as ``ubuntu``: AWS_RUN.md steps 5a to 5c.
 
-    The Anthropic key is read inside it, so it is never on disk and never in
+    The LLM keys are read inside it, so they are never on disk and never in
     SSM's output. ``check_connections.py --deep`` failing ends the run before
     any spend.
     """
@@ -448,14 +500,7 @@ export SIS_BUDGET_USD={cfg.budget_usd:.2f}
   echo "[scheduled] could not read the secret: $why" | tee -a "$log"
   echo "{end} 1" | tee -a "$log"; exit 1
 fi
-ANTHROPIC_API_KEY=$(printf '%s' "$secret" | jq -r .anthropic.api_key)
-unset secret
-export ANTHROPIC_API_KEY
-if [ -z "$ANTHROPIC_API_KEY" ] || [ "$ANTHROPIC_API_KEY" = null ]; then
-  echo "[scheduled] no Anthropic key in the secret" | tee -a "$log"
-  echo "{end} 1" | tee -a "$log"; exit 1
-fi
-echo "[scheduled] Anthropic key from the secret ends ...${{ANTHROPIC_API_KEY: -4}}" | tee -a "$log"
+{llm_lines(cfg, end)}unset secret
 if ! poetry run python scripts/check_connections.py --deep 2>&1 | sed -u 's/^/[check] /' \\
     | tee -a "$log"; then
   echo "[scheduled] check_connections failed; nothing was spent" | tee -a "$log"
@@ -1163,6 +1208,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--max-cycles", type=int, default=10)
     run.add_argument("--budget-usd", type=float, default=2.50)
     run.add_argument("--breaker-threshold", type=int, default=None)
+    run.add_argument("--proposer-provider", choices=sorted(LLM_KEY_ENV), default="anthropic",
+                     help="proposer.llm_provider on the box; its key must be in the secret")
+    run.add_argument("--proposer-model", default=None, help="proposer.llm_model on the box")
+    run.add_argument("--reviewer-provider", choices=sorted(LLM_KEY_ENV), default=None,
+                     help="reviewer.llm_provider on the box (default: the proposer's)")
+    run.add_argument("--reviewer-model", default=None, help="reviewer.llm_model on the box")
     run.add_argument("--limit-minutes", type=float, default=60)
     run.add_argument("--dry-run", action="store_true",
                      help="print what would be sent to the box; call no AWS API")
@@ -1186,7 +1237,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "run":
         cfg = RunConfig(contract=args.contract, run_id=run_id_now(),
                         max_cycles=args.max_cycles, budget_usd=args.budget_usd,
-                        breaker_threshold=args.breaker_threshold)
+                        breaker_threshold=args.breaker_threshold,
+                        proposer_provider=args.proposer_provider,
+                        proposer_model=args.proposer_model,
+                        reviewer_provider=args.reviewer_provider,
+                        reviewer_model=args.reviewer_model)
         box_vars = BoxVars(run_id=cfg.run_id, region=args.region, name_prefix=args.name,
                            repo_ref=args.repo_ref, allow_branch_ref=args.allow_branch_ref)
         if args.dry_run:

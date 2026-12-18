@@ -66,7 +66,69 @@ def test_the_latest_vintage_counts_and_a_blanked_week_has_no_flag() -> None:
     assert flag.known_at == datetime.datetime.fromisoformat("2019-10-01T12:00:00-04:00")
     blank = Absent("eia", PADD5_UTILISATION, _week("2019-09-13"),
                    datetime.datetime.fromisoformat("2019-10-02T12:00:00-04:00"), "NA")
-    assert outages(readings, [blank]) == []
+    # Withdrawn (OMNI-296): no flag, known since the blanking was.
+    assert outages(readings, [blank]) == [
+        events.Flag(_week("2019-09-13"), None, blank.known_at)]
+
+
+def _stamped(stamp: str, value: float, known: str) -> Reading:
+    """A reading as a trace reads it back: a fixed UTC offset, not a zone."""
+    return Reading(source="eia", series=PADD5_UTILISATION, value=value, unit="Percent",
+                   event_time=datetime.datetime.fromisoformat(stamp),
+                   known_at=datetime.datetime.fromisoformat(known))
+
+
+def test_weeks_across_a_daylight_saving_change_are_still_a_week_apart() -> None:
+    # OMNI-296: midnight in New York is 05:00 UTC in winter and 04:00 in
+    # summer, so these weeks are 167 and 169 hours apart. Both used to get
+    # no flag, two weeks a year.
+    flags = outages([
+        _stamped("2019-03-01T00:00:00-05:00", 90.0, "2019-03-06T17:00:00-05:00"),
+        _stamped("2019-03-08T00:00:00-05:00", 89.0, "2019-03-13T17:00:00-04:00"),
+        _stamped("2019-03-15T00:00:00-04:00", 84.0, "2019-03-20T17:00:00-04:00"),   # -5.0
+        _stamped("2019-10-25T00:00:00-04:00", 90.0, "2019-10-30T17:00:00-04:00"),
+        _stamped("2019-11-01T00:00:00-04:00", 85.5, "2019-11-06T17:00:00-05:00"),   # -4.5
+        _stamped("2019-11-08T00:00:00-05:00", 85.0, "2019-11-13T17:00:00-05:00"),
+    ])
+    assert [(f.week.date().isoformat(), f.value) for f in flags] == [
+        ("2019-03-08", 0.0), ("2019-03-15", 1.0),
+        ("2019-11-01", 1.0), ("2019-11-08", 0.0)]
+
+
+def test_a_blanked_value_withdraws_its_captured_flag_from_the_trace() -> None:
+    # OMNI-296: the 09-13 outage was captured; EIA then blanked 09-13's
+    # utilisation. The next capture writes an absence, so as_of stops showing
+    # the stale 1.0, and so does a training split built after it.
+    readings = [_util("2019-09-06", 94.7, "2019-09-12T17:00:00-04:00"),
+                _util("2019-09-13", 88.4, "2019-09-19T17:00:00-04:00"),
+                _util("2019-09-20", 88.0, "2019-09-26T17:00:00-04:00")]
+    first_at = datetime.datetime(2019, 9, 27, tzinfo=UTC)
+    flags = outages(readings)
+    known = {flag.week: flag.known_at for flag in flags}
+    prior = sensor_trace.capture_lines(
+        [], [events.fetched(flags)], EVENT_RULES, capture="events-1", fetched_at=first_at,
+        published=lambda series, period: known[period], provenance={})
+    blank = Absent("eia", PADD5_UTILISATION, _week("2019-09-13"),
+                   datetime.datetime(2019, 10, 2, tzinfo=UTC), "NA")
+    second_at = datetime.datetime(2019, 10, 3, tzinfo=UTC)
+    added = sensor_trace.capture_lines(
+        prior, [events.fetched(outages(readings, [blank]))], EVENT_RULES,
+        capture="events-2", fetched_at=second_at,
+        published=lambda series, period: second_at, provenance={})
+    withdrawn = [line for line in added if line["kind"] == "absent"]
+    assert sorted(line["event_time"][:10] for line in withdrawn) == ["2019-09-13",
+                                                                     "2019-09-20"]
+    readings_back, absent_back = sensor_trace.read_back([*prior, *added], EVENT_RULES)
+    before = as_of(readings_back, absent_back, first_at).readings
+    assert [(r.event_time, r.value) for r in before] == [
+        (_week("2019-09-13"), 1.0), (_week("2019-09-20"), 0.0)]
+    assert as_of(readings_back, absent_back, second_at).readings == ()
+    # The same blanked trace again adds nothing.
+    again = sensor_trace.capture_lines(
+        [*prior, *added], [events.fetched(outages(readings, [blank]))], EVENT_RULES,
+        capture="events-3", fetched_at=second_at + datetime.timedelta(hours=1),
+        published=lambda series, period: second_at, provenance={})
+    assert len(again) == 1
 
 
 def test_the_series_is_declared_and_its_rules_are_strict() -> None:

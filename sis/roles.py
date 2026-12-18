@@ -695,6 +695,9 @@ class SWE(Role):
         # (a 429, a 5xx, a dropped connection) retrained nothing, so it is no
         # futility strike and acts on no firing (OMNI-254).
         result.setdefault("proposed", bool(paid.get("proposed")))
+        # A revision of a retrain is a retrain though the driver did not say
+        # so (OMNI-295): QA must judge it against the merged model too.
+        result.setdefault("retrain", bool(paid.get("retrain")))
         if (usage := proposer.last_usage()) is not None:
             result["usage"] = usage  # token counts only, never text (OMNI-220)
         return result
@@ -841,6 +844,7 @@ class SWE(Role):
                     if isinstance(spec, contract.OptimizationContract) else 0.0)
         # From here on an error is reported with what the proposal cost (M16).
         paid["contract"] = spec.name
+        paid["retrain"] = bool(building and (retrain or bool(feature and feature.get("retrain"))))
         paid["proposing"] = True
         try:
             candidate = proposer.propose(
@@ -1149,7 +1153,7 @@ class QA(Role):
                 local.read_text(encoding="utf-8") if local.exists() else None)
             report = gauntlet.validate(
                 pr.artifact, 0.0, baseline_source=baseline_source, contract=spec,
-                incumbent_source=merged if (retrain and merged) else None)
+                incumbent_source=qa_incumbent(retrain, baseline_source))
             ok = report.passed
             reason = report.reason
             judged = verdict_mod.of_result(report)
@@ -1159,6 +1163,16 @@ class QA(Role):
             ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, "QA found discrepancy"))
         ray.get(self._sm.record.remote("outcome", story_id, passed=ok, by="QA"))
         return ok, reason, judged.to_dict() if judged else None
+
+
+def qa_incumbent(retrain: bool, baseline_source: str | None) -> str | None:
+    """The model a retrain must beat at QA: what the SWE judged it against. Pure.
+
+    The merged module, or the local file where nothing is merged (the memory
+    adapters, the Phase B demo). Only the merged one used to count, so a
+    retrain there skipped the check (OMNI-295).
+    """
+    return baseline_source if retrain and baseline_source else None
 
 
 @ray.remote

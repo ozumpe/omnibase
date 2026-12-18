@@ -13,6 +13,33 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-293 (M56): `scripts/aws_secret.py` uploads every LLM key it finds
+  (`$GEMINI_API_KEY`, `$OPENAI_API_KEY` or the file's blocks, as well as
+  Anthropic's), checks each with its provider, and requires the ones
+  `--provider` names (Anthropic by default). `aws_scheduled_run.py run` takes
+  `--proposer-provider/--proposer-model/--reviewer-provider/--reviewer-model`,
+  exports them and each provider's key on the box, and ends before any spend
+  if the secret lacks one.
+- OMNI-294 (M57): a user turn holding tool results and text goes to Gemini as
+  two turns, the function responses first, so the workbench's closing note no
+  longer draws a 400.
+- OMNI-295 (M58): when the merged model a retrain must beat cannot be asked
+  (its worker breaks, hangs starting, or a call times out or dies), the
+  backtest gate ends as a harness fault instead of scoring persistence for it.
+  It gets as long as the candidate, and the harness twice the gate's time. Its
+  own failures (code that does not load, an answer that is not a number)
+  still score as the baseline. QA judges a retrain against what the SWE did
+  (the local module when nothing is merged), and a revision of a retrain is
+  judged as one.
+- OMNI-296 (M59): the outage flag's week before is the previous week on
+  record within two hours of seven days, so the weeks across a daylight-saving
+  change are flagged; a blanked utilisation now withdraws the flags made from
+  it with an absence in `events.jsonl`.
+- OMNI-297 (M60): `build_training` records `question_at`; the declaration
+  check bounds every `known_at` by it (and it by the first held-out week), so
+  a Monday capture before a Tuesday question is kept and a record after a
+  Thursday question is refused. A split without it is checked as before.
+  `load_training` refuses the licensed series the contract names.
 - OMNI-286 (L90): with `--loop-trigger model-error`, a tick that reads a
   new window prints one `[loop] model-error <trigger> (window to <date>): …`
   line per trigger, giving its reason and `k of N window(s) in a row` (or

@@ -54,13 +54,14 @@ def no_upload(monkeypatch):  # type: ignore[no-untyped-def]
 
     monkeypatch.setattr(aws_secret, "upload", fake)
     monkeypatch.setattr(aws_secret, "check_anthropic_key", lambda key: None)
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    for variable in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(variable, raising=False)
     return calls
 
 
 def test_payload_nests_the_anthropic_key_without_mutating_the_input() -> None:
     raw = {"github": {"token": "t"}, "anthropic": {"model_hint": "keep me"}}
-    payload = aws_secret.build_payload(raw, "sk-ant-x")
+    payload = aws_secret.build_payload(raw, {"anthropic": "sk-ant-x"})
     # Where the runbook's `jq -r .anthropic.api_key` reads it on the box.
     assert payload["anthropic"] == {"model_hint": "keep me", "api_key": "sk-ant-x"}
     assert payload["github"] == {"token": "t"}
@@ -239,3 +240,91 @@ def test_a_connection_dropped_mid_response_is_unreachable_not_a_traceback(
     assert "could not be reached" in out
     assert not any(token in out for token in _TOKENS)
     assert no_upload == []
+
+
+# --- other LLM providers (OMNI-293) -----------------------------------------------
+
+
+def test_a_gemini_run_uploads_the_gemini_key_and_needs_no_anthropic_one(
+    tmp_path: pathlib.Path, no_upload: list[Any], capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret-value-GGGG")
+    checked: list[str] = []
+    monkeypatch.setattr(aws_secret, "check_key",
+                        lambda provider, key: checked.append(provider))
+    assert aws_secret.main(["--upload", "--provider", "gemini",
+                            "--secrets-file", str(_secrets(tmp_path))]) == 0
+    [(payload, _, _)] = no_upload
+    # Where the box's `jq -r .gemini.api_key` reads it.
+    assert payload["gemini"] == {"api_key": "gemini-secret-value-GGGG"}
+    assert "anthropic" not in payload and checked == ["gemini"]
+    out = capsys.readouterr().out
+    assert "✓ gemini API key" in out and "✗ anthropic API key" in out
+    assert "gemini-secret" not in out and "…GGGG" in out
+
+
+def test_a_provider_the_run_uses_without_a_key_refuses_the_upload(
+    tmp_path: pathlib.Path, no_upload: list[Any], capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _TOKENS[2])
+    assert aws_secret.main(["--upload", "--provider", "anthropic", "--provider", "openai",
+                            "--secrets-file", str(_secrets(tmp_path))]) == 1
+    assert "OPENAI_API_KEY is not set" in capsys.readouterr().out
+    assert no_upload == []
+
+
+def test_every_key_found_goes_up_from_the_file_or_the_shell(
+    tmp_path: pathlib.Path, no_upload: list[Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("ANTHROPIC_API_KEY", _TOKENS[2])
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-openai-from-the-shell")
+    monkeypatch.setattr(aws_secret, "check_key", lambda provider, key: None)
+    path = _secrets(tmp_path, extra={"gemini": {"api_key": "gemini-from-the-file"}})
+    assert aws_secret.main(["--upload", "--secrets-file", str(path)]) == 0
+    [(payload, _, _)] = no_upload
+    assert {p: payload[p]["api_key"] for p in ("anthropic", "gemini", "openai")} == {
+        "anthropic": _TOKENS[2], "gemini": "gemini-from-the-file",
+        "openai": "sk-openai-from-the-shell"}
+
+
+def test_a_key_another_provider_rejects_is_not_uploaded(
+    tmp_path: pathlib.Path, no_upload: list[Any], capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("GEMINI_API_KEY", "gemini-secret-value-GGGG")
+
+    def reject(*args: Any, **kwargs: Any) -> Any:
+        raise aws_secret.urllib.error.HTTPError("u", 400, "bad key", {}, None)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(aws_secret.urllib.request, "urlopen", reject)
+    assert aws_secret.main(["--upload", "--provider", "gemini",
+                            "--secrets-file", str(_secrets(tmp_path))]) == 1
+    out = capsys.readouterr().out
+    assert "Gemini rejected it (HTTP 400)" in out and "gemini-secret" not in out
+    assert no_upload == []
+
+
+def test_the_key_checks_send_each_providers_own_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[Any] = []
+
+    class _Ok:
+        def __enter__(self) -> _Ok:
+            return self
+
+        def __exit__(self, *args: Any) -> None:
+            return None
+
+    def record(request: Any, timeout: float) -> _Ok:
+        seen.append(request)
+        return _Ok()
+
+    monkeypatch.setattr(aws_secret.urllib.request, "urlopen", record)
+    assert aws_secret.check_key("gemini", "g-key") is None
+    assert aws_secret.check_key("openai", "o-key") is None
+    gemini, openai = seen
+    assert gemini.full_url.endswith("/models?pageSize=1")
+    assert gemini.get_header("X-goog-api-key") == "g-key"
+    assert openai.full_url.endswith("/models")
+    assert openai.get_header("Authorization") == "Bearer o-key"
