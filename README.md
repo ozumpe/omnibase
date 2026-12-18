@@ -14,6 +14,9 @@ modeling has started: one forecasting twin (`ca_price_wholesale`) is judged on
 held-out EIA history, and with `--loop-trigger model-error` a sustained
 forecast error starts a cycle (Phase B).
 
+**Landing page:** <https://ozumpe.github.io/omnibase/> (GitHub Pages, published
+from `site/` on every merge to `develop`).
+
 > **New to the code?** [`docs/CODE_TOUR.md`](docs/CODE_TOUR.md) is a reading
 > guide written for people learning Python + Ray. Want to contribute? See
 > [`CONTRIBUTING.md`](CONTRIBUTING.md). Licensed [Apache 2.0](LICENSE).
