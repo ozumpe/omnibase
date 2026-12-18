@@ -1,10 +1,11 @@
 name: Landing page
 
 # OMNI-229: publishes site/ to GitHub Pages once it has landed on develop.
-# The page is static: index.html, style.css, app.js and data/site.json, which
-# scripts/export_site_data.py writes through sis/site_export.py (the door that
-# refuses a licensed series). The fast suite checks the committed data on every
-# PR (tests/test_site_export.py), so nothing here needs the engine installed.
+# The page is static: index.html, style.css, app.js, map.js and data/*.json,
+# which scripts/export_site_data.py and scripts/export_price_map.py (OMNI-318)
+# write through sis/site_export.py (the door that refuses a licensed series).
+# The fast suite checks the committed data on every PR (tests/test_site_export.py,
+# tests/test_price_map.py), so nothing here needs the engine installed.
 on:
   push:
     branches: [develop]

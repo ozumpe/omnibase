@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-318 (Phase C): the landing page has a price map. EIA's weekly retail
+  regular gasoline for the U.S., its regions, nine states and ten cities
+  shades each state by the finest area covering it, with a ranking, the
+  change on the week and a slider over the last year.
+  `scripts/export_price_map.py` writes `site/data/prices.json` from the bulk
+  file through the sanitising door and `sis.site_export` (its own allowlist;
+  never the trace, never a model input); `scripts/build_us_map.py` made the
+  shapes from us-atlas (ISC).
 - OMNI-293 (M56): `scripts/aws_secret.py` uploads every LLM key it finds
   (`$GEMINI_API_KEY`, `$OPENAI_API_KEY` or the file's blocks, as well as
   Anthropic's), checks each with its provider (refusing on a rejected
