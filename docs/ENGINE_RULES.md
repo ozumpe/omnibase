@@ -582,9 +582,12 @@ touch the code a rule is about. History (what changed when) belongs in
     (`sis/site_export.py`, OMNI-229: only public series, and a rejection's
     verdict without its reason),
     `specs/` (the exam itself — oracles, acceptance tests, domain laws, backtest
-    fixtures), cost accounting (`sis/cost.py` — the breaker/threshold logic
-    itself lives in `sis/roles.py`, which is only STRICT; see KNOWN_ISSUES
-    L43), settings/secrets, **the configuration
+    fixtures), cost accounting (`sis/cost.py`), the brakes' decision logic
+    (`sis/brakes.py`, OMNI-87: which brake trips, how much a failed cycle adds
+    to the streak, whether an attempt fits the hard cap; the CEO actor that
+    holds the state, `sis/roles.py`, stays STRICT, and the thresholds are
+    `brakes.*` keys, `forbidden_` in the operator UI, so only a human edits
+    them, by hand, env or CLI), settings/secrets, **the configuration
     (`sis/config.py` + `config.yml`, OMNI-27)**, the adapters,
     what a Serve replica runs and with which environment (`sis/serve_cloud.py`,
     `sis/serving.py`, OMNI-243), `Dockerfile.gauntlet` and its
@@ -646,6 +649,9 @@ touch the code a rule is about. History (what changed when) belongs in
   promotes it and records it as the agent's. A refusal leaves the PR for a
   human. Releases to `main` stay human-only.
 - Hard LLM spend cap + cost-per-accepted-improvement SLO + circuit breaker (CEO brakes).
+  Which brake trips and how much an outcome counts is decided by pure functions
+  in `sis/brakes.py` (FORBIDDEN, OMNI-87); the `CEO` actor in `sis/roles.py`
+  only holds the state and calls them.
   **Brake state fails closed** (OMNI-61): written atomically (`sis/atomic.py`);
   a state file that exists but cannot be read boots the CEO with the breaker
   *open* and a named reason, and is never overwritten; `episodic.store=none` is

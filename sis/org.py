@@ -39,6 +39,7 @@ from sis import (
     workbench,
 )
 from sis import feature as feature_mod
+from sis.brakes import ceo_config_from_env, ensure_brake_persistence, unreadable_brake_state
 from sis.contract import REGISTERED_CONTRACTS, FeatureContract, default_contract
 from sis.ports import Severity
 from sis.roles import (
@@ -49,9 +50,6 @@ from sis.roles import (
     SWE,
     Designer,
     DevOps,
-    ceo_config_from_env,
-    ensure_brake_persistence,
-    unreadable_brake_state,
 )
 from sis.self_model import get_self_model
 from sis.settings import cached_settings, space_keys

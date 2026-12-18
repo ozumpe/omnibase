@@ -117,6 +117,12 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # (OMNI-36): a loop able to edit it could grade its own forecasts.
     "sis/prediction_error.py",
     "sis/cost.py",            # spend accounting that feeds the brakes
+    # The brakes themselves (OMNI-87): which brake trips, how much a failed
+    # cycle adds to the streak, whether an attempt fits the hard cap. A loop
+    # able to edit them could weaken the breaker that stops it. The CEO actor
+    # that holds the state (sis/roles.py) stays STRICT; the thresholds are
+    # forbidden_ keys in config.yml, which only a human edits.
+    "sis/brakes.py",
     # The LLM boundary (OMNI-275, OMNI-278): fail-closed billing on lost calls,
     # API-key handling, outbound HTTP transport, and reviewer client wiring.
     "sis/llm.py",
