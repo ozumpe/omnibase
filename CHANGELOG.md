@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-287 (L91): a retrain still open when the weekly box run ends (its
+  cycle limit, the spend cap, the runner's time limit) is carried over to the
+  next box. The brake records it in the episodic log (`retrain_open`, closed
+  by `retrain_closed`, `sis/futility.py`), and the next box's loop carries it
+  on before reading any new firing, as the same retrain: no new page,
+  futility count or firing. Before, it was lost with the box and nothing
+  retried it for about 8 weeks.
 - OMNI-285: `sis/cost.py` prices six Gemini models (4 Carbon, 4 Neon,
   4 Hydrogen, 3.1 Pro preview, 3.8 Flash, 3 Flash preview), so the Gemini
   adapter can be used; each at its higher rate where Google lists two.
