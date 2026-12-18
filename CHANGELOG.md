@@ -16,6 +16,12 @@ release renames that heading to the new tag.
 - OMNI-285: `sis/cost.py` prices six Gemini models (4 Carbon, 4 Neon,
   4 Hydrogen, 3.1 Pro preview, 3.8 Flash, 3 Flash preview), so the Gemini
   adapter can be used; each at its higher rate where Google lists two.
+- OMNI-87 (L43): the brakes' decision logic (`evaluate_brakes`,
+  `failure_weight`, the streak and budget checks, the brake config and the
+  fail-closed boot state) moved from `sis/roles.py` (STRICT) into the new
+  `sis/brakes.py`, which is FORBIDDEN. The CEO actor stays in `sis/roles.py`
+  and calls it. CLAUDE.md and ENGINE_RULES now say which part is which; the
+  `brakes.*` thresholds stay `forbidden_` config keys only a human changes.
 
 ## v0.11.0 — 2026-12-17
 
