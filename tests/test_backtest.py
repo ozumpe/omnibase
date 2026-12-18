@@ -801,6 +801,29 @@ def test_a_merged_model_that_cannot_answer_in_time_judges_nothing(
     assert gate_from_reason(result.reason) == "harness"
 
 
+def test_a_slow_candidate_does_not_starve_the_incumbent_of_time(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-295 follow-up: the incumbent's timeout counts only the incumbent's
+    # own time, never the candidate's — otherwise a slow worse candidate could
+    # exhaust a wall-clock deadline and turn its rejection into a harness fault.
+    slow_candidate = (
+        "import time\n\n"
+        "def sum_of_divisors(n):\n"
+        "    time.sleep(1.1)\n"
+        "    return 12.0 if n == 6 else 18.0\n"
+    )
+    monkeypatch.setattr(gauntlet, "_timeout_seconds", lambda: 2.0)
+    spec = replace(default_contract(), backtests=_episodes(tmp_path, _RECORDED),
+                   skill=BacktestSkill(baseline="far", margin=0.10))
+    ctx = _ctx(tmp_path, spec, candidate_source=slow_candidate, oracle_source=_BASELINES)
+    ctx.incumbent_code = _EXACT
+    result = gauntlet._gate_backtest(ctx)
+    assert result is not None and not result.passed
+    assert "did not beat the merged model" in result.reason
+    assert gate_from_reason(result.reason) == "backtest"
+
+
 def test_a_merged_model_whose_sandbox_breaks_judges_nothing(
     tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

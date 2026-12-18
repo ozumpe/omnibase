@@ -15,14 +15,17 @@ release renames that heading to the new tag.
 
 - OMNI-293 (M56): `scripts/aws_secret.py` uploads every LLM key it finds
   (`$GEMINI_API_KEY`, `$OPENAI_API_KEY` or the file's blocks, as well as
-  Anthropic's), checks each with its provider, and requires the ones
-  `--provider` names (Anthropic by default). `aws_scheduled_run.py run` takes
+  Anthropic's), checks each with its provider (refusing on a rejected
+  `--provider` key and skipping a rejected unneeded one with a warning), and
+  requires the ones `--provider` names (Anthropic by default).
+  `aws_scheduled_run.py run` takes
   `--proposer-provider/--proposer-model/--reviewer-provider/--reviewer-model`,
   exports them and each provider's key on the box, and ends before any spend
   if the secret lacks one.
-- OMNI-294 (M57): a user turn holding tool results and text goes to Gemini as
-  two turns, the function responses first, so the workbench's closing note no
-  longer draws a 400.
+- OMNI-294 (M57): a user turn holding tool results and text folds the text
+  into the last `functionResponse` output for Gemini, avoiding both mixed
+  parts and consecutive `user` turns so the workbench's closing note no longer
+  draws a 400.
 - OMNI-295 (M58): when the merged model a retrain must beat cannot be asked
   (its worker breaks, hangs starting, or a call times out or dies), the
   backtest gate ends as a harness fault instead of scoring persistence for it.

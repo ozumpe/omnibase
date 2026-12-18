@@ -618,3 +618,37 @@ def test_a_step_reports_the_proposers_token_counts(world: _World,
     world.ws.answers["open_pr"] = refuse
     result = world.step()
     assert not result["passed"] and result["usage"] == usage
+
+
+def test_a_resumed_committed_retrain_still_reports_retrain_to_qa(world: _World) -> None:
+    # OMNI-295 follow-up: a retrain whose step committed before open_pr failed
+    # resumes straight into _finish_feature without proposing again; it must
+    # still return retrain=True so QA judges the PR against the merged model.
+    from sis import contract as contract_mod
+
+    spec = contract_mod.FeatureContract(
+        name="twin", spec_ref="SPEC-1", entry="sum_of_divisors",
+        entry_module="runtime/target.py", acceptance_tests="specs/sum_of_divisors/tests.py",
+        public_api=("sum_of_divisors",),
+    )
+    world.spec = spec  # type: ignore[assignment]
+    world.proposals = [HEAD]
+    world.verdicts = [
+        review.Review(approved=True, cost_usd=0.05, reviewer="r"),
+        review.Review(approved=True, cost_usd=0.05, reviewer="r"),
+    ]
+    real_open = world.ws.answers["open_pr"]
+
+    def fail_once(*args: Any) -> Any:
+        raise PermissionError("transient 503")
+
+    world.ws.answers["open_pr"] = fail_once
+    first = world.swe.implement("S-1", retrain=True)
+    assert not first["passed"] and first["retrain"] is True
+    assert world.features[spec.name]["retrain"] is True
+
+    world.ws.answers["open_pr"] = real_open
+    resumed = world.swe.implement("S-1")
+    assert resumed["passed"] is True
+    assert resumed["retrain"] is True
+    assert len(world.proposed) == 1, "resumed committed step did not re-propose"

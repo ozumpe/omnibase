@@ -9,7 +9,7 @@ either panel-free or explicitly marked.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pytest
@@ -619,3 +619,13 @@ def test_an_unset_choice_does_not_look_edited(monkeypatch: pytest.MonkeyPatch) -
     widget.value = "serve"
     assert frontend._pending_edits([unset], {unset.key.path: widget}) == \
         [operator.Edit("canary.backend", "serve")]
+
+    # Once saved to a choice, an optional choice key still offers "(unset)" so
+    # an operator can clear it back to None (OMNI-302).
+    already_set = replace(unset, value="serve")
+    set_widget = frontend._widget_for(already_set)
+    assert set_widget.value == "serve"
+    assert None in set_widget.options.values()
+    set_widget.value = None
+    assert frontend._pending_edits([already_set], {already_set.key.path: set_widget}) == \
+        [operator.Edit("canary.backend", None)]

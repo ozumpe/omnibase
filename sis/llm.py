@@ -656,9 +656,9 @@ def to_gemini_contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     blocks and cache marks are dropped.
 
     A user turn holding both tool results and text (the workbench's closing
-    note) becomes two turns: the function responses alone, then the text.
-    Gemini answers a function-response turn that also carries text with a
-    400 (OMNI-294); Chat Completions splits the same way.
+    note) folds the text into the last ``functionResponse`` output rather than
+    mixing ``text`` and ``functionResponse`` parts or emitting two consecutive
+    ``user`` turns — Gemini ``v1beta`` rejects both with HTTP 400 (OMNI-294).
     """
     names: dict[str, str] = {}
     out: list[dict[str, Any]] = []
@@ -690,9 +690,12 @@ def to_gemini_contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "response": {"output": _result_text(block.get("content"))}}})
         responses = [part for part in parts if "functionResponse" in part]
         if responses and len(responses) < len(parts):
+            notes = [part["text"] for part in parts if "text" in part]
+            if notes:
+                last = responses[-1]["functionResponse"]["response"]
+                prefix = f"{last['output']}\n\n" if last.get("output") else ""
+                last["output"] = prefix + "\n\n".join(notes)
             out.append({"role": role, "parts": responses})
-            out.append({"role": role,
-                        "parts": [part for part in parts if "functionResponse" not in part]})
         elif parts:
             out.append({"role": role, "parts": parts})
     return out

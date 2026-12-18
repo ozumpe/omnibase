@@ -260,10 +260,11 @@ def _widget_for(view: KeyView) -> pn.widgets.Widget:
                               "stylesheets": [brand.WIDGET_CSS]}
 
     if key.choices:
-        # An unset key offers "unset" too: otherwise the drop-down shows its
-        # first choice, and every save submits a change nobody made (OMNI-302).
+        # An optional choice key offers "unset" too: otherwise a saved value
+        # cannot be cleared back to None, and an unset key shows its first
+        # choice so every save submits a change nobody made (OMNI-302).
         options: dict[str, Any] = {str(choice): choice for choice in key.choices}
-        if value is None:
+        if value is None or key.kind is Kind.OPT_STR:
             options = {"(unset)": None, **options}
         return pn.widgets.Select(options=options, value=value, **common)
     if key.kind is Kind.BOOL:

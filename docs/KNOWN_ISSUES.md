@@ -16,40 +16,7 @@ None open.
 
 ## Medium
 
-- [OMNI-293] **M56** — `scripts/aws_secret.py` and `scripts/aws_scheduled_run.py`
-  remain hardwired to Anthropic after OMNI-275 and OMNI-285 *(found 2026-12-17
-  by the post-v0.11.0 review)*. `aws_secret.py` refuses `--upload` without
-  `ANTHROPIC_API_KEY`, ignores `$GEMINI_API_KEY` and `$OPENAI_API_KEY`, and
-  omits Gemini/OpenAI from `describe()` and preflight; `aws_scheduled_run.py`
-  exits 1 without `.anthropic.api_key`, exports neither `GEMINI_API_KEY` nor
-  `OPENAI_API_KEY`, and exposes no `RunConfig` flags for `proposer.llm_*` or
-  `reviewer.llm_*`.
-- [OMNI-294] **M57** — `_workbench_complete` mixes `text` blocks into
-  `tool_result` user turns, breaking Gemini's `functionResponse` turn schema
-  *(found 2026-12-17 by the post-v0.11.0 review)*. Appending `_WORKBENCH_CLOSED`
-  or a truncation note via `_add_text(messages[-1], ...)` leaves a user turn
-  with both `tool_result` and `text` blocks, which `to_gemini_contents` packs
-  into one `Content.parts` array that Gemini `v1beta` rejects with HTTP 400.
-- [OMNI-295] **M58** — Retrain-beats-incumbent (OMNI-237) falls back to the
-  naive baseline on incumbent worker timeout/error, and `QA.review` omits
-  `incumbent_source` on local/memory targets or resumed retrains *(found
-  2026-12-17 by the post-v0.11.0 review)*. Any failure or >10s call in the
-  incumbent worker substitutes the oracle baseline `base`, accepting retrains
-  worse than the merged incumbent; `QA.review` checks `merged` rather than
-  `baseline_source`, and `SWE` does not return `feature["retrain"]` on resumed
-  revision cycles.
-- [OMNI-296] **M59** — `sis/events.py` drops two weeks every year across
-  `America/New_York` DST transitions and never withdraws an outage flag when
-  EIA blanks utilisation *(found 2026-12-17 by the post-v0.11.0 review)*.
-  `events.outages` subtracts `timedelta(days=7)` (168h) across 167h/169h DST
-  boundaries, and omits later-blanked weeks from `Fetched.values` rather than
-  writing an `"absent"` withdrawal line to `events.jsonl`.
-- [OMNI-297] **M60** — `backtest.check_training` contradicts
-  `fixture_builder.build_training` on Monday/delayed captures, leaves a
-  `question_at` lookahead gap, and `load_training` does not reject licensed
-  series *(found 2026-12-17 by the post-v0.11.0 review)*. `check_training`
-  compares against midnight UTC of `min(starts)` rather than `first_question_at`,
-  and `load_training` checks `_simulated` without checking `EIA_RULES.licensed`.
+None open.
 
 ## Low
 
@@ -525,11 +492,6 @@ None open.
 [OMNI-290]: https://olafzumpe.atlassian.net/browse/OMNI-290
 [OMNI-291]: https://olafzumpe.atlassian.net/browse/OMNI-291
 [OMNI-292]: https://olafzumpe.atlassian.net/browse/OMNI-292
-[OMNI-293]: https://olafzumpe.atlassian.net/browse/OMNI-293
-[OMNI-294]: https://olafzumpe.atlassian.net/browse/OMNI-294
-[OMNI-295]: https://olafzumpe.atlassian.net/browse/OMNI-295
-[OMNI-296]: https://olafzumpe.atlassian.net/browse/OMNI-296
-[OMNI-297]: https://olafzumpe.atlassian.net/browse/OMNI-297
 [OMNI-298]: https://olafzumpe.atlassian.net/browse/OMNI-298
 [OMNI-300]: https://olafzumpe.atlassian.net/browse/OMNI-300
 [OMNI-301]: https://olafzumpe.atlassian.net/browse/OMNI-301
