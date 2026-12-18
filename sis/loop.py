@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from sis import artifact_sync
 from sis.artifact_sync import ArtifactSync
-from sis.episodic import CONVERGED_STATUSES
+from sis.episodic import CONVERGED_STATUSES, EpisodicEvent
 
 if TYPE_CHECKING:
     import datetime
@@ -534,6 +534,28 @@ def model_error_trigger(
     return _trigger
 
 
+def carried_work(record: EpisodicEvent, *, title: str, body: str) -> Work:
+    """The retrain an earlier run left open, as the :class:`Work` that carries it on. Pure.
+
+    From its :data:`sis.futility.RETRAIN_OPEN` record (OMNI-287): its trigger,
+    the window MAE that started it and the firings it acted on, as
+    :func:`evidence_mae` and :func:`work_firings` read them back. *continued*,
+    so it is the same retrain: no new record, page or futility check.
+    """
+    mae = record.trigger_mae
+    evidence: dict[str, Any] = {}
+    for key in (record.trigger_firings or "").split(","):
+        name, _, through = key.partition("@")
+        if name:
+            evidence[name] = {"mae": mae, "through": None if through in ("", "None") else through}
+    shown = "unknown" if mae is None else format(mae, ".4g")
+    why = (f"- carried over: an earlier run left this retrain open "
+           f"({record.reject_reason or 'unfinished'}); the window MAE that started it was "
+           f"{shown}")
+    return Work(title, f"{body}\n\nWhy this cycle runs (model-error trigger):\n{why}",
+                trigger=record.trigger or "model_error", evidence=evidence, continued=True)
+
+
 def evidence_mae(evidence: Mapping[str, Any]) -> float | None:
     """The window MAE behind a model-error cycle, from its ``Work.evidence``. Pure.
 
@@ -578,14 +600,22 @@ class RetrainBrake:
     got a proposal with the window MAE that started it and the firings it
     acted on; :meth:`acted` reads those back as the trigger's *acted*.
     :meth:`resume` is the trigger's *resume*: the retrain a cycle left open,
-    carried on as the same retrain, not a new one (OMNI-256).
+    carried on as the same retrain, not a new one (OMNI-256). An open retrain
+    is also recorded (:data:`sis.futility.RETRAIN_OPEN`), so a run that ends
+    before it is finished hands it to the next box's loop, whose first
+    :meth:`resume` carries it on with *title* and *body* (OMNI-287).
     """
 
     guard: Guard
     contract: str
     basis: str
     target: str | None = None
+    title: str = ""
+    body: str = ""
     _open: dict[str, Work] = field(default_factory=dict, compare=False, repr=False)
+    # Whether this process has read the records for a retrain an earlier run
+    # left open: once, before its own first retrain cycle, and never after.
+    _read: set[str] = field(default_factory=set, compare=False, repr=False)
 
     def may_start(self, mae: float | None) -> bool:
         verdict = self.guard.may_start(self.contract, basis=self.basis, current_mae=mae,
@@ -598,26 +628,52 @@ class RetrainBrake:
         self._open.pop("work", None)
         if not work.retrain:
             return
-        if str(result.get("status")) in RETRAIN_CONTINUES:
-            self._open["work"] = replace(work, continued=True)
+        self._read.add("history")       # this process's own retrains say the rest
+        status = str(result.get("status"))
+        proposed = bool(result.get("proposed"))
         # Only a retrain that got a proposal counts: a refused cycle (budget,
         # holdout, pause) or a proposer error retrained nothing (OMNI-237,
         # OMNI-254). A later cycle of the same retrain is not another one.
-        if work.continued or not result.get("proposed"):
-            return
-        from sis.episodic import EpisodicEvent
-
-        # Under the cycle's own id: a plan's spec id is shared by every cycle
-        # of the plan, and the second retrain would be read as a copy of the
-        # first (OMNI-255).
-        self.guard.started(self.contract,
-                           cycle_id=str(result.get("cycle_id") or EpisodicEvent.new_cycle_id()),
-                           trigger=work.trigger, basis=self.basis,
-                           mae=evidence_mae(work.evidence), firings=work_firings(work))
+        if not work.continued and proposed:
+            # Under the cycle's own id: a plan's spec id is shared by every
+            # cycle of the plan, and the second retrain would be read as a
+            # copy of the first (OMNI-255).
+            self.guard.started(self.contract,
+                               cycle_id=str(result.get("cycle_id")
+                                            or EpisodicEvent.new_cycle_id()),
+                               trigger=work.trigger, basis=self.basis,
+                               mae=evidence_mae(work.evidence), firings=work_firings(work))
+        if status in RETRAIN_CONTINUES:
+            self._open["work"] = replace(work, continued=True)
+            # Recorded too, after its start: a run that ends before the next
+            # tick leaves it to the next box (OMNI-287).
+            self.guard.opened(self.contract, basis=self.basis, status=status,
+                              trigger=work.trigger, mae=evidence_mae(work.evidence),
+                              firings=work_firings(work))
+        elif work.continued and proposed:
+            # Finished. A continued cycle that proposed nothing (a refusal, a
+            # proposer error) leaves its record open for the next box.
+            self.guard.closed(self.contract, basis=self.basis, status=status)
 
     def resume(self) -> Work | None:
-        """The retrain the last cycle left open, once; None when there is none."""
-        return self._open.pop("work", None)
+        """The retrain the last cycle left open, once; None when there is none.
+
+        On this process's first call, before any retrain cycle of its own, the
+        one an earlier run left open (OMNI-287): a new box carries it on.
+        """
+        if (work := self._open.pop("work", None)) is not None:
+            return work
+        if "history" in self._read:
+            return None
+        self._read.add("history")
+        record = self.guard.open_retrain(self.contract, basis=self.basis)
+        if record is None:
+            return None
+        carried = carried_work(record, title=self.title, body=self.body)
+        print(f"[loop] carrying on the retrain an earlier run left open at {record.ts} "
+              f"({record.reject_reason or 'unfinished'}); no new firing, page or count",
+              flush=True)
+        return carried
 
     def acted(self) -> frozenset[str]:
         """The firings a recorded retrain on this basis acted on, this box's or earlier."""
