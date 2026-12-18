@@ -58,6 +58,13 @@ release renames that heading to the new tag.
   DuckDB not JSON), as it already did for an unreadable file. DuckDB's
   `episodes` gets a `seq` column, so records sharing a timestamp come back in
   the order written, as the jsonl store gives them.
+- OMNI-298 (M61): `build_fixture.py --rotate` counts only the fresh weeks the
+  build makes episodes of toward `brakes.holdout_rotation_min_weeks`: a
+  catch-up week known before its question, or one withdrawn since, no longer
+  counts, and the refusal names them. The new held-out set and its training
+  split start at the first episode, so a later `--training` rebuild after
+  promotion gives the same `held_out_from`. The weeks the trace answers are
+  dated in the release calendar's timezone, as the build dates them.
 - OMNI-288..292 (H16..H20): five High fixes from the post-v0.11.0 review.
   `main.py --loop --loop-trigger model-error` now resolves the watched
   forecaster before `bootstrap()` (and refuses an explicit non-forecasting

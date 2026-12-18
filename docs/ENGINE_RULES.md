@@ -486,6 +486,8 @@ touch the code a rule is about. History (what changed when) belongs in
     digest starts its budget at zero. It refuses with fewer than
     `brakes.holdout_rotation_min_weeks` fresh weeks and says which week makes
     enough: a small held-out set lets a lucky candidate clear the skill margin.
+    Only weeks the build makes episodes of count (OMNI-298): a catch-up week or
+    a withdrawn one is no episode. The new set starts at its first episode.
     A plain build or `--training` of a promoted private fixture keeps its
     committed weeks, because adding fresh weeks to a judged set would give
     judged weeks a new budget. The training split stays public series only.

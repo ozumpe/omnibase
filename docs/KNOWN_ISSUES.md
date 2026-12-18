@@ -50,10 +50,6 @@ None open.
   series *(found 2026-12-17 by the post-v0.11.0 review)*. `check_training`
   compares against midnight UTC of `min(starts)` rather than `first_question_at`,
   and `load_training` checks `_simulated` without checking `EIA_RULES.licensed`.
-- [OMNI-298] **M61** — `scripts/build_fixture.py --rotate` counts withdrawn and
-  catch-up-skipped weeks toward `brakes.holdout_rotation_min_weeks` and shifts
-  `held_out_from` on later `--training` rebuilds *(found 2026-12-17 by the
-  post-v0.11.0 review)*.
 - [OMNI-302] **M65** — Operator UI `build_config_panel` never refreshes its
   `views` baseline after saving (blocking subsequent `soft_` saves or reverts
   in the same session), and `operator.save_edits` has no file lock *(found
@@ -251,6 +247,7 @@ None open.
 - [OMNI-299] **M62 — Benchmark and SLO harness faults that named no gate were left out of the holdout count, and a market dip after a rejected retrain reset the futility streak**
 - [OMNI-301] **M64 — With no loop running, `sis.admin` ignored a reservation no cycle reported on, so status under-reported spend and the next boot undid a reset; it also crashed when Ray raised `RuntimeError`**
 - [OMNI-300] **M63 — A save replaced saved state whose own key `load_state` refused (the DuckDB store raised a raw JSON error instead), and DuckDB returned records sharing a timestamp in no fixed order**
+- [OMNI-298] **M61 — `build_fixture.py --rotate` counted catch-up and withdrawn weeks toward the rotation minimum, and a skipped first fresh week made a later `--training` rebuild move `held_out_from`**
 - [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**

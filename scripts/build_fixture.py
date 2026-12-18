@@ -78,7 +78,7 @@ from sis import (  # noqa: E402
     sensor_trace,  # noqa: E402
 )
 from sis.adapters_real import EIA_PUBLIC_SERIES, EIA_RULES, EIA_SERIES, EIA_TRACE  # noqa: E402
-from sis.backtest import PRIVATE_INDEX_SCHEMA, TRAINING_FILE  # noqa: E402
+from sis.backtest import PRIVATE_INDEX, PRIVATE_INDEX_SCHEMA, TRAINING_FILE  # noqa: E402
 from sis.clock import parse_event_time  # noqa: E402
 from sis.contract_author import ContractDraft, stage  # noqa: E402
 from sis.fixture_builder import (  # noqa: E402
@@ -165,9 +165,17 @@ def _committed_weeks(name: str) -> tuple[datetime.date, ...]:
                              f"named for their weeks ({type(exc).__name__})") from None
 
 
-def _answered(lines: list[dict[str, object]], target: str) -> list[datetime.date]:
-    """Every week of *target* the trace holds a value for, in order."""
-    weeks = {parse_event_time(str(line["event_time"]), where="event_time").date()
+def _answered(lines: list[dict[str, object]], target: str,
+              timezone: datetime.tzinfo) -> list[datetime.date]:
+    """Every week of *target* the trace holds a value for, in order, dated in the
+    release calendar's *timezone*, as the build dates them.
+
+    A week whose value was withdrawn since still counts: the build has its
+    earlier vintage, so it is no gap, though it is no episode either. What
+    counts toward a rotation is the episodes a build makes (OMNI-298).
+    """
+    weeks = {parse_event_time(str(line["event_time"]), where="event_time")
+             .astimezone(timezone).date()
              for line in lines if line["kind"] == "reading" and line.get("series") == target}
     if not weeks:
         raise FixtureRefused(f"the trace holds no {target}")
@@ -253,7 +261,7 @@ def main(argv: list[str] | None = None) -> int:
             return _stage_training(args, lines, calendar, fixture)
         last, note = args.last or fixture.last, None
         if last is None:
-            weeks = _answered(lines, fixture.question.target)
+            weeks = _answered(lines, fixture.question.target, calendar.timezone)
             beyond = _past_the_calendar(lines, calendar, fixture.question)
             covered = [week for week in weeks if beyond is None or week < beyond]
             if not covered or covered[-1] < fixture.question.first:
@@ -296,9 +304,15 @@ def main(argv: list[str] | None = None) -> int:
 def _covered(lines: list[dict[str, object]], calendar: ReleaseCalendar,
              question: Question) -> list[datetime.date]:
     """Every week the trace answers that the release calendar still covers."""
-    weeks = _answered(lines, question.target)
+    weeks = _answered(lines, question.target, calendar.timezone)
     beyond = _past_the_calendar(lines, calendar, question)
     return [week for week in weeks if beyond is None or week < beyond]
+
+
+def _episode_weeks(draft: ContractDraft) -> list[datetime.date]:
+    """The weeks a private held-out draft's index lists as episodes, in order."""
+    index = json.loads(draft.files[PRIVATE_INDEX])
+    return sorted(datetime.date.fromisoformat(str(e["name"])) for e in index["episodes"])
 
 
 def _stage_rotation(args: argparse.Namespace, lines: list[dict[str, object]],
@@ -318,14 +332,30 @@ def _stage_rotation(args: argparse.Namespace, lines: list[dict[str, object]],
     available = _covered(lines, calendar, fixture.question)
     if args.last is not None:
         available = [week for week in available if week <= args.last]
-    plan = holdout.plan_rotation(committed, available,
-                                 int(config.get("brakes.holdout_rotation_min_weeks")),
-                                 fixture.question.horizon)
+    min_weeks = int(config.get("brakes.holdout_rotation_min_weeks"))
+    plan = holdout.plan_rotation(committed, available, min_weeks, fixture.question.horizon)
     if not plan.ready or plan.last is None:
         raise FixtureRefused(plan.describe())
     question = replace(fixture, first=plan.first).ask(plan.last)
     held = build(lines, EIA_RULES, calendar, question, name=args.fixture,
                  spec_ref=fixture.spec_ref, private=True)
+    # Only weeks that become episodes are judged, so only they count (OMNI-298):
+    # a catch-up week known before its question, or one withdrawn since, is not.
+    episodes = _episode_weeks(held)
+    dropped = [week for week in plan.fresh if week not in set(episodes)]
+    if len(episodes) < min_weeks:
+        raise FixtureRefused(
+            f"not enough fresh weeks to rotate: {len(episodes)} of the {len(plan.fresh)} "
+            f"fresh week(s) would be held-out episodes, and it takes at least {min_weeks} "
+            f"(brakes.holdout_rotation_min_weeks). Not episodes, each already known when "
+            f"its question would be asked, or withdrawn since: "
+            f"{', '.join(week.isoformat() for week in dropped)}. Capture more weeks first.")
+    if episodes[0] != plan.first:
+        # The held-out set starts at its first episode, as a later rebuild of
+        # the training split reads it from the promoted index (OMNI-298).
+        question = replace(fixture, first=episodes[0]).ask(plan.last)
+        held = build(lines, EIA_RULES, calendar, question, name=args.fixture,
+                     spec_ref=fixture.spec_ref, private=True)
     training = build_training(lines, EIA_RULES, calendar, question, first=first,
                               name=args.fixture, spec_ref=fixture.spec_ref,
                               context=_context(args))
@@ -336,6 +366,11 @@ def _stage_rotation(args: argparse.Namespace, lines: list[dict[str, object]],
                                  files={**held.files, **training.files}))
     built = sum(1 for name in staged.files if name.endswith("_fixture.json"))
     print(plan.describe())
+    if dropped:
+        print(f"{len(episodes)} of the {len(plan.fresh)} fresh week(s) are held-out "
+              f"episodes, from {episodes[0]}; not episodes, each already known when its "
+              f"question would be asked, or withdrawn since (listed in the README): "
+              f"{', '.join(week.isoformat() for week in dropped)}")
     print(f"staged {staged.name}: {built} held-out episodes and the training split from "
           f"{first}, in {staged.directory}")
     print("After promotion the new fixture's holdout budget starts at zero; the old "
