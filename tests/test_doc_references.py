@@ -117,11 +117,11 @@ def test_the_check_sees_a_stale_name() -> None:
     # The negative control: a check that never fires proves nothing.
     found = stale_references(
         "docs/x.md", "See `sis/no_such_module.py`, `gauntlet.no_such_fn`, "
-        "`brakes.no_such_key` and `gauntlet.validate`.\n"
+        "`sandbox.no_such_key` and `gauntlet.validate`.\n"
         "```\n`sis/ignored_in_a_fence.py`\n```\n")
     assert found == ["docs/x.md:1: no file sis/no_such_module.py",
                      "docs/x.md:1: sis/gauntlet.py has no no_such_fn",
-                     "docs/x.md:1: no config key brakes.no_such_key"], found
+                     "docs/x.md:1: no config key sandbox.no_such_key"], found
 
 
 # --- OMNI-272: files named without backticks, and fixed defects still called open ---

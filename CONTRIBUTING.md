@@ -76,7 +76,7 @@ Markdown must carry the `docs` marker.
 - **Tests with behavior changes.** New feature → new test. Bug fix → regression
   test that fails before and passes after.
 - **Keep decision logic pure where you can.** I/O lives in the Ray actors;
-  the logic they call (e.g. `evaluate_brakes` in `sis/roles.py`) is a plain
+  the logic they call (e.g. `evaluate_brakes` in `sis/brakes.py`) is a plain
   function so it's testable without standing up Ray. Copy this pattern.
 - **Never weaken a guardrail silently.** Destructive/irreversible actions raise
   `RequiresHumanApproval`; the agent works on feature branches and never merges

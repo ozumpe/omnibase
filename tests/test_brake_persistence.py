@@ -258,7 +258,7 @@ def test_a_ceo_that_could_not_read_its_state_saves_over_a_repaired_file(
 ) -> None:
     # The documented recovery: repair the file, reset the breaker. The repaired
     # file's higher version belongs to another lineage and must not block saves.
-    from sis.roles import unreadable_brake_state
+    from sis.brakes import unreadable_brake_state
 
     store = episodic.JsonlEpisodicStore(tmp_path / "episodic.jsonl")
     store.save_state("ceo", {"spent_usd": 0.40, "version": 57, "lineage": "before"})
