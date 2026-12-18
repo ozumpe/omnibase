@@ -585,11 +585,19 @@ class RetrainBrake:
     contract: str
     basis: str
     target: str | None = None
+    # The live predictor's version, the one the window's MAE was measured on
+    # (OMNI-299): a retrain is recorded with it, so one that changed no
+    # predictor is not credited with the market's moves.
+    version: Callable[[], str | None] | None = None
     _open: dict[str, Work] = field(default_factory=dict, compare=False, repr=False)
+    _from: dict[str, str | None] = field(default_factory=dict, compare=False, repr=False)
 
     def may_start(self, mae: float | None) -> bool:
+        # Read before the retrain runs: a cycle the loop may merge itself
+        # (OMNI-132) would otherwise be recorded as starting from its own result.
+        self._from["version"] = current = self.version() if self.version else None
         verdict = self.guard.may_start(self.contract, basis=self.basis, current_mae=mae,
-                                       target=self.target)
+                                       target=self.target, current_predictor=current)
         if verdict.stop:
             print(f"[loop] retrain not started: {verdict.reason}", flush=True)
         return not verdict.stop
@@ -613,7 +621,8 @@ class RetrainBrake:
         self.guard.started(self.contract,
                            cycle_id=str(result.get("cycle_id") or EpisodicEvent.new_cycle_id()),
                            trigger=work.trigger, basis=self.basis,
-                           mae=evidence_mae(work.evidence), firings=work_firings(work))
+                           mae=evidence_mae(work.evidence), firings=work_firings(work),
+                           predictor=self._from.pop("version", None))
 
     def resume(self) -> Work | None:
         """The retrain the last cycle left open, once; None when there is none."""

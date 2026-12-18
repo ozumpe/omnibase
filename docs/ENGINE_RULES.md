@@ -422,7 +422,9 @@ touch the code a rule is about. History (what changed when) belongs in
     earlier gate, a harness fault at or before the backtest, a resubmission
     (the row's `resubmitted` field, never the reason's words, OMNI-236) and
     a cycle with no candidate do not; a timeout, tampering or exception that
-    may have reached it counts (an over-count only stops sooner). Each
+    may have reached it counts (an over-count only stops sooner). Where a
+    fault happened is the gate its reason names last: `validate` appends
+    `[at the <gate> gate]` to any that would name another (OMNI-299). Each
     candidate (`candidate_sha`) counts once per fixture (`holdout.counts`,
     OMNI-224): the same code on the same weeks gets the same verdict, so the
     "already built" re-check of a merged module, run on every cycle after the
@@ -445,7 +447,10 @@ touch the code a rule is about. History (what changed when) belongs in
     and the contract's input *basis*) and asks `Guard.may_start` before the
     next one. A retrain improved if the error after it (the MAE that started
     the next, or the window's now) is at most `1 - brakes.futility_min_improvement`
-    of the error that started it. `brakes.futility_retrains` non-improving ones
+    of the error that started it; a retrain whose error after it was measured
+    on the predictor version it started from (`trigger_predictor`: rejected,
+    or not merged yet) did not improve, whatever the market did (OMNI-299).
+    `brakes.futility_retrains` non-improving ones
     in a row stop the trigger for that contract: a `futile_stopped` record, one
     WARNING page naming the weeks with the largest errors (the contract's
     most recently scored predictor's), and no further

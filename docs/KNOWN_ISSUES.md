@@ -183,6 +183,7 @@ None open.
 - [OMNI-295] **M58 — A retrain passed against persistence when the merged model's worker timed out or would not start, and QA skipped the merged-model check with nothing merged or on a revision**
 - [OMNI-296] **M59 — The refinery-outage flags skipped the two weeks across each daylight-saving change, and a flag stayed set after EIA blanked its utilisation**
 - [OMNI-297] **M60 — The training split's declaration check refused a sound split or let one reach past the first held-out question, and loading did not refuse a licensed series**
+- [OMNI-299] **M62 — Benchmark and SLO harness faults that named no gate were left out of the holdout count, and a market dip after a rejected retrain reset the futility streak**
 - [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
@@ -458,5 +459,6 @@ None open.
 [OMNI-295]: https://olafzumpe.atlassian.net/browse/OMNI-295
 [OMNI-296]: https://olafzumpe.atlassian.net/browse/OMNI-296
 [OMNI-297]: https://olafzumpe.atlassian.net/browse/OMNI-297
+[OMNI-299]: https://olafzumpe.atlassian.net/browse/OMNI-299
 [OMNI-286]: https://olafzumpe.atlassian.net/browse/OMNI-286
 [OMNI-287]: https://olafzumpe.atlassian.net/browse/OMNI-287

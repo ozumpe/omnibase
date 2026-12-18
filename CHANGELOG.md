@@ -40,6 +40,14 @@ release renames that heading to the new tag.
   a Monday capture before a Tuesday question is kept and a record after a
   Thursday question is refused. A split without it is checked as before.
   `load_training` refuses the licensed series the contract names.
+- OMNI-299 (M62): a harness fault, timeout or tampering is counted against
+  the holdout budget by the gate it happened at: `validate` ends its reason
+  with `[at the <gate> gate]` unless it already names that gate last, so the
+  benchmark and SLO faults that named no gate (or a candidate's words naming
+  an earlier one) count. A futility retrain is recorded with the predictor
+  version it started from (`trigger_predictor`); one whose error after was
+  measured on that same version (rejected, or not merged yet) counts as no
+  cut in error, so a market dip no longer resets the streak.
 - OMNI-286 (L90): with `--loop-trigger model-error`, a tick that reads a
   new window prints one `[loop] model-error <trigger> (window to <date>): …`
   line per trigger, giving its reason and `k of N window(s) in a row` (or

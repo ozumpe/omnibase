@@ -242,6 +242,21 @@ def test_a_retrain_left_open_goes_on_as_the_same_retrain_in_a_batch_run(
     assert [r.cycle_id for r in futility.retrains(run.store.events(), C, "b1")] == ["c1"]
 
 
+def test_a_retrain_is_recorded_with_the_predictor_it_started_from(
+        tmp_path: pathlib.Path) -> None:
+    # OMNI-299: read when the retrain is asked for, not after its cycle, which
+    # may have merged a new predictor itself (OMNI-132).
+    run = _Run(tmp_path)
+    live = ["v1"]
+    brake = loop.RetrainBrake(run.guard, C, "b1", version=lambda: live[0])
+    work = loop.Work("t", "b", trigger="error_budget", evidence={"error_budget": {"mae": 0.3}})
+    assert brake.may_start(0.3)
+    live[0] = "v2"
+    brake.started(work, {"status": "verified_awaiting_human_merge", "cycle_id": "c1",
+                         "proposed": True})
+    assert [r.predictor for r in futility.retrains(run.store.events(), C, "b1")] == ["v1"]
+
+
 def test_a_finished_retrain_leaves_nothing_to_resume(tmp_path: pathlib.Path) -> None:
     run = _Run(tmp_path)
     brake = loop.RetrainBrake(run.guard, C, "b1")

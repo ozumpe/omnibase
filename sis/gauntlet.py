@@ -1349,6 +1349,27 @@ def _attribute(failure: Result, gate: GateName, ctx: _GateContext) -> Result:
     )
 
 
+def _at_gate(failure: Result, gate: GateName) -> Result:
+    """*failure*, its reason ending on the gate it happened at if it is a fault. Pure.
+
+    The holdout budget counts a harness fault, a timeout or tampering by the
+    gate its reason names last (:func:`sis.verdict.gate_named`): after the
+    backtest, the candidate may have run on the held-out episodes. Many
+    harness reasons name no gate ("the slo timing script crashed"), and some
+    carry the candidate's own words, which could name an earlier one. So
+    unless the gate named last is *gate*, it is appended (OMNI-299). Any
+    other refusal is the gate's own verdict, and left as it is.
+    """
+    judged = failure.verdict
+    if judged is None or not (judged.kind == "harness" or judged.gate in ("timeout", "tampering")):
+        return failure
+    if verdict_mod.gate_named(failure.reason) == gate.value:
+        return failure
+    reason = f"{failure.reason} [at the {gate.value} gate]"
+    return dataclasses.replace(failure, reason=reason,
+                               verdict=dataclasses.replace(judged, detail=reason))
+
+
 def _gate_ast(ctx: _GateContext) -> Result | None:
     """Syntax. The nearest thing Python has to "does it compile"."""
     try:
@@ -2572,24 +2593,24 @@ def validate(
                 # the candidate. Returned rather than raised, so the cycle keeps
                 # its episodic record, its spend and its breaker count (OMNI-64).
                 detail = " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
-                return _harness(f"harness: the {gate_name.value} gate raised ({detail})",
-                                errors=traceback.format_exc().splitlines())
+                return _at_gate(_harness(f"harness: the {gate_name.value} gate raised ({detail})",
+                                         errors=traceback.format_exc().splitlines()), gate_name)
             # Before anything is concluded from the gate: a gate that ran beside
             # a candidate which rewrote the exam has not judged it. Checked when
             # the gate passed too, since a pass is exactly what tampering buys.
             if changed := ctx.tampering():
-                return _reject(
+                return _at_gate(_reject(
                     "tampering",
                     f"tampered: the candidate changed the exam files while the "
                            f"{gate_name.value} gate ran ({changed})",
-                )
+                ), gate_name)
             if failure:
                 if failure.verdict is None:
                     # Every failure site sets its verdict; this only keeps a
                     # future one that forgets from reaching the org untyped.
                     failure = dataclasses.replace(failure, verdict=Verdict.of(
                         _REJECT_GATE.get(gate_name, gate_name.value), failure.reason))
-                return _attribute(failure, gate_name, ctx)
+                return _at_gate(_attribute(failure, gate_name, ctx), gate_name)
 
         return Result(
             passed=True, reason="all gates passed", latency_seconds=ctx.candidate_latency
