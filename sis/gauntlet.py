@@ -2389,38 +2389,60 @@ def _slo_round(ctx: _GateContext, slo: DomainSLO, *, start: int) -> Result | lis
     """One round of the SLO gate: per-input times, or the gate's verdict.
 
     Each round is a fresh sandbox process with a fresh scratch, so nothing the
-    candidate cached in one round answers a timed call in the next (OMNI-86).
+    candidate cached in one round answers a timed call in the next (OMNI-86),
+    and with an isolated code directory so backtest fixtures in ``ctx.tmpdir``
+    are never mounted or named in its environment (OMNI-290).
     """
     spec = ctx.contract
-    script = slo_script(
-        candidate_path=str(ctx.candidate),
-        oracle_path=str(ctx.oracle) if ctx.oracle is not None else None,
-        entry=spec.entry,
-        slo=slo,
-        start=start,
-    )
-    with tempfile.TemporaryDirectory(prefix="sis-slo-") as scratch:
-        env = {**ctx.env, "HOME": scratch, "TMPDIR": scratch,
-               "HYPOTHESIS_STORAGE_DIRECTORY": os.path.join(scratch, ".hypothesis")}
-        result = _run([_PY, "-c", script], ctx.tmpdir, env)
+    nonce = secrets.token_hex(8)
+    with (tempfile.TemporaryDirectory(prefix="sis-slo-code-") as code_dir,
+          tempfile.TemporaryDirectory(prefix="sis-slo-") as scratch):
+        code_root = pathlib.Path(code_dir)
+        (code_root / "sitecustomize.py").write_text(_NETWORK_GUARD, encoding="utf-8")
+        candidate_dst = code_root / "target.py"
+        candidate_dst.write_text(ctx.code_str, encoding="utf-8")
+        oracle_dst: pathlib.Path | None = None
+        if slo.workload is not None and ctx.oracle is not None:
+            oracle_dst = code_root / "oracle.py"
+            oracle_dst.write_bytes(ctx.oracle.read_bytes())
+        script = slo_script(
+            candidate_path=str(candidate_dst),
+            oracle_path=str(oracle_dst) if oracle_dst is not None else None,
+            entry=spec.entry,
+            slo=slo,
+            start=start,
+            nonce=nonce,
+        )
+        env = _sandbox_env(scratch, code_dir)
+        result = _run([_PY, "-c", script], code_dir, env)
     if timed_out := _timed_out(result, "slo"):
         return timed_out
-    if result.returncode == EXIT_NO_ENTRY_SLO:
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    started_tag = f"STARTED {nonce}"
+    timings_prefix = f"TIMINGS {nonce} "
+    raised_prefix = f"RAISED {nonce} "
+    if result.returncode == EXIT_NO_ENTRY_SLO and any(
+            line.startswith(f"NOENTRY {nonce} ") for line in lines):
         return _reject("interface", f"interface: candidate does not export {spec.entry!r} "
                    f"(required by contract {spec.name!r})",
             errors=result.stdout.splitlines(),
         )
-    if result.returncode in (EXIT_NO_WORKLOAD, EXIT_BAD_WORKLOAD):
+    if result.returncode in (EXIT_NO_WORKLOAD, EXIT_BAD_WORKLOAD) and any(
+            line.startswith((f"NOWORKLOAD {nonce} ", f"BADWORKLOAD {nonce} ")) for line in lines):
+        detail = lines[-1].split(f"{nonce} ", 1)[-1]
         return _harness(f"harness: the SLO workload {slo.workload!r} could not be produced "
-                   f"({result.stdout.strip()}) — the slo gate cannot run",
+                   f"({detail}) — the slo gate cannot run",
             errors=result.stdout.splitlines(),
         )
-    if result.returncode == EXIT_RAISED:
+    if result.returncode == EXIT_RAISED and any(line.startswith(raised_prefix) for line in lines):
+        raised_line = next(line for line in reversed(lines) if line.startswith(raised_prefix))
+        has_holdout = any(bt.split.value == "holdout" for bt in spec.backtests)
+        shown = ("held out: no message shown" if has_holdout
+                 else raised_line.removeprefix(raised_prefix).strip()[:300])
         return _reject(
             "slo_error",
-            "slo workload raised: the candidate raised on an SLO workload input "
-                   f"({result.stdout.strip().removeprefix('RAISED').strip()})",
-            errors=result.stdout.splitlines(),
+            f"slo workload raised: the candidate raised on an SLO workload input ({shown})",
+            errors=[] if has_holdout else result.stdout.splitlines(),
         )
     if _was_cut(result.stdout):
         # Only the candidate prints without bound here; the timing line is
@@ -2430,17 +2452,24 @@ def _slo_round(ctx: _GateContext, slo: DomainSLO, *, start: int) -> Result | lis
             f"slo workload flooded stdout: the candidate printed more than the gate keeps "
             f"({SANDBOX_OUTPUT_BYTES} bytes), so its timings were lost",
         )
-    out = result.stdout.strip()
-    if result.returncode != 0 or not out.startswith("TIMINGS"):
-        return _harness("harness: the slo timing script crashed",
-            errors=result.stderr.splitlines(),
+    timing_lines = [line for line in lines if line.startswith(timings_prefix)]
+    if result.returncode == 0 and timing_lines:
+        try:
+            return [float(t) for t in json.loads(timing_lines[-1].removeprefix(timings_prefix))]
+        except (ValueError, TypeError):
+            return _harness("harness: the slo gate timing script returned unreadable timings",
+                errors=result.stdout.splitlines(),
+            )
+    if started_tag in lines:
+        # The harness started and handed control to the candidate, which exited
+        # the process (e.g. os._exit) without reaching the timing report.
+        return _reject(
+            "slo_error",
+            "slo workload exited: the candidate terminated the process before timings completed",
         )
-    try:
-        return [float(t) for t in json.loads(out.removeprefix("TIMINGS"))]
-    except (ValueError, TypeError):
-        return _harness("harness: the slo timing script returned unreadable timings",
-            errors=result.stdout.splitlines(),
-        )
+    return _harness("harness: the slo gate timing script crashed",
+        errors=result.stderr.splitlines(),
+    )
 
 
 _GATES: dict[GateName, Callable[[_GateContext], Result | None]] = {

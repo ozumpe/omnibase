@@ -53,13 +53,15 @@ def main(argv: list[str] | None = None) -> int:
     since = datetime.datetime.combine(datetime.date.fromisoformat(args.start), datetime.time(),
                                       tzinfo=datetime.UTC) if args.start else None
     store = episodic.get_episodic_store(str(config.get("episodic.store")))
+    from sis.sandbox_worker import WorkerError
+
     try:
         predictor = _given(args.predictor, args.contract) if args.predictor \
             else error_series.live_predictor(args.contract)
         scored = error_series.score_trace(
             args.trace, rules=EIA_RULES, predictor=predictor,
             store=store, since=since, timeout_s=args.timeout, telemetry=InMemoryTelemetry())
-    except (OSError, ValueError) as exc:  # TraceRefused is a ValueError
+    except (OSError, ValueError, WorkerError) as exc:  # TraceRefused is a ValueError
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     print(scored.report())

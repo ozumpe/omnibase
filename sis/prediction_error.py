@@ -347,15 +347,54 @@ def ask(predict: Predict, asked: Sequence[Question]) -> list[Any | BaseException
 
 def ask_in_sandbox(source: str, entry: str, asked: Sequence[Question], *,
                    timeout_s: float = 120.0) -> list[Any | BaseException]:
-    """Ask an untrusted predictor, *source*, through a sandbox worker: one batch."""
-    from sis.sandbox_worker import SandboxWorker
+    """Ask an untrusted predictor, *source*, through a sandbox worker: one batch.
+
+    A sandbox fault (``exc.harness``) still raises, since no predictor was
+    judged; a predictor's own load, crash, protocol or timeout fault becomes
+    that step's failed answer so the error series records it (OMNI-289).
+    """
+    from sis.sandbox_worker import SandboxWorker, WorkerError, WorkerStartError
 
     if not asked:
         return []
-    with SandboxWorker(source, entry, call_timeout_s=timeout_s).start() as worker:
-        reply = worker.call([[question.state] for question in asked])
-    return [result.value if result.ok else RuntimeError(result.error or "failed")
-            for result in reply.results]
+    try:
+        with SandboxWorker(source, entry, call_timeout_s=timeout_s).start() as worker:
+            reply = worker.call([[question.state] for question in asked])
+        return [result.value if result.ok else RuntimeError(result.error or "failed")
+                for result in reply.results]
+    except WorkerStartError as exc:
+        if exc.harness:
+            raise
+        return [exc] * len(asked)
+    except WorkerError as exc:
+        if exc.harness:
+            raise
+        if len(asked) == 1:
+            return [exc]
+
+    # One question in the batch hung, exited or corrupted the pipe: ask one by
+    # one, reusing a worker across healthy questions so only the broken week(s)
+    # restart one.
+    answers: list[Any | BaseException] = []
+    live: SandboxWorker | None = None
+    try:
+        for question in asked:
+            try:
+                if live is None:
+                    live = SandboxWorker(source, entry, call_timeout_s=timeout_s).start()
+                one = live.call([[question.state]]).results[0]
+                answers.append(one.value if one.ok else RuntimeError(one.error or "failed"))
+            except WorkerError as step_exc:
+                if live is not None:
+                    live.close()
+                    live = None
+                if step_exc.harness:
+                    raise
+                answers.append(step_exc)
+    finally:
+        if live is not None:
+            live.close()
+    return answers
 
 
 class Recorder(Protocol):

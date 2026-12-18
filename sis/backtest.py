@@ -568,7 +568,15 @@ def build_script(
             except OverflowError:
                 return False
 
-        for bt in {plan!r}:
+        # Run non-holdout (TRAIN) episodes strictly before HOLDOUT episodes so a
+        # candidate worker that saw a held-out input never executes an unredacted
+        # TRAIN episode afterwards (OMNI-290).
+        ordered_plan = sorted({plan!r}, key=lambda item: item.get("split") == "holdout")
+        touched_holdout = False
+
+        for bt in ordered_plan:
+            if bt["split"] == "holdout":
+                touched_holdout = True
             try:
                 with open(bt["fixture"], encoding="utf-8") as fh:
                     fixture = json.load(fh)
@@ -592,23 +600,24 @@ def build_script(
             # changed argument list is mirrored back from the worker (M10).
             base_args = copy.deepcopy(args) if scoring else None
             inc_args = copy.deepcopy(args) if scoring and inc is not None else None
+            redact = bt["split"] == "holdout" or touched_holdout
             try:
                 actual = canon.canonical(entry_fn(*args))
             except canon.NotPlainError as exc:
                 ok, detail = False, f"output is not a plain builtin value ({{exc}})"
-                if bt["split"] == "holdout":
+                if redact:
                     # The message names a type the candidate chose (OMNI-236).
                     detail = "output is not a plain builtin value (held out: no detail shown)"
             except canon.CandidateRaised as exc:
                 ok, detail = False, str(exc)
-                if bt["split"] == "holdout":
+                if redact:
                     # The candidate wrote this message, and the class name, on a
                     # held-out input: either can carry the answer it was given
                     # into the log, Jira and the next prompt (OMNI-236, M31).
                     detail = "the candidate raised (held out: no message shown)"
             else:
                 ok, detail = compare(actual, expected, bt["tolerance"])
-                if not ok and bt["split"] == "holdout":
+                if not ok and redact:
                     # A comparator's detail names the recorded outcome, and a
                     # rejection reason reaches the next proposer prompt through
                     # the feature's notes: a held-out answer must not (M31).
@@ -616,7 +625,7 @@ def build_script(
             # A held-out episode's name is its date: which held-out week broke
             # reaches the log, Jira and the next prompt like the rest, so it is
             # not said either (OMNI-268). Replay it locally to find it.
-            shown = bt["name"] if bt["split"] != "holdout" else "a held-out episode"
+            shown = bt["name"] if not redact else "a held-out episode"
             if not ok:
                 print("MISMATCH", json.dumps({{
                     "backtest": shown,

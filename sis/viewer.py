@@ -390,10 +390,12 @@ def build_scenario(ask: Ask | None) -> pn.viewable.Viewable:
 
     def render(chosen: str, seed_value: int, length: int, size: float,
                data_events: list[str]) -> pn.viewable.Viewable:
+        from sis.sandbox_worker import WorkerError
+
         try:
             timeline = load_scenario(chosen, seed=seed_value, ask=ask, weeks=length,
                                      magnitude=size, data_events=tuple(data_events))
-        except ValueError as exc:
+        except (ValueError, WorkerError) as exc:
             return pn.pane.Alert(str(exc), alert_type="danger")
         return build_replay(timeline)
 
@@ -450,11 +452,13 @@ def _main(argv: list[str] | None = None) -> int:
         print(notice, file=sys.stderr)
     if mode != resolved.value:
         config.apply_cli_overrides({"sandbox.mode": mode})
+    from sis.sandbox_worker import WorkerError
+
     ask = sandboxed(predictor_source(args.predictor))
     try:
         recorded = (load_trace(args.trace, ask=ask) if args.trace is not None
                     else load_fixture(args.fixture, ask=ask))
-    except (OSError, ValueError) as exc:  # TraceRefused is a ValueError
+    except (OSError, ValueError, WorkerError) as exc:  # TraceRefused is a ValueError
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     try:

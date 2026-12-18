@@ -761,6 +761,7 @@ def serve(
     one_canary_in_flight: bool = True,
     watch_merges: bool = True,
     canary_backend: str | None = None,
+    contract_name: str | None = None,
     converged_after: int | None = None,
     artifacts: Callable[[], ArtifactSync | None] | None = None,
     artifact_sync_every: int | None = None,
@@ -838,16 +839,17 @@ def serve(
         print(develop_line, flush=True)
 
     def poll() -> Tick:
+        active = contract_name or org.running_contract()
         econ = ray.get(ceo.economics.remote())  # read-only; no telemetry side effects
         # What the cycle will reserve, the workbench's included (OMNI-240).
-        budget_ok = econ["spent_usd"] + org.planned_estimate_usd(handles, None, estimate) \
+        budget_ok = econ["spent_usd"] + org.planned_estimate_usd(handles, contract_name, estimate) \
             <= econ["budget_usd"]
         breaker_open = bool(ray.get(ceo.breaker_open.remote()))
         paused = ray.get(ceo.pause_reason.remote()) is not None
         held_by = None
         if one_canary_in_flight and not breaker_open:
             deployment = ray.get(self_model.deployment.remote())
-            held_by = holding_canary(deployment, org.running_contract(),
+            held_by = holding_canary(deployment, active,
                                      per_contract=bool(config.get("loop.hold_per_contract")))
             # Check for a human merge *before* deciding to hold, so the tick
             # that observes the merge is also the tick that may start the next
@@ -883,7 +885,8 @@ def serve(
                 # rebuilt, or left open without a hold. Checked before any new
                 # cycle: an adopted PR holds green, and the branch above takes
                 # over from the next tick.
-                hold, line = org.hold_for_open_prs(handles, episodic.get_episodic_store())
+                hold, line = org.hold_for_open_prs(handles, episodic.get_episodic_store(),
+                                                   contract_name)
                 if line and line != last_line[0]:
                     print(line, flush=True)
                 last_line[0] = line
@@ -903,8 +906,9 @@ def serve(
     spent_note: list[str | None] = [None]
 
     def run_cycle(work: Work) -> dict[str, Any]:
-        result = org.run_cycle(handles, work.title, work.body, estimate_usd=estimate,
-                               canary_backend=canary_backend, retrain=work.retrain)
+        result = org.run_cycle(handles, work.title, work.body, contract_name=contract_name,
+                               estimate_usd=estimate, canary_backend=canary_backend,
+                               retrain=work.retrain)
         print(org.cycle_summary(result), flush=True)  # OMNI-123: every cycle says why
         # Merged into develop by the agent (OMNI-132): judged on develop as a
         # human's merge is when the poll observes it (OMNI-133).
