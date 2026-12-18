@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-308 (L96): a gate's harness that ends on a worker timeout or crash
+  closes every sandbox worker it opened before `os._exit`, the backtest's
+  incumbent included, so none keeps running and no `/tmp/sis-worker-*`
+  directory is left behind (`sandbox_worker._OPEN`).
 - OMNI-318 (Phase C): the landing page has a price map. EIA's weekly retail
   regular gasoline for the U.S., its regions, nine states and ten cities
   shades each state by the finest area covering it, with a ranking, the
