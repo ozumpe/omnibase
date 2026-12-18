@@ -42,14 +42,6 @@ None open.
   Its cycles run real benchmarks, so since OMNI-141 it is marked `timing`
   and runs serially, which should remove that cause if it is the one.
   Next time it fails, keep the assertion's `reason` before changing anything.
-- [OMNI-286] **L90** — A model-error trigger that does not fire leaves no
-  reading in the run log *(found 2026-12-18 by the OMNI-234 review of the
-  weekly AWS runs)*. A week with no breach ends with only `stopped after 0
-  cycle(s): no further work`: neither `loop.log` nor `run.json` says the
-  latest window's MAE and skill, the budget and floor, or how far each streak
-  got, so each review recomputes them by hand. Fix: print each trigger's
-  latest `Decision.reason` and streak on a tick that starts nothing (MAE and
-  skill only, no prices).
 - [OMNI-287] **L91** — A retrain still open when the weekly box run ends is
   dropped *(found 2026-12-18 by the OMNI-234 review, from the code; no box
   run has retrained yet)*. `RetrainBrake.resume` (OMNI-256) keeps the open
@@ -112,6 +104,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-286] **L90** — a model-error trigger that did not fire left no reading in the run log; each tick that reads a new window now prints each trigger's reason and how far its streak got (MAE and skill only)
 - [OMNI-87] **L43** — CLAUDE.md called "cost/brakes" FORBIDDEN, but the breaker's decision logic lived in the STRICT `sis/roles.py`; it now lives in `sis/brakes.py`, which is FORBIDDEN, and CLAUDE.md says which part is which
 - [OMNI-276] **L89** — a reply with no usage block, or counts that cannot price it, was charged what its counts said ($0 or less); it is now charged its worst case, with a warning and no usage
 - [OMNI-74] **L28** — a live canary unpickled the candidate's return values in the router and DevOps; since OMNI-48 a replica gets them from its sandbox worker as JSON (errors as a builtin exception with a message), and a test now pins that only plain data leaves a replica
