@@ -359,7 +359,10 @@ def test_a_failed_write_leaves_the_old_file_whole(
 
     assert config_file.read_text(encoding="utf-8") == before_text
     assert not operator.audit_path_for(config_file).exists()
-    assert sorted(p.name for p in config_file.parent.iterdir()) == [config_file.name]
+    # No temporary file is left behind; the save's lock file stays (OMNI-302).
+    lock = operator.lock_path_for(config_file).name
+    assert sorted(p.name for p in config_file.parent.iterdir()
+                  if p.name != lock) == [config_file.name]
 
 
 # --- the audit log --------------------------------------------------------
@@ -612,3 +615,31 @@ def test_an_entry_written_before_the_operator_field_still_reads(
     )
     [entry] = operator.read_audit(log)
     assert entry.operator == ""
+
+
+def test_a_save_holds_the_config_lock_while_it_reads_and_writes(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-302 (M65): two saves at once each read config.yml, then each wrote
+    # its own edit over the other's. The read-modify-write now holds a lock.
+    import fcntl
+
+    target = tmp_path / "config.yml"
+    target.write_text(config.render_config_file(config.load_file(target)), encoding="utf-8")
+    real = operator.write_text_atomic
+    held: list[bool] = []
+
+    def _probe(path: pathlib.Path, text: str) -> None:
+        with open(operator.lock_path_for(path), "a", encoding="utf-8") as other:
+            try:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                held.append(True)
+            else:
+                held.append(False)
+                fcntl.flock(other, fcntl.LOCK_UN)
+        real(path, text)
+
+    monkeypatch.setattr(operator, "write_text_atomic", _probe)
+    operator.save_edits([operator.Edit("loop.interval_seconds", 90.0)], path=target,
+                        audit_path=tmp_path / "audit.jsonl")
+    assert held == [True]

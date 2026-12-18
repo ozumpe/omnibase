@@ -125,6 +125,11 @@ Edits take effect on restart: `config.yml` is parsed once per process and
 cached, so this UI cannot change a running loop's behaviour mid-cycle, by
 design.
 
+A save reads, writes and audits `config.yml` under one lock
+(`runtime/config.lock`), so two saves at once cannot overwrite each other.
+After a save the page compares against the file as saved, and the `strict_`
+confirmation is cleared for the next change.
+
 ## Where an edit is written
 
 Straight into `config.yml`, the same committed file. The alternative — a

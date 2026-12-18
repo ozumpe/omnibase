@@ -71,6 +71,13 @@ release renames that heading to the new tag.
   without merging (`site_export.improvements`). Persistence reads each week's
   actual from every row of the contract, so a new model's first scored week
   keeps its baseline. The margin shown is the contract's own skill margin.
+- OMNI-302 (M65): the operator UI's config panel re-reads `config.yml` after
+  each save and clears the `strict_` confirmation, so the next save compares
+  against what is on disk: a saved `strict_` key is not resubmitted, and
+  putting a value back is a change. An unset choice (`canary.backend`) offers
+  "(unset)" instead of showing its first choice, which made every save submit
+  a `strict_` change. `operator.save_edits` reads, writes and audits under an
+  exclusive lock (`runtime/config.lock`).
 - OMNI-288..292 (H16..H20): five High fixes from the post-v0.11.0 review.
   `main.py --loop --loop-trigger model-error` now resolves the watched
   forecaster before `bootstrap()` (and refuses an explicit non-forecasting

@@ -528,3 +528,94 @@ def test_a_save_records_the_signed_in_login(monkeypatch: pytest.MonkeyPatch) -> 
     [button] = panel.select(pn.widgets.Button)
     button.clicks += 1
     assert seen["by"] == "github:ozumpe"
+
+
+# --- OMNI-302 (M65): a second save in the same session --------------------------------
+
+
+def _saving_panel(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, list[Any], dict[str, Any]]:
+    """A config panel over an in-memory config.yml; returns it, the saves, the file."""
+    from dataclasses import replace
+
+    pn = pytest.importorskip("panel")
+    monkeypatch.setattr(frontend, "_SERVING", _GITHUB)
+    monkeypatch.setattr(frontend, "_current_user", lambda: "ozumpe")
+    base = operator.review(env={})
+    saved: dict[str, Any] = {}
+    saves: list[Any] = []
+
+    def _review(env: Any = None) -> list[operator.KeyView]:
+        return [replace(v, value=saved[v.key.path], source=Source.FILE)
+                if v.key.path in saved else v for v in base]
+
+    def _save(edits: Any, *, approval: Any, by: Any = None) -> None:
+        strict = [e.path for e in edits
+                  if operator.config.key_for(e.path).tier.value == "strict"]
+        if strict and approval is operator.UNJUSTIFIED:
+            raise operator.EditRefused(f"{strict}: needs a confirmed human reason")
+        saves.append(sorted(e.path for e in edits))
+        saved.update({e.path: operator.config.parse_value(
+            operator.config.key_for(e.path), e.raw, Source.FILE) for e in edits})
+
+    monkeypatch.setattr(operator, "review", _review)
+    monkeypatch.setattr(operator, "save_edits", _save)
+    panel = frontend.build_config_panel()
+    return pn, [panel], {"saves": saves, "saved": saved}
+
+
+def _widget(pn: Any, panel: Any, label: str) -> Any:
+    [widget] = [w for w in panel.select(pn.widgets.Widget)
+                if getattr(w, "name", None) == label]
+    return widget
+
+
+def test_a_saved_strict_key_is_not_resubmitted_by_the_next_save(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    pn, [panel], log = _saving_panel(monkeypatch)
+    [button] = panel.select(pn.widgets.Button)
+    [alert] = panel.select(pn.pane.Alert)
+    confirm = _widget(pn, panel, "I confirm the strict_ changes below — each one weakens a check")
+    why = _widget(pn, panel, "Why (required for strict_ changes)")
+
+    _widget(pn, panel, "strict_output_limit").value = 12000
+    confirm.value, why.value = True, "a smaller model this week"
+    button.clicks += 1
+    assert log["saves"] == [["proposer.output_limit"]], alert.object
+    # The confirmation was for that change; the next one asks again.
+    assert confirm.value is False and why.value == ""
+
+    _widget(pn, panel, "soft_interval_seconds").value = 90.0
+    button.clicks += 1
+    assert log["saves"][-1] == ["loop.interval_seconds"], alert.object
+
+
+def test_reverting_a_saved_value_is_a_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    pn, [panel], log = _saving_panel(monkeypatch)
+    [button] = panel.select(pn.widgets.Button)
+    [alert] = panel.select(pn.pane.Alert)
+    interval = _widget(pn, panel, "soft_interval_seconds")
+    before = interval.value
+    interval.value = 90.0
+    button.clicks += 1
+    interval.value = before
+    button.clicks += 1
+    assert log["saves"] == [["loop.interval_seconds"], ["loop.interval_seconds"]], alert.object
+    assert log["saved"]["loop.interval_seconds"] == before
+
+
+def test_an_unset_choice_does_not_look_edited(monkeypatch: pytest.MonkeyPatch) -> None:
+    # canary.backend is unset by default; its drop-down offered only its
+    # choices, so it showed the first and every save submitted it, a strict_
+    # change nobody made, which refused any soft_ save without a confirmation.
+    pytest.importorskip("panel")
+    monkeypatch.setattr(frontend, "_SERVING", _GITHUB)
+    monkeypatch.setattr(frontend, "_current_user", lambda: "ozumpe")
+    views = operator.review(env={})
+    [unset] = [v for v in views if v.key.path == "canary.backend"]
+    assert unset.value is None
+    widget = frontend._widget_for(unset)
+    assert widget.value is None
+    assert frontend._pending_edits([unset], {unset.key.path: widget}) == []
+    widget.value = "serve"
+    assert frontend._pending_edits([unset], {unset.key.path: widget}) == \
+        [operator.Edit("canary.backend", "serve")]
