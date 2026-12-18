@@ -403,11 +403,35 @@ def test_gemini_sends_calls_results_and_signatures_in_its_own_form(
         {"role": "model", "parts": [{"functionCall": {
             "id": "call_1", "name": "run_python", "args": TOOL_INPUT},
             "thoughtSignature": "sig-1"}]},
+        # The results alone, then the text: Gemini refuses a function-response
+        # turn that also carries text with a 400 (OMNI-294).
         {"role": "user", "parts": [
             {"functionResponse": {"id": "call_1", "name": "run_python",
-                                  "response": {"output": "1"}}},
-            {"text": "now answer"}]},
+                                  "response": {"output": "1"}}}]},
+        {"role": "user", "parts": [{"text": "now answer"}]},
     ]
+
+
+def test_gemini_turns_hold_function_responses_or_text_never_both() -> None:
+    # OMNI-294: the workbench adds its closing note, or the note on a cut-off
+    # turn, to the user turn that holds the tool results.
+    calls = {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "a", "name": "run_python", "input": {}},
+        {"type": "tool_use", "id": "b", "name": "run_python", "input": {}}]}
+    results = [{"type": "tool_result", "tool_use_id": "a", "content": "1"},
+               {"type": "tool_result", "tool_use_id": "b", "content": "not run"}]
+    mixed = llm.to_gemini_contents([
+        {"role": "user", "content": "go"}, calls,
+        {"role": "user", "content": [*results, {"type": "text", "text": "closed"},
+                                     {"type": "text", "text": "answer now"}]}])
+    for turn in mixed:
+        kinds = {next(iter(part)) for part in turn["parts"]}
+        assert kinds <= {"functionResponse"} or "functionResponse" not in kinds, turn
+    assert [len(turn["parts"]) for turn in mixed[2:]] == [2, 2]
+    # A turn of results only, or of text only, stays one turn.
+    plain = llm.to_gemini_contents([{"role": "user", "content": "go"}, calls,
+                                    {"role": "user", "content": results}])
+    assert len(plain) == 3
 
 
 def test_gemini_counts_thinking_as_output_and_hides_it_from_the_answer(

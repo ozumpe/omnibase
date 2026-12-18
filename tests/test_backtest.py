@@ -785,6 +785,50 @@ def test_a_broken_merged_model_is_scored_as_the_baseline_never_blamed_on_the_can
     assert _retrain_gate(tmp_path, incumbent) is None
 
 
+_SLOW = "import time\n\ndef sum_of_divisors(n):\n    time.sleep(60)\n    return 12.5\n"
+
+
+def test_a_merged_model_that_cannot_answer_in_time_judges_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-295: a timed-out incumbent was scored as persistence, so a retrain
+    # worse than the merged model passed. Now the gate cannot judge it: a
+    # harness verdict, neither accepted nor blamed on the candidate.
+    monkeypatch.setattr(gauntlet, "_timeout_seconds", lambda: 4.0)
+    result = _retrain_gate(tmp_path, _SLOW)
+    assert result is not None and not result.passed
+    assert result.reason.startswith("harness: the merged model"), result.reason
+    assert gate_from_reason(result.reason) == "harness"
+
+
+def test_a_merged_model_whose_sandbox_breaks_judges_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The incumbent's worker starts in the harness: a broken sandbox there
+    # used to make every retrain pass against persistence instead.
+    real = gauntlet.build_script
+
+    def broken_start(**kwargs: Any) -> str:
+        script = real(**kwargs)
+        return script.replace("inc = _sw.SandboxWorker(",
+                              "raise _sw.WorkerStartError('down', harness=True); "
+                              "inc = _sw.SandboxWorker(")
+    monkeypatch.setattr(gauntlet, "build_script", broken_start)
+    result = _retrain_gate(tmp_path, _EXACT)
+    assert result is not None and result.reason.startswith("harness:"), result
+    assert "did not start" in result.reason
+
+
+def test_qa_judges_a_retrain_against_what_the_swe_did() -> None:
+    # OMNI-295: QA passed only the merged module, so with nothing merged
+    # (memory adapters, the Phase B demo) the retrain skipped the check.
+    from sis.roles import qa_incumbent
+
+    assert qa_incumbent(True, "local model") == "local model"
+    assert qa_incumbent(False, "local model") is None
+    assert qa_incumbent(True, None) is None
+
+
 @pytest.mark.parametrize("merged", [CANDIDATE_SOURCE, CANDIDATE_SOURCE + "\n\n",
                                     CANDIDATE_SOURCE.rstrip() + "   "],
                          ids=["same", "more-newlines", "trailing-spaces"])

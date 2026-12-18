@@ -155,6 +155,10 @@ class EpisodicEvent:
     # ``trigger@counted-through date`` keys (OMNI-252): what lets a new box
     # skip a firing an earlier box already acted on. None for every other record.
     trigger_firings: str | None = None
+    # The version of the predictor a retrain started from (OMNI-299): the
+    # futility stop judges a retrain that changed no predictor as no cut in
+    # error, whatever the market did. None for every other record.
+    trigger_predictor: str | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -427,7 +431,7 @@ _DUCK_TYPES: dict[str, str] = {
     "holdout_digest": "VARCHAR",
     "baseline_sha": "VARCHAR",
     "trigger": "VARCHAR", "trigger_mae": "DOUBLE", "trigger_basis": "VARCHAR",
-    "resubmitted": "BOOLEAN", "trigger_firings": "VARCHAR",
+    "resubmitted": "BOOLEAN", "trigger_firings": "VARCHAR", "trigger_predictor": "VARCHAR",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 

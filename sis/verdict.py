@@ -148,6 +148,19 @@ def failure_of(result: Any) -> Verdict:
     return judged
 
 
+# How a harness, timeout or tampering reason names the gate it happened at:
+# "the backtest gate raised", "while the slo gate ran", "[at the slo gate]".
+# The last one named is where: validate() appends the gate it ran whenever the
+# wording would name another last, a candidate's text included (OMNI-299).
+_GATE_NAMED = re.compile(r"\b([a-z_]+) gate\b")
+
+
+def gate_named(reason: str) -> str | None:
+    """The gate a refusal's reason names last, lower-cased, or None. Pure."""
+    found = _GATE_NAMED.findall(reason.lower())
+    return str(found[-1]) if found else None
+
+
 def legacy(reason: str | None) -> Verdict | None:
     """The verdict an old record's reason sentence implies, or None. Pure."""
     gate = legacy_gate(reason)

@@ -687,7 +687,10 @@ def _training(path: str) -> TrainingSplit | None:
     """
     if not (PROJECT_ROOT / path).exists():
         return None
-    return load_training(path)
+    from sis.adapters_real import EIA_RULES  # lazy: only a promoted split needs it
+
+    # It goes into a model API's prompt: never a licensed series (OMNI-297).
+    return load_training(path, licensed=EIA_RULES.licensed)
 
 
 def _promoted_wholesale() -> tuple[FeatureContract | None, str | None]:

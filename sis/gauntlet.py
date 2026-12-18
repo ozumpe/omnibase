@@ -73,6 +73,7 @@ from sis.backtest import (
     EXIT_NO_COMPARATOR,
     EXIT_NO_ENTRY,
     EXIT_NO_GAIN,
+    EXIT_NO_INCUMBENT,
     EXIT_NO_SKILL,
     build_script,
     parse_expectation,
@@ -836,15 +837,15 @@ def _harness_env(ctx: _GateContext) -> dict[str, str]:
 
 
 def _run_harness(
-    ctx: _GateContext, argv: list[str], worker: str
+    ctx: _GateContext, argv: list[str], worker: str, *, timeout: float | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """Run a gate's harness on the host, with the gate's timeout.
+    """Run a gate's harness on the host, with the gate's timeout unless *timeout* says.
 
     A timeout kills the harness's whole process group (its worker too, in the
     subprocess sandbox) and the worker's container by name (in docker).
     """
     cmd = [sys.executable, *argv]
-    timeout = _timeout_seconds()
+    timeout = _timeout_seconds() if timeout is None else timeout
     try:
         # Bounded like every gate's output (OMNI-259): the harness relays what
         # the candidate's worker says, so it is the candidate's to grow.
@@ -1060,11 +1061,11 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
     # when the two look alike: a tie must lose, never skip the check (OMNI-253).
     incumbent: dict[str, Any] | None = None
     if spec.skill is not None and ctx.incumbent_code is not None:
-        from sis.sandbox_worker import DEFAULT_CALL_TIMEOUT_S
-
+        # As long as the candidate gets, all its calls together; the harness
+        # gets that much more time (OMNI-295).
         incumbent = {"source": str(ctx.put("incumbent.py", ctx.incumbent_code)),
                      "root": str(PROJECT_ROOT),
-                     "timeout": min(DEFAULT_CALL_TIMEOUT_S, _timeout_seconds() / 4),
+                     "timeout": _timeout_seconds(),
                      "worker": f"sis-gate-{uuid.uuid4().hex[:12]}"}
     script = build_script(
         candidate_path=str(ctx.tmp / _HARNESS / "target.py"),
@@ -1079,7 +1080,8 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
         skill=spec.skill,
         incumbent=incumbent,
     )
-    result = _run_harness(ctx, ["-c", script], worker)
+    result = _run_harness(ctx, ["-c", script], worker,
+                          timeout=_timeout_seconds() * (2 if incumbent is not None else 1))
     if incumbent is not None and result.returncode != 0 and sandbox_mode() == "docker":
         _docker_kill(str(incumbent["worker"]))
     if failure := _worker_failure(result, "backtest", spec):
@@ -1115,6 +1117,11 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                    f"held-out history (mean absolute error not below it) — {detail}",
             errors=result.stdout.splitlines(),
         )
+    if result.returncode == EXIT_NO_INCUMBENT:
+        detail = result.stdout.strip().rpartition("NOINCUMBENT")[2].strip()
+        return _harness("harness: the merged model this retrain would replace could not be "
+                        f"asked, so the retrain was not judged — {detail}",
+                        errors=result.stdout.splitlines())
     if result.returncode == EXIT_BAD_FIXTURE:
         return _harness("harness: a backtest fixture could not be read in the sandbox",
             errors=result.stdout.splitlines(),
@@ -1340,6 +1347,27 @@ def _attribute(failure: Result, gate: GateName, ctx: _GateContext) -> Result:
                f"failed — {fault}; the candidate was not judged",
         errors=[f"original {gate.value} verdict: {failure.reason}", *failure.errors],
     )
+
+
+def _at_gate(failure: Result, gate: GateName) -> Result:
+    """*failure*, its reason ending on the gate it happened at if it is a fault. Pure.
+
+    The holdout budget counts a harness fault, a timeout or tampering by the
+    gate its reason names last (:func:`sis.verdict.gate_named`): after the
+    backtest, the candidate may have run on the held-out episodes. Many
+    harness reasons name no gate ("the slo timing script crashed"), and some
+    carry the candidate's own words, which could name an earlier one. So
+    unless the gate named last is *gate*, it is appended (OMNI-299). Any
+    other refusal is the gate's own verdict, and left as it is.
+    """
+    judged = failure.verdict
+    if judged is None or not (judged.kind == "harness" or judged.gate in ("timeout", "tampering")):
+        return failure
+    if verdict_mod.gate_named(failure.reason) == gate.value:
+        return failure
+    reason = f"{failure.reason} [at the {gate.value} gate]"
+    return dataclasses.replace(failure, reason=reason,
+                               verdict=dataclasses.replace(judged, detail=reason))
 
 
 def _gate_ast(ctx: _GateContext) -> Result | None:
@@ -2594,24 +2622,24 @@ def validate(
                 # the candidate. Returned rather than raised, so the cycle keeps
                 # its episodic record, its spend and its breaker count (OMNI-64).
                 detail = " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
-                return _harness(f"harness: the {gate_name.value} gate raised ({detail})",
-                                errors=traceback.format_exc().splitlines())
+                return _at_gate(_harness(f"harness: the {gate_name.value} gate raised ({detail})",
+                                         errors=traceback.format_exc().splitlines()), gate_name)
             # Before anything is concluded from the gate: a gate that ran beside
             # a candidate which rewrote the exam has not judged it. Checked when
             # the gate passed too, since a pass is exactly what tampering buys.
             if changed := ctx.tampering():
-                return _reject(
+                return _at_gate(_reject(
                     "tampering",
                     f"tampered: the candidate changed the exam files while the "
                            f"{gate_name.value} gate ran ({changed})",
-                )
+                ), gate_name)
             if failure:
                 if failure.verdict is None:
                     # Every failure site sets its verdict; this only keeps a
                     # future one that forgets from reaching the org untyped.
                     failure = dataclasses.replace(failure, verdict=Verdict.of(
                         _REJECT_GATE.get(gate_name, gate_name.value), failure.reason))
-                return _attribute(failure, gate_name, ctx)
+                return _at_gate(_attribute(failure, gate_name, ctx), gate_name)
 
         return Result(
             passed=True, reason="all gates passed", latency_seconds=ctx.candidate_latency

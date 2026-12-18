@@ -40,7 +40,6 @@ from __future__ import annotations
 
 import datetime
 import hashlib
-import re
 from collections.abc import Callable, Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
@@ -49,6 +48,7 @@ from pathlib import Path
 from sis.backtest import Backtest, holdout
 from sis.episodic import ACCEPTED_OUTCOMES, EpisodicEvent, EpisodicStore, JsonlEpisodicStore
 from sis.paths import PROJECT_ROOT, RUNTIME_DIR
+from sis.verdict import gate_named
 
 # Earlier runs' episodic logs, as the scheduled AWS runner fetches them from
 # the artifacts bucket's ``runs/`` (one directory per run). Below the runtime
@@ -73,10 +73,6 @@ AFTER_BACKTEST = frozenset({
     "canary_evidence", "canary_invariant", "canary_disagreement", "canary_regression",
     "canary_errors", "canary_inconclusive",
 })
-
-# How a harness, timeout or tampering reason names the gate it happened at:
-# "the backtest gate raised", "backtest gate timed out", "while the slo gate ran".
-_GATE_NAMED = re.compile(r"\b([a-z_]+) gate\b")
 
 # What :func:`sis.feature.resubmitted` appends: the same candidate, not run again.
 _RESUBMITTED = "[resubmitted:"
@@ -123,7 +119,8 @@ def judged_holdout(event: EpisodicEvent) -> bool:
     a cycle with no candidate (a refusal, a pause, a proposal cut off), a
     resubmission the gauntlet did not run again, and a harness fault at the
     backtest gate or before it, which is no verdict. A timeout or tampering is
-    counted unless its reason names a gate before the backtest: the candidate
+    counted unless the gate its reason names last is before the backtest (the
+    gate it ran at, which ``validate`` makes sure of, OMNI-299): the candidate
     may have run on the held-out episodes, and an over-count only stops the
     loop sooner. So is an exception after a candidate was proposed: where it
     happened is not recorded.
@@ -144,8 +141,7 @@ def judged_holdout(event: EpisodicEvent) -> bool:
         return False
     if gate == "backtest" or gate in AFTER_BACKTEST:
         return True
-    named = _GATE_NAMED.search(reason)
-    at = named.group(1) if named else None
+    at = gate_named(reason)
     if gate == "harness":
         return at is not None and at in AFTER_BACKTEST
     if gate in ("timeout", "tampering"):

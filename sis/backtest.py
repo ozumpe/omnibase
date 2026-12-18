@@ -47,7 +47,7 @@ import re
 import textwrap
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from enum import Enum
 from pathlib import Path
 from typing import Any
@@ -82,6 +82,7 @@ EXIT_BAD_FIXTURE = 6    # fixture/expect file malformed or wrong schema
 EXIT_NO_SKILL = 7       # candidate did not beat the baseline on average (BacktestSkill)
 EXIT_NO_BASELINE = 8    # the named baseline does not exist (harness fault)
 EXIT_NO_GAIN = 9        # candidate did not beat the incumbent it would replace (OMNI-237)
+EXIT_NO_INCUMBENT = 10  # the incumbent's worker could not be asked (harness fault, OMNI-295)
 
 # A private fixture (OMNI-163) lives in ``specs/<name>/private/``, which is
 # gitignored, and is listed with its digest in ``specs/<name>/private.json``,
@@ -372,21 +373,34 @@ class TrainingSplit:
     target: str                    # the series the contract forecasts
     first: str                     # ISO date: the earliest period shown
     state: dict[str, Any]
+    # When the first held-out question was asked: every record was known
+    # strictly before it. None in a split built before OMNI-297 recorded it.
+    question_at: str | None = None
 
     @property
     def as_of(self) -> datetime:
         return parse_event_time(str(self.state["as_of"]), where=f"{self.path} as_of")
 
+    @property
+    def asked(self) -> datetime | None:
+        """:attr:`question_at` as a time, or None if the split does not say."""
+        if self.question_at is None:
+            return None
+        return parse_event_time(self.question_at, where=f"{self.path} question_at")
+
     def series(self) -> tuple[str, ...]:
         return tuple(sorted({str(r["series"]) for r in self.state["readings"]}))
 
 
-def load_training(path: str, *, root: Path | None = None) -> TrainingSplit:
+def load_training(path: str, *, root: Path | None = None,
+                  licensed: frozenset[str] = frozenset()) -> TrainingSplit:
     """The training split at repo-relative *path*, or ValueError naming what is wrong.
 
     Every reading must be a record with ``known_at`` no later than the split's
     ``as_of``: a file that showed a value before it was known would teach a
-    model the future, whoever wrote it.
+    model the future, whoever wrote it. A series in *licensed* is refused
+    (OMNI-297): the split goes into a model API's prompt, and a licensed value
+    must not, whoever built the file.
     """
     try:
         data = json.loads(((root or PROJECT_ROOT) / path).read_text(encoding="utf-8"))
@@ -403,7 +417,18 @@ def load_training(path: str, *, root: Path | None = None) -> TrainingSplit:
     if _simulated(state):
         raise ValueError(f"{path}: holds simulated readings (source {SIMULATED_SOURCE!r}); "
                          "a model is fitted on recorded history only")
-    split = TrainingSplit(path=path, target=target, first=first, state=state)
+    shown = sorted({str(record.get("series")) for record in
+                    [*state["readings"], *state["absent"]] if isinstance(record, dict)}
+                   & licensed)
+    if shown:
+        raise ValueError(f"{path}: shows {', '.join(shown)}, licensed: it may be modelled "
+                         "but never sent to a model API")
+    question_at = data.get("question_at")
+    if question_at is not None and not isinstance(question_at, str):
+        raise ValueError(f"{path}: question_at is not a time")
+    split = TrainingSplit(path=path, target=target, first=first, state=state,
+                          question_at=question_at)
+    asked = split.asked
     cutoff = split.as_of
     for number, record in enumerate([*state["readings"], *state["absent"]]):
         if not isinstance(record, dict):
@@ -413,6 +438,9 @@ def load_training(path: str, *, root: Path | None = None) -> TrainingSplit:
         if known > cutoff:
             raise ValueError(f"{path}: record {number} became known after the split's "
                              "as_of; nothing in it may be from later")
+    if asked is not None and cutoff >= asked:
+        raise ValueError(f"{path}: its as_of is not before question_at; it holds only what "
+                         "was known before the first held-out question")
     if target not in split.series():
         raise ValueError(f"{path}: shows no {target}, the series it is for")
     return split
@@ -422,12 +450,17 @@ def check_training(training: TrainingSplit | None, backtests: tuple[Backtest, ..
                    contract: str) -> None:
     """Refuse a training split that reaches into the held-out exam, at declaration.
 
-    Every held-out episode is named for the week it asks about, and its answer
-    cannot be known before that week begins. So each record in the split must
-    describe, and have become known, strictly before the first held-out week
-    begins (midnight UTC; the build cuts tighter, at the first held-out
-    question). A held-out episode whose name is not a date cannot be placed in
-    time, and a split beside it cannot be shown separate, so it is refused.
+    Every held-out episode is named for the week it asks about. So each record
+    in the split must describe a period strictly before the first held-out
+    week begins (midnight UTC), and have become known strictly before the
+    first held-out question, which the build records as ``question_at``
+    (OMNI-297). That question may come before the week begins (a Thursday
+    question about a Monday) or after it (a Tuesday one), so the week's start
+    bounds no ``known_at``; it bounds ``question_at`` to that week. A split
+    built before ``question_at`` was recorded is bounded by the week's start,
+    as it was then. A held-out episode whose name is not a date cannot be
+    placed in time, and a split beside it cannot be shown separate, so it is
+    refused.
     """
     if training is None:
         return
@@ -443,14 +476,22 @@ def check_training(training: TrainingSplit | None, backtests: tuple[Backtest, ..
         raise ValueError(f"contract {contract!r}: a training split is fitted on history "
                          "before the held-out episodes, and it declares none")
     begins = datetime.combine(min(starts), time(0), tzinfo=UTC)
+    asked = training.asked
+    if asked is not None and asked >= begins + timedelta(days=7):
+        raise ValueError(f"contract {contract!r}: {training.path} says the first held-out "
+                         f"question was asked {training.question_at}, after the week of "
+                         f"{min(starts)} it asks about ended")
+    cutoff = begins if asked is None else asked
     records = [*training.state["readings"], *training.state["absent"]]
     late = [r for r in records
             if parse_event_time(str(r["event_time"]), where=training.path) >= begins
-            or parse_event_time(str(r["known_at"]), where=training.path) >= begins]
-    if late or training.as_of >= begins:
+            or parse_event_time(str(r["known_at"]), where=training.path) >= cutoff]
+    if late or training.as_of >= cutoff:
+        bound = (f"{min(starts)}, the first held-out week" if asked is None
+                 else f"the first held-out question ({training.question_at})")
         raise ValueError(f"contract {contract!r}: {training.path} shows "
-                         f"{len(late)} record(s) from on or after {min(starts)}, the first "
-                         "held-out week; the training split must end before the exam begins")
+                         f"{len(late)} record(s) from on or after {bound}; the training "
+                         "split must end before the exam begins")
 
 
 def build_script(
@@ -498,13 +539,15 @@ def build_script(
     (OMNI-237), the candidate must also have a lower error than that model on
     the same held-out episodes. Its keys: ``source`` (the sandbox copy of its
     module), ``root`` (where :mod:`sis` is), ``worker`` (its worker's name) and
-    ``timeout`` (seconds per call, well under the gate's own). It runs in a
-    sandbox worker of its own, never in the harness, and gets its own copy of
-    the arguments. Whatever
-    goes wrong with it is never the candidate's fault: a worker that will not
-    start, or an episode it answers with no number (it raised, timed out, or
-    returned something else), is scored as the baseline's answer. A rejection
-    says neither error.
+    ``timeout`` (seconds all its calls may take together, as long as the
+    candidate gets). It runs in a sandbox worker of its own, never in the
+    harness, and gets its own copy of the arguments. What goes wrong with it
+    is never the candidate's fault. Its own failures are scored as the
+    baseline's answer: code that does not load, or an episode it answers with
+    no number (it raised or returned something else). A worker that cannot
+    be asked (the sandbox broke, it hung starting, a call timed out or died)
+    judges nothing, so the gate ends as a harness fault, neither accepting
+    nor blaming the candidate (OMNI-295). A rejection says neither error.
     """
     verdict = f"OK {nonce}" if nonce else "OK"
     skill_plan = None if skill is None else {"baseline": skill.baseline,
@@ -528,7 +571,16 @@ def build_script(
         inc = None
         if incumbent is not None:
             sys.path.append(incumbent["root"])
+            import time as _time
             from sis import sandbox_worker as _sw
+
+            def _no_incumbent(why):
+                # The merged model could not be asked: the gate cannot judge the
+                # retrain, so it is neither accepted nor blamed (OMNI-295).
+                print("NOINCUMBENT", json.dumps({{"why": why}}))
+                sys.exit({EXIT_NO_INCUMBENT})
+
+            inc_deadline = _time.monotonic() + incumbent["timeout"]
             try:
                 with open(incumbent["source"], encoding="utf-8") as fh:
                     inc = _sw.SandboxWorker(
@@ -537,8 +589,12 @@ def build_script(
                 # Every early exit below closes it too (OMNI-253).
                 import atexit
                 atexit.register(inc.close)
-            except Exception:
-                inc = False  # judged as the baseline: never the candidate's fault
+            except _sw.WorkerStartError as exc:
+                if exc.harness or exc.timed_out:
+                    _no_incumbent("its worker did not start")
+                inc = False  # its own code did not load: judged as the baseline
+            except Exception as exc:
+                _no_incumbent(f"its worker did not start ({{type(exc).__name__}})")
 
         entry_fn = getattr(cand, {entry!r}, None)
         if not callable(entry_fn):
@@ -654,17 +710,17 @@ def build_script(
             if inc is not None:
                 inc_answer = None
                 if inc:
+                    remaining = inc_deadline - _time.monotonic()
+                    if remaining <= 0:
+                        _no_incumbent("it ran out of time")
                     try:
-                        reply = inc.call([inc_args]).results[0]
-                        inc_answer = canon.canonical(reply.value) if reply.ok else None
-                    except Exception:
-                        # Timed out or died: the rest is judged as the baseline,
-                        # so a stuck incumbent cannot run the gate out of time.
-                        try:
-                            inc.close()
-                        except Exception:
-                            pass
-                        inc = False
+                        reply = inc.call([inc_args], timeout_s=remaining).results[0]
+                    except Exception as exc:
+                        # Timed out or died: not a judgement of the incumbent's
+                        # answers, and scoring the baseline instead would pass
+                        # a retrain worse than it (OMNI-295).
+                        _no_incumbent(f"a call failed ({{type(exc).__name__}})")
+                    inc_answer = canon.canonical(reply.value) if reply.ok else None
                 if not _number(inc_answer):
                     inc_answer = base
                 inc_error += abs(inc_answer - expected)

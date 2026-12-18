@@ -390,6 +390,7 @@ def build_training(lines: Sequence[Mapping[str, Any]], rules: SourceRules,
              "absent": [_absent_record(a) for a in view.absent]}
     body = {"schema": TRAINING_SCHEMA, "target": held_out.target, "first": first.isoformat(),
             "held_out_from": held_out.first.isoformat(),
+            "question_at": question_at.isoformat(),
             "calendar": {"checked_by": calendar.checked_by, "checked_on": calendar.checked_on},
             "state": state}
     return ContractDraft(name=name, spec_ref=spec_ref, files={TRAINING_FILE: _dump_compact(body)})

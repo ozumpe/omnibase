@@ -654,6 +654,11 @@ def to_gemini_contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     gave it; a ``tool_result`` becomes a ``functionResponse`` part, which
     names the function, so the name is looked up by the call's id. Thinking
     blocks and cache marks are dropped.
+
+    A user turn holding both tool results and text (the workbench's closing
+    note) becomes two turns: the function responses alone, then the text.
+    Gemini answers a function-response turn that also carries text with a
+    400 (OMNI-294); Chat Completions splits the same way.
     """
     names: dict[str, str] = {}
     out: list[dict[str, Any]] = []
@@ -683,7 +688,12 @@ def to_gemini_contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 parts.append({"functionResponse": {
                     "id": call_id, "name": names.get(call_id, "tool"),
                     "response": {"output": _result_text(block.get("content"))}}})
-        if parts:
+        responses = [part for part in parts if "functionResponse" in part]
+        if responses and len(responses) < len(parts):
+            out.append({"role": role, "parts": responses})
+            out.append({"role": role,
+                        "parts": [part for part in parts if "functionResponse" not in part]})
+        elif parts:
             out.append({"role": role, "parts": parts})
     return out
 

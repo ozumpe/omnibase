@@ -16,9 +16,17 @@ stopped in October 2025.
 **The event**: a week whose utilisation fell by at least
 :data:`OUTAGE_DROP_POINTS` percentage points from the week before is flagged
 1 (an unplanned outage or a large turnaround), any other week 0. A week with
-no value, or no week seven days before it, gets no flag. The threshold is a
-constant, not a config key: changing it rewrites history, and every week it
-touches would come back as a revision.
+no week seven days before it gets no flag. EIA stamps a week at midnight in
+New York, so across a daylight-saving change the week before is 167 or 169
+hours earlier, not 168: it is the previous week on record, within a few hours
+of seven days (OMNI-296). The threshold is a constant, not a config key:
+changing it rewrites history, and every week it touches would come back as a
+revision.
+
+**A blanked value withdraws its flags** (OMNI-296). When EIA blanks a
+week's utilisation, the flags it was made from (that week's and the next's)
+are no longer known, and the event trace says so with an absence, so a
+replay or a training split stops showing the flag from then on.
 
 **Honest times.** ``event_time`` is the week's end, as the utilisation's. On
 the first capture (backfill) a flag is known when the later of its two
@@ -70,14 +78,23 @@ EVENTS_TRACE = SENSOR_TRACES_DIR / "events.jsonl"
 OUTAGE_DROP_POINTS = 4.0
 
 _WEEK = datetime.timedelta(days=7)
+# How far from seven days the week before may be: a daylight-saving change
+# moves EIA's midnight-in-New-York stamp by an hour (OMNI-296).
+_DST_SLACK = datetime.timedelta(hours=2)
+# The no-value marker a withdrawn flag is captured as: an absence in the trace.
+WITHDRAWN = "NA"
 
 
 @dataclass(frozen=True)
 class Flag:
-    """One week's event: its week end, 0 or 1, and when both values it rests on were known."""
+    """One week's event: its week end, 0 or 1, and when both values it rests on were known.
+
+    ``value`` None is a withdrawn flag: one of its two values was blanked, so
+    the week has no flag any more, known since the blanking was.
+    """
 
     week: datetime.datetime
-    value: float
+    value: float | None
     known_at: datetime.datetime
 
 
@@ -95,33 +112,40 @@ def _latest(readings: Iterable[Reading], series: str) -> dict[datetime.datetime,
 
 def outages(readings: Iterable[Reading], absent: Iterable[Absent] = (), *,
             drop: float = OUTAGE_DROP_POINTS) -> list[Flag]:
-    """The refinery-outage flag for every week with a value and one a week before. Pure.
+    """The refinery-outage flag for every week with a week on record before it. Pure.
 
-    From the latest vintage of each week's utilisation; a week whose latest
-    word is an absence (EIA blanked it) has no value, so no flag.
+    From the latest word on each week's utilisation: its latest vintage, or
+    an absence if EIA blanked it since. A week whose value, or whose week
+    before's, is blanked gets a withdrawn flag (value None), known when the
+    later of the two words was.
     """
-    latest = _latest(readings, PADD5_UTILISATION)
+    word: dict[datetime.datetime, Reading | Absent] = dict(
+        _latest(readings, PADD5_UTILISATION))
     for gone in absent:
-        held = latest.get(gone.event_time)
-        if gone.series == PADD5_UTILISATION and held is not None \
-                and gone.known_at > held.known_at:
-            del latest[gone.event_time]
+        held = word.get(gone.event_time)
+        if gone.series == PADD5_UTILISATION and (held is None
+                                                 or gone.known_at > held.known_at):
+            word[gone.event_time] = gone
+    weeks = sorted(word)
     flags = []
-    for week in sorted(latest):
-        before = latest.get(week - _WEEK)
-        if before is None:
+    for previous, week in zip(weeks, weeks[1:], strict=False):
+        if abs(week - previous - _WEEK) > _DST_SLACK:
             continue
-        now = latest[week]
-        fell = before.value - now.value
-        flags.append(Flag(week, 1.0 if fell >= drop else 0.0,
-                          max(now.known_at, before.known_at)))
+        before, now = word[previous], word[week]
+        known_at = max(now.known_at, before.known_at)
+        if isinstance(now, Reading) and isinstance(before, Reading):
+            fell = before.value - now.value
+            flags.append(Flag(week, 1.0 if fell >= drop else 0.0, known_at))
+        else:
+            flags.append(Flag(week, None, known_at))
     return flags
 
 
 def fetched(flags: Iterable[Flag]) -> sensor_trace.Fetched:
     """The flags as one fetch of the event series, for :func:`sensor_trace.capture_lines`."""
     return sensor_trace.Fetched(REFINERY_OUTAGE, EVENT_RULES.series[REFINERY_OUTAGE].unit,
-                                tuple((flag.week, flag.value) for flag in flags))
+                                tuple((flag.week, WITHDRAWN if flag.value is None
+                                       else flag.value) for flag in flags))
 
 
 class EventSensor:
@@ -170,4 +194,4 @@ class EventSensor:
 
 
 __all__ = ["EVENTS_TRACE", "EVENT_RULES", "OUTAGE_DROP_POINTS", "PADD5_UTILISATION",
-           "REFINERY_OUTAGE", "EventSensor", "Flag", "fetched", "outages"]
+           "REFINERY_OUTAGE", "WITHDRAWN", "EventSensor", "Flag", "fetched", "outages"]

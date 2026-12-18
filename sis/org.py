@@ -1585,7 +1585,8 @@ def run_cycle(
 
         # 6. Verify (QA + deterministic gauntlet).
         approved, qa_reason, qa_typed = ray.get(
-            qa.review.remote(story_id, impl["pr_id"], contract_name, retrain))
+            qa.review.remote(story_id, impl["pr_id"], contract_name,
+                             retrain or bool(impl.get("retrain"))))
         qa_verdict = verdict.from_dict(qa_typed)
 
         # QA re-measures, so it can land on a neutral verdict the SWE's run did not

@@ -147,6 +147,59 @@ def test_an_exception_counts_only_once_a_candidate_existed() -> None:
         _event(outcome="error", reason="error: X: y", candidate_sha=None)) is False
 
 
+# OMNI-299 (M62): harness reasons the gauntlet gives after a backtest pass
+# that name no gate, or name another one; each is said at the gate it lists.
+_AFTER_BACKTEST_FAULTS = [
+    ("differential_benchmark", "harness: the contract oracle does not load (ImportError: x)"),
+    ("differential_benchmark", "harness: the benchmark's workers cannot be started (x)"),
+    ("differential_benchmark", "harness: the baseline did not start in its sandbox (x)"),
+    ("differential_benchmark", "harness: the baseline's worker failed (x)"),
+    ("differential_benchmark", "harness: the benchmark's workers could not swap CPUs (x)"),
+    ("slo", "harness: the SLO names workload 'w' but the contract's oracle has none"),
+    ("slo", "harness: the slo timing script crashed"),
+    ("slo", "harness: the slo timing script returned unreadable timings"),
+    # The candidate's own words in a reason cannot move it before the backtest.
+    ("slo", "harness: the slo timing script crashed (it printed: the ast gate)"),
+    ("differential_benchmark", "gauntlet sandbox timed out after 60s"),
+]
+
+
+def _faulted_at(monkeypatch: pytest.MonkeyPatch, gate: str, reason: str,
+                kind: str = "harness") -> EpisodicEvent:
+    """The episodic record of a cycle whose *gate* gave *reason* as a *kind* fault."""
+    from sis import gauntlet
+    from sis import verdict as verdict_mod
+    from sis.contract import GateName
+
+    for name in GateName:
+        monkeypatch.setitem(gauntlet._GATES, name, lambda ctx: None)
+    at = GateName(gate)
+    monkeypatch.setitem(gauntlet._GATES, at, lambda ctx: gauntlet._reject(kind, reason))
+    monkeypatch.setattr(FeatureContract, "gate_profile",
+                        lambda self: (GateName.AST, GateName.BACKTEST, at))
+    result = gauntlet.validate("def f(): ...\n", contract=ROMAN, baseline_source="")
+    assert not result.passed and result.verdict is not None
+    return replace(event_from_cycle_result(
+        {"status": "rolled_back", "reason": result.reason, "contract": "k",
+         "holdout_digest": "d", "candidate_sha": "sha", "resubmitted": False,
+         verdict_mod.KEY: result.verdict.to_dict()}), cycle_id="c1")
+
+
+@pytest.mark.parametrize(("gate", "reason"), _AFTER_BACKTEST_FAULTS)
+def test_a_fault_after_the_backtest_counts_whatever_its_wording(
+    monkeypatch: pytest.MonkeyPatch, gate: str, reason: str,
+) -> None:
+    kind = "timeout" if "timed out" in reason else "harness"
+    assert holdout.judged_holdout(_faulted_at(monkeypatch, gate, reason, kind)) is True
+
+
+def test_a_fault_before_the_backtest_does_not_count_whatever_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    event = _faulted_at(monkeypatch, "ast", "harness: x (it printed: the slo gate)")
+    assert holdout.judged_holdout(event) is False
+
+
 # --- the count ---------------------------------------------------------------
 
 
