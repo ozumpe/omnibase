@@ -609,7 +609,8 @@ OMNI-82), then
 `main.py … --loop --loop-max-cycles 10 --loop-trigger model-error
 --loop-stop-when-idle true` (OMNI-242: a cycle starts only on a sustained
 model error, and the loop stops at the first tick that starts nothing, so a
-week without a breach runs no cycle), teed to `runtime/loop.log` between a
+week without a breach runs no cycle, and its `[loop] model-error` lines say
+why), teed to `runtime/loop.log` between a
 `[scheduled] <run id> start` and `exit` line. It reads this run's part of the
 log every minute, presses Ctrl-C in the pane once when the loop holds for a PR
 (it would only wait for you) or after `--limit-minutes` (60), gives the loop 15

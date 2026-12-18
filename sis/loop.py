@@ -35,6 +35,8 @@ from sis.artifact_sync import ArtifactSync
 from sis.episodic import CONVERGED_STATUSES, EpisodicEvent
 
 if TYPE_CHECKING:
+    import datetime
+
     from sis.contract import FeatureContract
     from sis.futility import Guard
     from sis.model_error import BudgetRule, Decision, SkillRule
@@ -421,6 +423,44 @@ def model_error_page(decisions: Sequence[Decision]) -> tuple[str, str] | None:
             "merged, treat its forecasts with less confidence.")
 
 
+def model_error_reading(
+    decisions: Sequence[tuple[Decision, Decision]],
+    *,
+    budget: BudgetRule,
+    floor: SkillRule,
+    window_weeks: int,
+    weeks: int,
+    through: datetime.datetime | None,
+    acted: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """What the model-error trigger read this tick, one line per trigger. Pure.
+
+    *decisions* is :func:`sis.model_error.replay` over a series of *weeks*
+    weeks whose newest is *through*. The latest window's verdict is
+    each trigger's ``Decision.reason`` plus how far its streak has got, so a
+    quiet run's log says whether it is quiet because the twin is healthy or
+    because there was nothing to judge (OMNI-286). A firing in *acted* (see
+    :func:`firing_key`) says it was acted on already. The lines carry error
+    and skill only, never a price.
+    """
+    if not decisions:
+        return (f"[loop] model-error: {weeks} week(s) in the series, fewer than one window of "
+                f"{window_weeks}: nothing judged",)
+    done = set(acted)
+    end = f" (window to {through.date().isoformat()})" if through is not None else ""
+    lines = []
+    for decision, windows in zip(decisions[-1], (budget.windows, floor.windows), strict=True):
+        name = decision.trigger.value
+        text = decision.reason.removeprefix(f"{name}: ")
+        if not decision.in_breach:
+            text += f", 0 of {windows} window(s) in a row"
+        elif decision.fire:
+            text += (": fired, acted on already" if firing_key(decision) in done
+                     else ": fired")
+        lines.append(f"[loop] model-error {name}{end}: {text}")
+    return tuple(lines)
+
+
 def model_error_trigger(
     read_steps: Callable[[], Sequence[Step]],
     *,
@@ -433,6 +473,7 @@ def model_error_trigger(
     may_start: Callable[[float | None], bool] | None = None,
     acted: Iterable[str] = (),
     resume: Callable[[], Work | None] | None = None,
+    report: Callable[[str], None] | None = None,
 ) -> Callable[[], Work | None]:
     """The model-error monitor, in the shape ``serve()``'s ``trigger`` expects.
 
@@ -454,17 +495,32 @@ def model_error_trigger(
     *resume* is asked first, each tick: a retrain an earlier cycle left open
     (:meth:`RetrainBrake.resume`) goes on before any new firing is read, with
     no page and no futility check, since it is the same retrain (OMNI-256).
+
+    *report* gets what each tick read (:func:`model_error_reading`), one
+    line per trigger, whenever it differs from the last reading reported:
+    the run log shows why a quiet run started nothing without repeating
+    itself every tick (OMNI-286).
     """
     from sis import model_error
 
     done: set[str] = set(acted)
+    reported: list[tuple[str, ...]] = [()]
 
     def _trigger() -> Work | None:
         if resume is not None and (again := resume()) is not None:
             return again
-        fired = [d for d in model_error.standing(model_error.replay(
-            read_steps(), budget, floor, window_weeks=window_weeks))
-            if firing_key(d) not in done]
+        steps = read_steps()
+        replayed = model_error.replay(steps, budget, floor, window_weeks=window_weeks)
+        if report is not None:
+            reading = model_error_reading(
+                replayed, budget=budget, floor=floor, window_weeks=window_weeks,
+                weeks=len(steps), through=max((s.week for s in steps), default=None),
+                acted=done)
+            if reading != reported[0]:
+                reported[0] = reading
+                for line in reading:
+                    report(line)
+        fired = [d for d in model_error.standing(replayed) if firing_key(d) not in done]
         work = model_error_work(fired, title=title, body=body)
         if work is None:
             return None
