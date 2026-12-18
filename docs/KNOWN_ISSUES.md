@@ -54,10 +54,6 @@ None open.
   `views` baseline after saving (blocking subsequent `soft_` saves or reverts
   in the same session), and `operator.save_edits` has no file lock *(found
   2026-12-17 by the post-v0.11.0 review)*.
-- [OMNI-303] **M66** — `sis/site_export.py` counts intermediate `feature_step`
-  and unmerged PR rows in `accepted` (understating `per_accepted_usd`), drops
-  the persistence baseline on the first week after any model promotion, and
-  hardcodes `margin_pct: 10` *(found 2026-12-17 by the post-v0.11.0 review)*.
 
 ## Low
 
@@ -248,6 +244,7 @@ None open.
 - [OMNI-301] **M64 — With no loop running, `sis.admin` ignored a reservation no cycle reported on, so status under-reported spend and the next boot undid a reset; it also crashed when Ray raised `RuntimeError`**
 - [OMNI-300] **M63 — A save replaced saved state whose own key `load_state` refused (the DuckDB store raised a raw JSON error instead), and DuckDB returned records sharing a timestamp in no fixed order**
 - [OMNI-298] **M61 — `build_fixture.py --rotate` counted catch-up and withdrawn weeks toward the rotation minimum, and a skipped first fresh week made a later `--training` rebuild move `held_out_from`**
+- [OMNI-303] **M66 — The landing page counted every feature step and every PR record as an accepted improvement, showed no persistence baseline on a new model's first week, and always said 10%**
 - [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**

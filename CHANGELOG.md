@@ -65,6 +65,12 @@ release renames that heading to the new tag.
   split start at the first episode, so a later `--training` rebuild after
   promotion gives the same `held_out_from`. The weeks the trace answers are
   dated in the release calendar's timezone, as the build dates them.
+- OMNI-303 (M66): the landing page counts one accepted improvement per pull
+  request that passed every gate (or was merged), none for a feature's
+  intermediate steps, a second record of the same PR, or a PR a human closed
+  without merging (`site_export.improvements`). Persistence reads each week's
+  actual from every row of the contract, so a new model's first scored week
+  keeps its baseline. The margin shown is the contract's own skill margin.
 - OMNI-288..292 (H16..H20): five High fixes from the post-v0.11.0 review.
   `main.py --loop --loop-trigger model-error` now resolves the watched
   forecaster before `bootstrap()` (and refuses an explicit non-forecasting
