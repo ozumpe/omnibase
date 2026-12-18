@@ -25,10 +25,6 @@ None open.
   five 2-hop stdlib foreign module re-exports (all contained at runtime by
   Docker), and `parse_reply` uses a greedy `\{.*\}` regex *(found 2026-12-17 by
   the post-v0.11.0 review)*.
-- [OMNI-305] **L93** — `contract_author.promote()` leaves superseded
-  `backtests/` episode files behind after `--rotate`, and `stage()` does not
-  unlink a dangling symlink at `runtime/staged_contracts/<name>` *(found
-  2026-12-17 by the post-v0.11.0 review)*.
 - [OMNI-306] **L94** — `GeminiClient.count_input` and
   `AnthropicClient.converse` send empty `tools: []` when no tools are supplied
   *(found 2026-12-17 by the post-v0.11.0 review)*.
@@ -114,6 +110,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-305] **L93** — a promotion that replaced a contract's episodes (a rotation) left the superseded episode files under `specs/<name>/`, and staging over a symlink named for the contract failed; superseded episodes are now removed and the symlink is replaced
 - [OMNI-308] **L96** — a gate's harness that ended on a worker timeout or crash (`os._exit`, which runs no atexit hook) left every worker it had opened, the backtest's incumbent too, and their `/tmp/sis-worker-*` directories behind; `_end` now closes them first
 - [OMNI-286] **L90** — a model-error trigger that did not fire left no reading in the run log; each tick that reads a new window now prints each trigger's reason and how far its streak got (MAE and skill only)
 - [OMNI-87] **L43** — CLAUDE.md called "cost/brakes" FORBIDDEN, but the breaker's decision logic lived in the STRICT `sis/roles.py`; it now lives in `sis/brakes.py`, which is FORBIDDEN, and CLAUDE.md says which part is which

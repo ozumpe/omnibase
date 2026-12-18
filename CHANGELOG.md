@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-305 (L93): a promotion that brings episodes (a rotation, a rebuild)
+  removes the episode files under `specs/<name>/backtests/` and
+  `private/backtests/` that it does not name; one that brings none (a
+  training split alone) leaves them. Staging removes a symlink named for the
+  contract instead of following it.
 - OMNI-308 (L96): a gate's harness that ends on a worker timeout or crash
   closes every sandbox worker it opened before `os._exit`, the backtest's
   incumbent included, so none keeps running and no `/tmp/sis-worker-*`
