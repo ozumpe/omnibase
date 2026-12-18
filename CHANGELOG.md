@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-285: `sis/cost.py` prices six Gemini models (4 Carbon, 4 Neon,
+  4 Hydrogen, 3.1 Pro preview, 3.8 Flash, 3 Flash preview), so the Gemini
+  adapter can be used; each at its higher rate where Google lists two.
+
 ## v0.11.0 — 2026-12-17
 
 Last batch of the hardening cycle (epic OMNI-233), cut before the 2026-12-17
