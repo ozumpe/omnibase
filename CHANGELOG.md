@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-312 (Phase C 1): `sis/scoring.py` (FORBIDDEN), proper scoring rules for
+  a forecast given as samples: CRPS (energy form, exact for the samples'
+  empirical distribution), Brier, log score and `exceedance_probability`, all
+  lower-is-better; non-finite or empty input is refused, never scored as 0.
+  `paired_comparison` decides per-question score differences against a
+  reference by a margin with a Student-t interval (a tie loses). The Student-t
+  quantile the benchmark uses moved here unchanged.
 - OMNI-293 (M56): `scripts/aws_secret.py` uploads every LLM key it finds
   (`$GEMINI_API_KEY`, `$OPENAI_API_KEY` or the file's blocks, as well as
   Anthropic's), checks each with its provider (refusing on a rejected
