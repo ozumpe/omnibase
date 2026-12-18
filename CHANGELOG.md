@@ -13,6 +13,9 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-285: `sis/cost.py` prices six Gemini models (4 Carbon, 4 Neon,
+  4 Hydrogen, 3.1 Pro preview, 3.8 Flash, 3 Flash preview), so the Gemini
+  adapter can be used; each at its higher rate where Google lists two.
 - OMNI-87 (L43): the brakes' decision logic (`evaluate_brakes`,
   `failure_weight`, the streak and budget checks, the brake config and the
   fail-closed boot state) moved from `sis/roles.py` (STRICT) into the new
