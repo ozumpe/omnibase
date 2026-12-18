@@ -122,15 +122,6 @@ None open.
   Its cycles run real benchmarks, so since OMNI-141 it is marked `timing`
   and runs serially, which should remove that cause if it is the one.
   Next time it fails, keep the assertion's `reason` before changing anything.
-- [OMNI-287] **L91** — A retrain still open when the weekly box run ends is
-  dropped *(found 2026-12-18 by the OMNI-234 review, from the code; no box
-  run has retrained yet)*. `RetrainBrake.resume` (OMNI-256) keeps the open
-  retrain in memory only. When the run ends at `--loop-max-cycles`, the spend
-  cap, the runner's time limit or a PR hold, the box is destroyed; the
-  firing is already recorded as acted on (OMNI-252), so the next box starts
-  nothing and the trigger fires again only after two new breaching windows
-  (about 8 weeks). Fix: persist the open retrain, or page and leave the
-  firing unacted.
 
 ## Won't fix
 
@@ -248,6 +239,7 @@ None open.
 - [OMNI-290] **H18 — `_gate_slo` mounted `ctx.tmpdir` (with held-out and licensed backtest fixtures) into an in-process candidate script with no verdict nonce, and `_gate_backtest` could run `TRAIN` episodes after `HOLDOUT` in one worker**
 - [OMNI-289] **H17 — `prediction_error.ask_in_sandbox` let non-harness `WorkerError`s escape, writing zero failed-week rows so `model_error`'s crashing/hanging-predictor breach never fired**
 - [OMNI-288] **H16 — `main.py --loop --loop-trigger model-error` watched `ca_price_wholesale` while running retrain cycles on `sum_of_divisors` and burning the twin's firing and futility strike**
+- [OMNI-287] **L91 — A retrain still open when the weekly box run ended was lost with the box, and the next box read its firing as acted on**
 - [OMNI-257] **L88 — Over budget, the loop still asked the model-error trigger, which paged "an improvement cycle starts" and spent the firing before the loop stopped**
 - [OMNI-256] **L87 — A weekly retrain run stopped as idle after one cycle, so a review's revision or a second attempt never ran**
 - [OMNI-255] **L86 — A retrain was recorded under its plan's spec id, so a second retrain on the same open plan read as a copy and was dropped**

@@ -33,6 +33,13 @@ release renames that heading to the new tag.
   check `spend_usd` before the closed final turn and bound worst-case charges
   by pre-counted input tokens, and an unaffordable workbench retry refuses
   cleanly instead of crashing as a cycle `"error"` (OMNI-292).
+- OMNI-287 (L91): a retrain still open when the weekly box run ends (its
+  cycle limit, the spend cap, the runner's time limit) is carried over to the
+  next box. The brake records it in the episodic log (`retrain_open`, closed
+  by `retrain_closed`, `sis/futility.py`), and the next box's loop carries it
+  on before reading any new firing, as the same retrain: no new page,
+  futility count or firing. Before, it was lost with the box and nothing
+  retried it for about 8 weeks.
 - OMNI-286 (L90): with `--loop-trigger model-error`, a tick that reads a
   new window prints one `[loop] model-error <trigger> (window to <date>): …`
   line per trigger, giving its reason and `k of N window(s) in a row` (or

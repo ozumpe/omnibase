@@ -189,7 +189,8 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
     rule = futility.Rule(retrains=int(brakes.futility_retrains),
                          min_improvement=float(brakes.futility_min_improvement))
     brake = loop.RetrainBrake(futility.Guard(store, Pager(), rule), watched.name,
-                              loop.futility_basis(watched), target=CALIFORNIA)
+                              loop.futility_basis(watched), target=CALIFORNIA,
+                              title=title, body=body)
     print(f"[main] futility stop: {rule.retrains} retrain(s) in a row that cut the error by "
           f"less than {rule.min_improvement:.0%} stop retraining {watched.name}")
     return Intake(loop.model_error_trigger(

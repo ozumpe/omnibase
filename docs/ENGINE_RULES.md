@@ -464,7 +464,10 @@ touch the code a rule is about. History (what changed when) belongs in
     open (`review_requested`, `rolled_back`, `feature_step`) goes on at the
     next tick as the same retrain (`RetrainBrake.resume`, OMNI-256): no new
     record, page or futility check, so a weekly run that stops when idle still
-    revises or tries again within `--loop-max-cycles`. Over budget, the
+    revises or tries again within `--loop-max-cycles`. It is also recorded
+    (`retrain_open`, then `retrain_closed` once a cycle finishes it), so a run
+    that ends first hands it to the next box, whose loop carries it on before
+    any new firing (`futility.open_retrain`, OMNI-287). Over budget, the
     trigger is not asked at all (OMNI-257): it would page that a cycle starts. The basis is
     the contract's training split, its span and series (`loop.futility_basis`),
     so a rotation or a new input series starts a fresh count.
