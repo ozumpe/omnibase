@@ -320,8 +320,10 @@ links the feature's specs, issues, accepted commits, PR and outcome.
 
 `CEO` holds three brakes (`sis/roles.py`): a hard spend cap, a consecutive-failure
 breaker, and a cost-per-accepted-improvement SLO. The brake decision is a *pure
-function* (`evaluate_brakes`) so it's unit-testable without Ray — a useful pattern
-to copy: keep the decision logic pure, keep the I/O in the actor.
+function* (`evaluate_brakes`, in `sis/brakes.py`) so it's unit-testable without
+Ray — a useful pattern to copy: keep the decision logic pure, keep the I/O in the
+actor. `sis/brakes.py` is FORBIDDEN to the loop; the actor around it is STRICT
+(OMNI-87).
 
 ---
 

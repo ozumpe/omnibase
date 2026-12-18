@@ -1,12 +1,14 @@
-"""Tests for the CEO's cost/regression brakes (pure logic, no Ray)."""
+"""Tests for the CEO's cost/regression brakes (pure logic in sis.brakes, no Ray)."""
 
 import pytest
 
-from sis.roles import (
+from sis.brakes import (
     DEFAULT_BUDGET_USD,
     CEOConfig,
     ceo_config_from_env,
     evaluate_brakes,
+    streak_after,
+    within_budget,
 )
 
 BASE = dict(budget=5.0, threshold=3, max_cost_per_accepted=2.0, slo_min_spend=0.5)
@@ -69,3 +71,15 @@ def test_ceo_config_rejects_a_garbled_budget() -> None:
 def test_ceo_config_rejects_a_negative_budget() -> None:
     with pytest.raises(ValueError, match="must not be negative"):
         ceo_config_from_env({"SIS_MAX_COST_PER_ACCEPTED_USD": "-1"})
+
+
+def test_streak_resets_on_success_and_grows_by_the_failure_weight() -> None:
+    # OMNI-87: the CEO's streak update is pure and lives with the brakes.
+    assert streak_after(2.0, success=True, reject_gate=None, slo_failure_weight=0.5) == 0.0
+    assert streak_after(1.0, success=False, reject_gate=None, slo_failure_weight=0.5) == 2.0
+    assert streak_after(1.0, success=False, reject_gate="slo", slo_failure_weight=0.5) == 1.5
+
+
+def test_a_reservation_counts_against_the_hard_cap() -> None:
+    assert within_budget(spent=4.0, reserved=0.0, estimate=1.0, budget=5.0)
+    assert not within_budget(spent=4.0, reserved=0.5, estimate=1.0, budget=5.0)

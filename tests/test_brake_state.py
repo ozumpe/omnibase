@@ -17,9 +17,9 @@ import pytest
 
 from sis import admin, config, org
 from sis.atomic import write_text_atomic
+from sis.brakes import brake_persistence_problem, ensure_brake_persistence, unreadable_brake_state
 from sis.episodic import JsonlEpisodicStore, StateUnreadable
 from sis.loop import Action, Tick, Work, decide
-from sis.roles import brake_persistence_problem, ensure_brake_persistence, unreadable_brake_state
 
 
 @pytest.fixture(autouse=True)

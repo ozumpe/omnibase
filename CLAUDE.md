@@ -1,9 +1,8 @@
 # Self-Improving Server (Python + Ray) — "omnibase"
 
-This file is loaded into every session, so it stays short (a test caps it at
-200 lines). Each rule is one line here; its detail and its reasons are in
-`docs/ENGINE_RULES.md`. History goes in `CHANGELOG.md` and the Jira ticket,
-never here and never in a docstring.
+Loaded into every session, so keep it short (a test caps it at 200 lines): one
+line per rule, detail in `docs/ENGINE_RULES.md`, history in `CHANGELOG.md` and
+Jira, never here or in a docstring.
 
 **Read when you need it:**
 - `DESIGN.md`: the brief. `ACTORS.md`: roles, ports and the self-model.
@@ -61,18 +60,17 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, AI promotion, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pinned `gauntlet-requirements.txt`, and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and its verdicts, canonicaliser, sandbox worker, review, AI promotion, contract layer, ports, sensor door and trace, event signal, replay, fixture builder, scenarios, prediction error, holdout budget, futility stop, brakes, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pinned `gauntlet-requirements.txt`, and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.
 - **The only write path into `specs/` is human-approved** (`sis/contract_author.py`, `promote` with a reviewed digest). Automating it is OMNI-215.
 - **The loop never merges, unless the host sets `policy.feature_promotion: ai`** (OMNI-132, env/CLI only). `merge_pr()` raises in every adapter; `merge_feature_pr` merges a reviewed, verified loop PR into develop only, never `main`. Promotion follows only an *observed* merge (`DevOps.observe_merge`).
-- **Brakes:** hard spend cap, cost per accepted improvement, and a circuit breaker.
-  - Brake state fails closed; spend is reserved before it is spent; an older snapshot never replaces a newer one.
-  - An exception inside a cycle is a charged outcome.
-  - One loop per box (`runtime/loop.lock`).
-  - A trip pages a human through SNS.
-  - Retraining that stops improving stops (`sis/futility.py`, OMNI-228): N retrains in a row without a cut in error pages "likely missing input" and starts no more until a new input or `sis.admin reset-futility`.
+- **Brakes:** hard spend cap, cost per accepted improvement, circuit breaker.
+  - Their logic is FORBIDDEN (`sis/brakes.py`); the CEO actor holding their state is STRICT; only a human sets `brakes.*`.
+  - State fails closed; spend is reserved before it is spent; an older snapshot never replaces a newer one; an exception in a cycle is a charged outcome.
+  - One loop per box (`runtime/loop.lock`). A trip pages a human through SNS.
+  - N retrains in a row without a cut in error stop retraining and page "likely missing input" (`sis/futility.py`) until a new input or `sis.admin reset-futility`.
 - **Secrets** live in `secrets.local.yml` (gitignored) or AWS Secrets Manager. Never commit tokens.
 
 ## Repo & GitHub workflow
@@ -86,11 +84,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
   - `test` aggregates them and is the required check.
 - **A test that reads repo Markdown or docs images must be marked `docs`.** A test that needs the sandbox image is marked `docker` and calls `skip_without_docker()`.
 - After any `pyproject.toml` change, run `poetry lock`, then `scripts/gauntlet_requirements.py` (the docker sandbox's pins).
-- Cutting a release:
-  - bump `pyproject.toml`'s version and the infra `repo_ref` defaults (`tests/test_release_ref.py` pins them);
-  - add the CHANGELOG section;
-  - open a release PR from develop to main;
-  - Olaf pushes the tag.
+- Cutting a release: bump `pyproject.toml`'s version and the infra `repo_ref` defaults (`tests/test_release_ref.py` pins them), add the CHANGELOG section, open a release PR develop → main; Olaf pushes the tag.
 
 ## Conventions
 - `ruff`, `mypy --strict` and `pytest` are green before a PR.
@@ -117,13 +111,9 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - Planning lives in Jira project `OMNI` (cloudId `760ca470-0091-4601-9704-a56633b5e9b6`), the source of truth for what to work on next. `TES` is the loop's own scratch project. Confluence space SD mirrors the docs.
 
 ## Current status
-Latest release: **v0.11.0** (2026-12-17). The AWS box runs the latest release
-tag, not `develop`. What to work on next is in Jira, not here; defects are in
-`docs/KNOWN_ISSUES.md`.
-- omnitrack Phase A is done.
-- `ca_price_wholesale` (OMNI-163) is the first gated omnitrack contract; its private fixture is promoted.
-- Phase B is epic OMNI-194; its milestone runs as `scripts/phase_b_demo.py` (OMNI-199).
-- Engine work continues under staged delivery (OMNI-128).
+Latest release: **v0.11.0** (2026-12-17); the AWS box runs the latest tag, not
+`develop`. Next work is in Jira; defects in `docs/KNOWN_ISSUES.md`.
+- omnitrack Phases A and B are done; `ca_price_wholesale` (OMNI-163) is the first gated contract. The Phase B demo is `scripts/phase_b_demo.py`.
 
 Two traps worth knowing before writing similar code:
 - Anti-gaming is only as strong as the input distribution.

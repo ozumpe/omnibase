@@ -79,7 +79,7 @@ def test_a_pre_omni_24_integer_streak_still_rehydrates(handles) -> None:  # type
 
 
 def test_a_ceo_booted_from_unreadable_state_holds_the_breaker(handles) -> None:  # type: ignore[no-untyped-def]
-    from sis.roles import unreadable_brake_state
+    from sis.brakes import unreadable_brake_state
 
     ceo = CEO.remote(budget_usd=10.0, breaker_threshold=3,
                      state=unreadable_brake_state("episodic_state.json: truncated"))

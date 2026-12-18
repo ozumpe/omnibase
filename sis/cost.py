@@ -14,7 +14,10 @@ from typing import Any
 # 2026-07-25; the Claude 5 family's rows on 2026-10-27. Where a model has more
 # than one rate, the higher is used so the spend cap never *under*-counts:
 # Sonnet 5's standard rate rather than its intro price, Haiku 5.5's rate for
-# prompts over 100K tokens.
+# prompts over 100K tokens. Gemini rows checked 2026-12-18 against Google's
+# paid tier: 3.1 Pro at its rate for prompts over 200K tokens, 3.8 Flash at
+# its rate from 2027-01-01. Gemini's cache reads bill ~0.05x of input, so the
+# 0.1x below over-counts them slightly.
 PRICING: dict[str, tuple[float, float]] = {
     "claude-fable-5-1": (10.0, 50.0),
     "claude-fable-5": (10.0, 50.0),
@@ -26,6 +29,12 @@ PRICING: dict[str, tuple[float, float]] = {
     "claude-sonnet-4-6": (3.0, 15.0),
     "claude-haiku-5-5": (0.5, 2.5),
     "claude-haiku-4-5": (1.0, 5.0),
+    "gemini-4-carbon": (4.0, 20.0),
+    "gemini-4-neon": (3.0, 15.0),
+    "gemini-4-hydrogen": (1.5, 7.5),
+    "gemini-3.1-pro-preview": (4.0, 18.0),
+    "gemini-3.8-flash": (1.5, 7.5),
+    "gemini-3-flash-preview": (0.5, 3.0),
 }
 
 

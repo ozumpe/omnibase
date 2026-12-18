@@ -15,10 +15,7 @@ from typing import Any
 import pytest
 
 from sis import gauntlet
-from sis.contract import ROMAN, SUM_OF_DIVISORS, FeatureContract, GateName
-from sis.episodic import gate_from_reason
-from sis.policy import ChangeTier, classify
-from sis.roles import (
+from sis.brakes import (
     DEFAULT_SLO_FAILURE_WEIGHT,
     CEOConfig,
     ceo_config_from_env,
@@ -26,6 +23,9 @@ from sis.roles import (
     evaluate_brakes,
     failure_weight,
 )
+from sis.contract import ROMAN, SUM_OF_DIVISORS, FeatureContract, GateName
+from sis.episodic import gate_from_reason
+from sis.policy import ChangeTier, classify
 from sis.slo import (
     DomainSLO,
     another_round,

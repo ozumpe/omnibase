@@ -504,25 +504,26 @@ def test_the_engine_reads_no_sis_variable_outside_the_schema() -> None:
 
 
 def test_the_brake_defaults_are_not_restated_outside_the_schema() -> None:
-    """``roles`` used to spell the same four numbers the README documented."""
-    from sis import roles
+    """``roles`` used to spell the same four numbers the README documented;
+    they now live in ``sis.brakes`` (OMNI-87)."""
+    from sis import brakes
 
-    assert roles.DEFAULT_BUDGET_USD == config.key_for("brakes.budget_usd").default
-    assert roles.DEFAULT_BREAKER_THRESHOLD == config.key_for(
+    assert brakes.DEFAULT_BUDGET_USD == config.key_for("brakes.budget_usd").default
+    assert brakes.DEFAULT_BREAKER_THRESHOLD == config.key_for(
         "brakes.breaker_threshold").default
-    assert roles.ceo_config_from_env({}).budget_usd == config.key_for(
+    assert brakes.ceo_config_from_env({}).budget_usd == config.key_for(
         "brakes.budget_usd").default
 
 
 def test_ceo_brakes_resolve_through_the_whole_precedence_chain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from sis import roles
+    from sis import brakes
 
     monkeypatch.setattr(config, "_FILE_CACHE", {"brakes.budget_usd": 2.0})
     # An explicit mapping is still the unit-testable path, and it is the *env*
     # layer — so the file underneath it still shows through for keys it omits.
-    cfg = roles.ceo_config_from_env({"SIS_BREAKER_THRESHOLD": "1"})
+    cfg = brakes.ceo_config_from_env({"SIS_BREAKER_THRESHOLD": "1"})
     assert cfg.breaker_threshold == 1
     assert cfg.budget_usd == 2.0
 

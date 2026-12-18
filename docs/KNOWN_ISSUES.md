@@ -20,16 +20,6 @@ None open.
 
 ## Low
 
-- [OMNI-87] **L43** — CLAUDE.md's Hard Rules describe "cost/brakes" as one FORBIDDEN
-  unit, but only `sis/cost.py` (spend accounting) actually is; the
-  breaker/threshold decision logic (`evaluate_brakes`, `failure_weight`,
-  `CEO.report_outcome`) lives in `sis/roles.py`, which is STRICT — a test
-  pins that classification deliberately. A STRICT change (human-approved)
-  can therefore weaken the circuit breaker without touching anything the doc
-  calls FORBIDDEN. Fix: word CLAUDE.md precisely, and consider extracting the
-  pure brake-decision functions into their own FORBIDDEN module so
-  safety-critical logic doesn't share a STRICT file with ordinary actor code.
-
 - [OMNI-249] **L57** — The scheduled-run keys can read every run secret
   through the box *(found 2026-10-26 by the weekly code review; narrowed
   2026-12-02)*. The runner policy (`infra/aws/scheduled_runner_policy.template.json`) grants
@@ -122,6 +112,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-87] **L43** — CLAUDE.md called "cost/brakes" FORBIDDEN, but the breaker's decision logic lived in the STRICT `sis/roles.py`; it now lives in `sis/brakes.py`, which is FORBIDDEN, and CLAUDE.md says which part is which
 - [OMNI-276] **L89** — a reply with no usage block, or counts that cannot price it, was charged what its counts said ($0 or less); it is now charged its worst case, with a warning and no usage
 - [OMNI-74] **L28** — a live canary unpickled the candidate's return values in the router and DevOps; since OMNI-48 a replica gets them from its sandbox worker as JSON (errors as a builtin exception with a message), and a test now pins that only plain data leaves a replica
 - [OMNI-76] **L31** — promotion served the source snapshotted when the canary started, even if the PR was amended and merged as amended; blue now serves what was merged, and a promotion whose merged source the canary never judged says so

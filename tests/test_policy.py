@@ -21,6 +21,39 @@ def test_guardrail_code_is_forbidden() -> None:
         assert classify(path) is ChangeTier.FORBIDDEN, path
 
 
+def test_the_brakes_are_forbidden_and_their_actor_is_not_where_they_live() -> None:
+    """OMNI-87 (L43): the breaker's decision logic used to live in the STRICT
+    sis/roles.py, so a human-approved STRICT change could weaken it. It is now
+    in the FORBIDDEN sis/brakes.py, and roles.py must not grow it back."""
+    import ast
+
+    from sis import brakes
+    from sis.paths import PROJECT_ROOT
+
+    assert classify("sis/brakes.py") is ChangeTier.FORBIDDEN
+    assert classify("sis/roles.py") is ChangeTier.STRICT
+    tree = ast.parse((PROJECT_ROOT / "sis" / "roles.py").read_text(encoding="utf-8"))
+    top_level = {node.name for node in tree.body
+                 if isinstance(node, ast.FunctionDef | ast.ClassDef)}
+    brake_names = {name for name, value in vars(brakes).items()
+                   if getattr(value, "__module__", None) == "sis.brakes"}
+    assert {"evaluate_brakes", "failure_weight", "streak_after", "within_budget"} <= brake_names
+    assert not top_level & brake_names, top_level & brake_names
+
+
+def test_brake_thresholds_are_human_only() -> None:
+    """The thresholds stay config keys (OMNI-87), FORBIDDEN in the operator UI;
+    config.py and config.yml are FORBIDDEN to the loop."""
+    from sis import config
+
+    keys = [key for key in config.SCHEMA if key.section == "brakes"]
+    assert keys
+    for key in keys:
+        assert key.tier is config.ConfigTier.FORBIDDEN, key
+    for path in ("sis/config.py", "config.yml"):
+        assert classify(path) is ChangeTier.FORBIDDEN, path
+
+
 def test_target_is_soft() -> None:
     assert classify("runtime/target.py") is ChangeTier.SOFT
 

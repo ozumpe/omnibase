@@ -48,6 +48,18 @@ def test_the_current_models_are_priced() -> None:
     assert price("claude-haiku-5-5") == (0.5, 2.5)
 
 
+def test_the_gemini_models_are_priced() -> None:
+    # OMNI-285: Google's paid-tier rates, $/MTok, checked 2026-12-18. Without a
+    # row the Gemini adapter is refused before any call (OMNI-275).
+    assert price("gemini-4-carbon") == (4.0, 20.0)
+    assert price("gemini-4-neon") == (3.0, 15.0)
+    assert price("gemini-4-hydrogen") == (1.5, 7.5)
+    # Two rates each: the higher one, so the spend cap never under-counts.
+    assert price("gemini-3.1-pro-preview") == (4.0, 18.0)   # prompts over 200K
+    assert price("gemini-3.8-flash") == (1.5, 7.5)          # from 2027-01-01
+    assert price("gemini-3-flash-preview") == (0.5, 3.0)
+
+
 def test_pricing_table_matches_published_rates() -> None:
     # L3: verified against published $/MTok on 2026-07-25. The loop prices its
     # spend with proposer.MODEL (claude-opus-4-8) — guard that one especially.
