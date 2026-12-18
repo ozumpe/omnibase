@@ -98,6 +98,9 @@ touch the code a rule is about. History (what changed when) belongs in
   (`trigger@window end`, `trigger_firings`), and a new process seeds the
   trigger with those on the same basis since the last futility reset. A new
   input or a reset makes a firing that still stands worth one more retrain.
+  Each tick whose reading differs from the last prints one `[loop]
+  model-error` line per trigger: the latest window's reason and how far its
+  streak got, MAE and skill only (OMNI-286).
   **The real sensor is `EIASensor`** (OMNI-33, `sis/adapters_real.py`): EIA's
   bulk file `PET.zip` (no key), five weekly series (PADD 5 gasoline stocks;
   California, Los Angeles, San Francisco and US retail prices) and, since

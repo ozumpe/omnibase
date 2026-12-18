@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-286 (L90): with `--loop-trigger model-error`, a tick that reads a
+  new window prints one `[loop] model-error <trigger> (window to <date>): …`
+  line per trigger, giving its reason and `k of N window(s) in a row` (or
+  `fired`), and a series shorter than one window says nothing was judged.
+  It prints only when the reading changes, and carries MAE and skill only.
 - OMNI-285: `sis/cost.py` prices six Gemini models (4 Carbon, 4 Neon,
   4 Hydrogen, 3.1 Pro preview, 3.8 Flash, 3 Flash preview), so the Gemini
   adapter can be used; each at its higher rate where Google lists two.

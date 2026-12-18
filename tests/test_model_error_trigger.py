@@ -226,5 +226,72 @@ def test_main_wires_the_trigger_the_config_names(monkeypatch: pytest.MonkeyPatch
     intake = main._intake({"Workspace": None}, "roman")
     assert intake.trigger() is None                    # no series: nothing to act on
     assert intake.after_cycle is not None
+    # OMNI-286: and the run log says so, rather than staying silent.
+    assert ("[loop] model-error: 0 week(s) in the series, fewer than one window of 4: "
+            "nothing judged") in printed
     assert any("model-error trigger on " in line and ": MAE budget 0.15" in line
                for line in printed)
+
+
+def _reported(series_per_tick: Sequence[Sequence[Step]], settings: Any) -> list[str]:
+    """The lines the trigger reports over one tick per series in *series_per_tick*."""
+    budget, floor, window = loop.model_error_rules(settings)
+    ticks = list(series_per_tick)
+    lines: list[str] = []
+    trigger = loop.model_error_trigger(lambda: ticks.pop(0), budget=budget, floor=floor,
+                                       window_weeks=window, title="Improve the predictor",
+                                       body="Make it better.", report=lines.append)
+    for _ in range(len(series_per_tick)):
+        trigger()
+    return lines
+
+
+def test_a_quiet_tick_says_what_it_read_and_how_far_each_streak_got() -> None:
+    """OMNI-286: a week with no breach left only 'stopped after 0 cycle(s)' in loop.log."""
+    healthy = _series([0.02] * 6, climatology=0.20)
+    lines = _reported([healthy], TIGHT)
+    assert len(lines) == 2, lines
+    budget, skill = lines
+    assert budget.startswith("[loop] model-error error_budget (window to 2026-02-09): ")
+    assert "MAE 0.02 over 2 scored week(s) is within the budget 0.1" in budget
+    assert budget.endswith("0 of 2 window(s) in a row")
+    assert skill.startswith("[loop] model-error skill_decay (window to 2026-02-09): ")
+    assert "at or above the floor" in skill and skill.endswith("0 of 2 window(s) in a row")
+    # Error and skill only: the prices the errors come from never reach the log.
+    assert not any("5.0" in line or "5.02" in line for line in lines)
+
+
+def test_a_breach_part_way_through_its_streak_says_so() -> None:
+    lines = _reported([_series([0.02] * 4 + [0.25] * 2)], TIGHT)
+    # Windows slide a week at a time, so the latest one shares a week with the
+    # window the streak counted: it holds the streak rather than adding to it.
+    assert "is above the budget 0.1" in lines[0]
+    assert lines[0].endswith("still 1 of 2 window(s) in a row")
+
+
+def test_a_series_shorter_than_one_window_says_nothing_was_judged() -> None:
+    lines = _reported([_series([0.02])], LOOSE)
+    assert lines == ["[loop] model-error: 1 week(s) in the series, fewer than one window "
+                     "of 4: nothing judged"]
+
+
+def test_the_same_reading_is_reported_once_not_every_tick() -> None:
+    healthy = _series([0.02] * 6)
+    grown = _series([0.02] * 7)
+    lines = _reported([healthy, healthy, healthy, grown], TIGHT)
+    assert len(lines) == 4                   # the first reading, then the new window's
+    assert "(window to 2026-02-09)" in lines[0] and "(window to 2026-02-16)" in lines[2]
+
+
+def test_a_firing_already_acted_on_says_so() -> None:
+    budget, floor, window = loop.model_error_rules(TIGHT)
+    decisions = model_error.replay(SUSTAINED[:8], budget, floor, window_weeks=window)
+    fired = decisions[-1][0]
+    assert fired.fire
+    new = loop.model_error_reading(decisions, budget=budget, floor=floor,
+                                   window_weeks=window, weeks=8, through=None)
+    old = loop.model_error_reading(decisions, budget=budget, floor=floor,
+                                   window_weeks=window, weeks=8, through=None,
+                                   acted=[loop.firing_key(fired)])
+    assert new[0].endswith(": fired") and old[0].endswith(": fired, acted on already")
+    assert new[0].startswith("[loop] model-error error_budget: MAE 0.25")
