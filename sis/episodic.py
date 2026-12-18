@@ -350,7 +350,13 @@ class JsonlEpisodicStore:
         with open(self._lock_path, "a", encoding="utf-8") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
             blob = self._read_blob() if self._state_path.exists() else {}
-            if superseded(blob.get(key), value):
+            saved = blob.get(key)
+            if saved is not None and not isinstance(saved, dict):
+                # What load_state refuses, a save does not replace (OMNI-300).
+                raise StateUnreadable(
+                    f"{self._state_path}: state for {key!r} is a {type(saved).__name__}, "
+                    "not an object; not overwritten")
+            if superseded(saved, value):
                 return False
             blob[key] = value
             write_text_atomic(self._state_path, json.dumps(blob, indent=2))
@@ -449,6 +455,17 @@ assert tuple(_DUCK_SCORED_TYPES) == _SCORED_FIELDS, "DuckDB schema drifted from 
 _LOCK_WAIT_S = 10.0
 
 
+def _parsed_state(raw: Any, key: str) -> dict[str, Any]:
+    """A DuckDB ``kv_state`` value as an object, or :class:`StateUnreadable`."""
+    try:
+        parsed: Any = json.loads(raw)
+    except (json.JSONDecodeError, TypeError) as exc:
+        raise StateUnreadable(f"duckdb kv_state[{key!r}]: {exc}") from exc
+    if not isinstance(parsed, dict):
+        raise StateUnreadable(f"duckdb kv_state[{key!r}]: not an object")
+    return parsed
+
+
 class DuckDBEpisodicStore:
     """Embedded analytical store.
 
@@ -496,6 +513,10 @@ class DuckDBEpisodicStore:
         # `contract`). No-op for columns already there.
         for name, dtype in _DUCK_TYPES.items():
             con.execute(f"ALTER TABLE episodes ADD COLUMN IF NOT EXISTS {name} {dtype}")
+        # The order records were written in, which ``ts`` alone cannot keep when
+        # two share it (OMNI-300). Rows from before it have none, and come
+        # first among their equals, in storage order.
+        con.execute("ALTER TABLE episodes ADD COLUMN IF NOT EXISTS seq BIGINT")
         # Latest-wins key/value state (e.g. persisted CEO brake state, L9).
         con.execute(
             "CREATE TABLE IF NOT EXISTS kv_state (key VARCHAR PRIMARY KEY, value VARCHAR)")
@@ -513,14 +534,16 @@ class DuckDBEpisodicStore:
             cols = ", ".join(_FIELD_NAMES)
             placeholders = ", ".join("?" for _ in _FIELD_NAMES)
             con.execute(
-                f"INSERT INTO episodes ({cols}) VALUES ({placeholders})",
+                f"INSERT INTO episodes (seq, {cols}) "
+                f"SELECT (SELECT COALESCE(MAX(seq), -1) + 1 FROM episodes), {placeholders}",
                 [getattr(event, name) for name in _FIELD_NAMES],
             )
 
     def events(self) -> list[EpisodicEvent]:
         with self._connect() as con:
             cols = ", ".join(_FIELD_NAMES)
-            rows = con.execute(f"SELECT {cols} FROM episodes ORDER BY ts").fetchall()
+            rows = con.execute(
+                f"SELECT {cols} FROM episodes ORDER BY ts, seq NULLS FIRST, rowid").fetchall()
             return [EpisodicEvent(*row) for row in rows]
 
     def summary(self) -> dict[str, Any]:
@@ -536,7 +559,9 @@ class DuckDBEpisodicStore:
             try:
                 row = con.execute(
                     "SELECT value FROM kv_state WHERE key = ?", [key]).fetchone()
-                if row is not None and superseded(json.loads(row[0]), value):
+                # What load_state refuses, a save does not replace (OMNI-300).
+                saved = None if row is None else _parsed_state(row[0], key)
+                if superseded(saved, value):
                     con.execute("ROLLBACK")
                     return False
                 con.execute(
@@ -557,15 +582,7 @@ class DuckDBEpisodicStore:
         with self._connect() as con:
             row = con.execute(
                 "SELECT value FROM kv_state WHERE key = ?", [key]).fetchone()
-            if row is None:
-                return None
-            try:
-                parsed: Any = json.loads(row[0])
-            except (json.JSONDecodeError, TypeError) as exc:
-                raise StateUnreadable(f"duckdb kv_state[{key!r}]: {exc}") from exc
-            if not isinstance(parsed, dict):
-                raise StateUnreadable(f"duckdb kv_state[{key!r}]: not an object")
-            return parsed
+            return None if row is None else _parsed_state(row[0], key)
 
     def append_scored(self, rows: list[ScoredWeek]) -> None:
         if not rows:

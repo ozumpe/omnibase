@@ -53,6 +53,11 @@ release renames that heading to the new tag.
   saved CEO state, as the next CEO would on boot: `status` counts it as spent
   and as a failure, and a `reset-breaker` it saves is not undone by that
   charge. A `RuntimeError` from `ray.init` falls back to the saved state too.
+- OMNI-300 (M63): `save_state` refuses, with `StateUnreadable`, to replace a
+  key whose saved state `load_state` would refuse (not an object, or in
+  DuckDB not JSON), as it already did for an unreadable file. DuckDB's
+  `episodes` gets a `seq` column, so records sharing a timestamp come back in
+  the order written, as the jsonl store gives them.
 - OMNI-288..292 (H16..H20): five High fixes from the post-v0.11.0 review.
   `main.py --loop --loop-trigger model-error` now resolves the watched
   forecaster before `bootstrap()` (and refuses an explicit non-forecasting

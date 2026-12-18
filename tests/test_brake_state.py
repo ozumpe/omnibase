@@ -101,6 +101,35 @@ def test_a_save_never_overwrites_state_it_could_not_read(tmp_path: Path) -> None
     assert state.read_text(encoding="utf-8") == '{"ceo": {"spent_usd": 3.2'
 
 
+def test_a_save_never_overwrites_a_key_it_could_not_read(tmp_path: Path) -> None:
+    # OMNI-300 (M63): the file parsed, but the key's own state was not an
+    # object. load_state refused it, and save_state replaced it all the same.
+    store, state = _store(tmp_path)
+    state.write_text('{"ceo": "a string", "other": {"x": 1}}', encoding="utf-8")
+    with pytest.raises(StateUnreadable):
+        store.save_state("ceo", {"spent_usd": 0.0})
+    assert json.loads(state.read_text(encoding="utf-8"))["ceo"] == "a string"
+    assert store.save_state("other", {"x": 2})          # other keys still save
+
+
+@pytest.mark.parametrize("raw", ['{"spent_usd": 3.2', '"a string"', "[1, 2]"])
+def test_duckdb_never_overwrites_state_it_could_not_read(tmp_path: Path, raw: str) -> None:
+    duckdb = pytest.importorskip("duckdb")
+    from sis.episodic import DuckDBEpisodicStore
+
+    path = tmp_path / "ep.duckdb"
+    store = DuckDBEpisodicStore(path)
+    assert store.save_state("ceo", {"spent_usd": 1.0})
+    with duckdb.connect(str(path)) as con:
+        con.execute("UPDATE kv_state SET value = ? WHERE key = 'ceo'", [raw])
+    with pytest.raises(StateUnreadable):
+        store.load_state("ceo")
+    with pytest.raises(StateUnreadable):
+        store.save_state("ceo", {"spent_usd": 0.0})
+    with duckdb.connect(str(path)) as con:
+        assert con.execute("SELECT value FROM kv_state WHERE key = 'ceo'").fetchone() == (raw,)
+
+
 def test_an_interrupted_save_keeps_the_previous_state(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

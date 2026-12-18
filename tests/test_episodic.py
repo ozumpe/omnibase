@@ -309,3 +309,25 @@ def test_a_second_process_can_use_the_duckdb_store_beside_a_running_one(
     assert other.returncode == 0, other.stderr[-600:]
     assert "'version': 1" in other.stdout
     assert held.load_state("admin") == {"version": 1}
+
+
+def test_duckdb_events_sharing_a_timestamp_come_back_in_the_order_written(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-300 (M63): ordered by ts alone, records written in the same instant
+    # (a retrain's start and its cycle, a batch replayed by one clock) came
+    # back in whatever order DuckDB chose. The jsonl store keeps file order.
+    pytest.importorskip("duckdb")
+    store = DuckDBEpisodicStore(tmp_path / "ep.duckdb")
+    ts = "2026-12-18T00:00:00+00:00"
+    ids = [f"c{n:02d}" for n in range(40)]
+    import random
+
+    for cycle in random.Random(7).sample(ids, len(ids)):
+        store.append(EpisodicEvent(cycle_id=cycle, ts=ts, outcome="no_change"))
+    written = [e.cycle_id for e in store.events()]
+    again = [e.cycle_id for e in DuckDBEpisodicStore(tmp_path / "ep.duckdb").events()]
+    jsonl = JsonlEpisodicStore(tmp_path / "ep.jsonl")
+    for cycle in written:
+        jsonl.append(EpisodicEvent(cycle_id=cycle, ts=ts, outcome="no_change"))
+    assert written == again == [e.cycle_id for e in jsonl.events()]
+    assert written == random.Random(7).sample(ids, len(ids))
+
