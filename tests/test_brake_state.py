@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from sis import admin, config, org
+from sis import admin, brakes, config, org
 from sis.atomic import write_text_atomic
 from sis.brakes import brake_persistence_problem, ensure_brake_persistence, unreadable_brake_state
 from sis.episodic import JsonlEpisodicStore, StateUnreadable
@@ -389,3 +389,58 @@ def test_a_running_loop_that_cannot_be_reached_is_not_edited_around(
         assert admin.main(["reset-breaker", "--reason", _REASON]) == 2
     assert "another loop is running" in capsys.readouterr().err
     assert no_loop.load_state("ceo") == _SAVED
+
+
+# --- OMNI-301 (M64): a cycle that never reported, seen with no loop running ------
+
+_CRASHED: dict[str, Any] = {**_RUNNING, "reserved_usd": 0.5, "version": 7, "lineage": "abc"}
+
+
+def test_offline_status_counts_a_reservation_no_cycle_reported_on(
+    no_loop: JsonlEpisodicStore, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # The loop died mid-cycle: the next CEO charges the reservation and counts
+    # a failure on boot. Offline status used to show the spend without it.
+    assert no_loop.save_state("ceo", {**_CRASHED, "version": 9})
+    assert admin.main(["status"]) == 0
+    out = capsys.readouterr().out
+    assert "spent $0.9000" in out and "failure streak 2" in out
+    assert "never reported" in out
+
+
+def test_an_offline_reset_is_not_undone_by_the_next_boot(
+    no_loop: JsonlEpisodicStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Threshold 2: the unreported cycle's failure is the one that trips it.
+    monkeypatch.setenv("SIS_BREAKER_THRESHOLD", "2")
+    tripped = {**_CRASHED, "version": 9, "tripped": True,
+               "trip_reason": "consecutive failure threshold"}
+    assert no_loop.save_state("ceo", tripped)
+    assert admin.main(["reset-breaker", "--reason", _REASON]) == 0
+    saved = no_loop.load_state("ceo")
+    assert saved is not None
+    assert saved["reserved_usd"] == 0.0 and saved["spent_usd"] == pytest.approx(0.9)
+    assert saved["tripped"] is False and saved["consecutive_failures"] == 0.0
+    # What the next CEO boots with is already settled: nothing is charged again.
+    assert brakes.settle_saved(saved, brakes.ceo_config_from_env()) == saved
+
+
+def test_an_unreported_cycle_can_trip_a_brake_offline() -> None:
+    cfg = brakes.CEOConfig(budget_usd=0.8, breaker_threshold=5)
+    after = brakes.settle_saved(_CRASHED, cfg)
+    assert after["tripped"] is True and after["trip_reason"] == "hard spend cap exceeded"
+    assert after["version"] == 8 and after["lineage"] == "abc"
+    assert brakes.settle_saved(_RUNNING, cfg) == _RUNNING      # nothing reserved
+
+
+def test_ray_refusing_to_connect_falls_back_to_the_saved_state(
+    no_loop: JsonlEpisodicStore, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import ray
+
+    def refused(*_a: object, **_k: object) -> None:
+        raise RuntimeError("Could not find any running Ray instance")
+
+    monkeypatch.setattr(ray, "init", refused)
+    assert admin.main(["status"]) == 0
+

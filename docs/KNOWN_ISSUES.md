@@ -54,18 +54,10 @@ None open.
   catch-up-skipped weeks toward `brakes.holdout_rotation_min_weeks` and shifts
   `held_out_from` on later `--training` rebuilds *(found 2026-12-17 by the
   post-v0.11.0 review)*.
-- [OMNI-299] **M62** — `holdout.judged_holdout` misses seven post-backtest
-  `harness:` reasons that omit the word `"gate"`, and `futility.judge` resets
-  the retrain streak on natural market-noise dips after unmerged retrains
-  *(found 2026-12-17 by the post-v0.11.0 review)*.
 - [OMNI-300] **M63** — `EpisodicStore.save_state` overwrites corrupt non-dict
   state (and raises raw JSON errors in DuckDB instead of `StateUnreadable`),
   and `DuckDBEpisodicStore.events()` orders by `ts` without a `seq` tie-breaker
   *(found 2026-12-17 by the post-v0.11.0 review)*.
-- [OMNI-301] **M64** — `sis.admin` offline mode ignores unsettled `reserved_usd`
-  in saved CEO state (under-reporting spend/streak and allowing post-reset
-  re-trips on next boot) and crashes on `RuntimeError` from
-  `ray.init(address="auto")` *(found 2026-12-17 by the post-v0.11.0 review)*.
 - [OMNI-302] **M65** — Operator UI `build_config_panel` never refreshes its
   `views` baseline after saving (blocking subsequent `soft_` saves or reverts
   in the same session), and `operator.save_edits` has no file lock *(found
@@ -261,6 +253,7 @@ None open.
 - [OMNI-296] **M59 — The refinery-outage flags skipped the two weeks across each daylight-saving change, and a flag stayed set after EIA blanked its utilisation**
 - [OMNI-297] **M60 — The training split's declaration check refused a sound split or let one reach past the first held-out question, and loading did not refuse a licensed series**
 - [OMNI-299] **M62 — Benchmark and SLO harness faults that named no gate were left out of the holdout count, and a market dip after a rejected retrain reset the futility streak**
+- [OMNI-301] **M64 — With no loop running, `sis.admin` ignored a reservation no cycle reported on, so status under-reported spend and the next boot undid a reset; it also crashed when Ray raised `RuntimeError`**
 - [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
@@ -550,7 +543,6 @@ None open.
 [OMNI-296]: https://olafzumpe.atlassian.net/browse/OMNI-296
 [OMNI-297]: https://olafzumpe.atlassian.net/browse/OMNI-297
 [OMNI-298]: https://olafzumpe.atlassian.net/browse/OMNI-298
-[OMNI-299]: https://olafzumpe.atlassian.net/browse/OMNI-299
 [OMNI-300]: https://olafzumpe.atlassian.net/browse/OMNI-300
 [OMNI-301]: https://olafzumpe.atlassian.net/browse/OMNI-301
 [OMNI-302]: https://olafzumpe.atlassian.net/browse/OMNI-302

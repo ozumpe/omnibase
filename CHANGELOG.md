@@ -48,6 +48,11 @@ release renames that heading to the new tag.
   version it started from (`trigger_predictor`); one whose error after was
   measured on that same version (rejected, or not merged yet) counts as no
   cut in error, so a market dip no longer resets the streak.
+- OMNI-301 (M64): with no loop running, `sis.admin` settles a reservation no
+  cycle reported on (`brakes.settle_saved`) before it shows or changes the
+  saved CEO state, as the next CEO would on boot: `status` counts it as spent
+  and as a failure, and a `reset-breaker` it saves is not undone by that
+  charge. A `RuntimeError` from `ray.init` falls back to the saved state too.
 - OMNI-288..292 (H16..H20): five High fixes from the post-v0.11.0 review.
   `main.py --loop --loop-trigger model-error` now resolves the watched
   forecaster before `bootstrap()` (and refuses an explicit non-forecasting

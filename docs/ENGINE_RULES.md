@@ -882,6 +882,8 @@ touch the code a rule is about. History (what changed when) belongs in
 - Operate a running loop: `poetry run python -m sis.admin status|pause|resume|reset-breaker
   --reason "..."` (OMNI-61) — acts on the live CEO, audited to
   `runtime/operator_audit.jsonl`. `pause` idles the loop without tripping anything.
+  With no loop running it changes the saved state instead, after settling a
+  reservation no cycle reported on as the next CEO would (OMNI-301).
 - Docker sandbox image: `docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .`
   It installs the gate tools (mypy, pytest and what they need; not hypothesis,
   whose invariant harness runs on the host since OMNI-146) from
