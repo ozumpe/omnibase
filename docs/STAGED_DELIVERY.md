@@ -164,9 +164,11 @@ Both must approve.
     (`review.SAFE_MODULES`: `math`, `itertools`, `collections`, `datetime`,
     …), no call to `open`, `exec`, `eval`, `__import__` and the like, and no
     indirect way to a builtin (`__builtins__`, a dunder attribute such as
-    `__globals__` or `__subclasses__`, `getattr` with a computed or dunder
-    name, `setattr`). An allowlist, because a denylist misses whatever it
-    forgot to name.
+    `__globals__` or `__subclasses__`, a dunder spelled in a string even when
+    built from constant pieces, `getattr` with a computed or dunder name,
+    `setattr`, `string.Formatter`, a module reached through another
+    module such as `re.enum.bltns`). An allowlist, because a denylist misses
+    whatever it forgot to name.
 
   The sandbox stops such code at run time; the rules stop it reaching a
   human's queue, and no model's answer overrides them. A rule finding

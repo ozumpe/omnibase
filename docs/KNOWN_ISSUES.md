@@ -20,11 +20,6 @@ None open.
 
 ## Low
 
-- [OMNI-304] **L92** — `sis/review.py` static AST hygiene rules miss `locals()`
-  with concatenated dunder literals, `string.Formatter().get_field(...)`, and
-  five 2-hop stdlib foreign module re-exports (all contained at runtime by
-  Docker), and `parse_reply` uses a greedy `\{.*\}` regex *(found 2026-12-17 by
-  the post-v0.11.0 review)*.
 - [OMNI-306] **L94** — `GeminiClient.count_input` and
   `AnthropicClient.converse` send empty `tools: []` when no tools are supplied
   *(found 2026-12-17 by the post-v0.11.0 review)*.
@@ -110,6 +105,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-304] **L92** — the review rules missed `locals()`, dunders built from constant pieces, `string.Formatter` and modules reached through two allowlisted modules, and `parse_reply` read braces in prose as part of the answer; all are now findings, and each JSON object is tried in turn
 - [OMNI-305] **L93** — a promotion that replaced a contract's episodes (a rotation) left the superseded episode files under `specs/<name>/`, and staging over a symlink named for the contract failed; superseded episodes are now removed and the symlink is replaced
 - [OMNI-308] **L96** — a gate's harness that ended on a worker timeout or crash (`os._exit`, which runs no atexit hook) left every worker it had opened, the backtest's incumbent too, and their `/tmp/sis-worker-*` directories behind; `_end` now closes them first
 - [OMNI-286] **L90** — a model-error trigger that did not fire left no reading in the run log; each tick that reads a new window now prints each trigger's reason and how far its streak got (MAE and skill only)

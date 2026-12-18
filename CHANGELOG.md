@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-304 (L92): the agent's review rules find `locals()`, a dunder built
+  from constant pieces (`'__' + 'class' + '__'`, `'_' * 2`, `''.join`,
+  f-strings), `string.Formatter`, and a module reached through other modules
+  (`re.enum.bltns`, `collections.abc.sys`, `from re import enum`). The
+  reviewer's reply is read object by object, so braces in its prose no longer
+  hide the answer, and two different answers are not an approval.
 - OMNI-305 (L93): a promotion that brings episodes (a rotation, a rebuild)
   removes the episode files under `specs/<name>/backtests/` and
   `private/backtests/` that it does not name; one that brings none (a
