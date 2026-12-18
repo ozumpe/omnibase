@@ -52,6 +52,23 @@ None open.
   Its cycles run real benchmarks, so since OMNI-141 it is marked `timing`
   and runs serially, which should remove that cause if it is the one.
   Next time it fails, keep the assertion's `reason` before changing anything.
+- [OMNI-286] **L90** — A model-error trigger that does not fire leaves no
+  reading in the run log *(found 2026-12-18 by the OMNI-234 review of the
+  weekly AWS runs)*. A week with no breach ends with only `stopped after 0
+  cycle(s): no further work`: neither `loop.log` nor `run.json` says the
+  latest window's MAE and skill, the budget and floor, or how far each streak
+  got, so each review recomputes them by hand. Fix: print each trigger's
+  latest `Decision.reason` and streak on a tick that starts nothing (MAE and
+  skill only, no prices).
+- [OMNI-287] **L91** — A retrain still open when the weekly box run ends is
+  dropped *(found 2026-12-18 by the OMNI-234 review, from the code; no box
+  run has retrained yet)*. `RetrainBrake.resume` (OMNI-256) keeps the open
+  retrain in memory only. When the run ends at `--loop-max-cycles`, the spend
+  cap, the runner's time limit or a PR hold, the box is destroyed; the
+  firing is already recorded as acted on (OMNI-252), so the next box starts
+  nothing and the trigger fires again only after two new breaching windows
+  (about 8 weeks). Fix: persist the open retrain, or page and leave the
+  firing unacted.
 
 ## Won't fix
 
@@ -447,3 +464,5 @@ None open.
 [OMNI-281]: https://olafzumpe.atlassian.net/browse/OMNI-281
 [OMNI-282]: https://olafzumpe.atlassian.net/browse/OMNI-282
 [OMNI-284]: https://olafzumpe.atlassian.net/browse/OMNI-284
+[OMNI-286]: https://olafzumpe.atlassian.net/browse/OMNI-286
+[OMNI-287]: https://olafzumpe.atlassian.net/browse/OMNI-287
