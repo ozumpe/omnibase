@@ -189,7 +189,7 @@ class BacktestSkill:
 
 def check_skill(
     skill: BacktestSkill | None, backtests: tuple[Backtest, ...], *, contract: str,
-    has_oracle: bool,
+    has_oracle: bool, min_holdout: int = 1,
 ) -> None:
     """Refuse a skill check that could never judge anything, at declaration."""
     if skill is None:
@@ -198,9 +198,13 @@ def check_skill(
         raise ValueError(f"contract {contract!r}: its skill check names baseline "
                          f"{skill.baseline!r}, which is resolved in the contract's oracle "
                          "module, but it has none")
-    if not holdout(backtests):
+    held = holdout(backtests)
+    if not held:
         raise ValueError(f"contract {contract!r}: a skill check is judged on the held-out "
                          "backtests, and it declares none")
+    if len(held) < min_holdout:
+        raise ValueError(f"contract {contract!r}: a stochastic skill check needs at least "
+                         f"{min_holdout} held-out backtests, got {len(held)}")
 
 
 def sha256_hex(data: bytes | str) -> str:
@@ -854,6 +858,8 @@ def _stochastic_script(
             except Exception as exc:
                 _no_incumbent(f"its worker did not start ({{type(exc).__name__}})")
 
+        cand_worker = getattr(cand, "_sis_worker", None)
+        cand_sw = getattr(cand, "sandbox_worker", None)
         entry_fn = getattr(cand, {entry!r}, None)
         if not callable(entry_fn):
             print("NOENTRY", {entry!r})
@@ -881,21 +887,54 @@ def _stochastic_script(
                                            "comparator": "crps", "detail": detail}}))
             sys.exit({EXIT_MISMATCH})
 
-        def _sample(args, seed, shown, split, redact):
+        def _check_value(raw, shown, split, redact):
             try:
-                value = canon.canonical(entry_fn(*copy.deepcopy(args), seed=seed))
+                value = canon.canonical(raw)
             except canon.NotPlainError as exc:
                 _mismatch(shown, split, "a sample is not a plain builtin value" +
                           (" (held out: no detail shown)" if redact else f" ({{exc}})"))
-            except canon.CandidateRaised as exc:
-                _mismatch(shown, split, "the candidate raised" +
-                          (" (held out: no message shown)" if redact else f": {{exc}}"))
             if not _number(value):
                 _mismatch(shown, split, "a sampled forecast is numbers, and a sample is not one")
             return float(value)
 
+        def _sample(args, seed, shown, split, redact):
+            try:
+                raw = entry_fn(*copy.deepcopy(args), seed=seed)
+            except canon.CandidateRaised as exc:
+                _mismatch(shown, split, "the candidate raised" +
+                          (" (held out: no message shown)" if redact else f": {{exc}}"))
+            return _check_value(raw, shown, split, redact)
+
+        def _sample_batch(args, batch_seeds, shown, split, redact):
+            if cand_worker is None or cand_sw is None:
+                return [_sample(args, seed, shown, split, redact) for seed in batch_seeds]
+            try:
+                replies = cand_worker.call(
+                    [args for _ in batch_seeds], fn={entry!r},
+                    kwargs=[{{"seed": s}} for s in batch_seeds],
+                ).results
+            except cand_sw.WorkerTimeout as exc:
+                if inc:
+                    inc.close()
+                cand_sw._end(cand_sw.PROXY_EXIT_TIMEOUT, f"{{{entry!r}}}(): {{exc}}")
+            except cand_sw.WorkerError as exc:
+                _mismatch(shown, split, "the candidate raised" +
+                          (" (held out: no message shown)" if redact else f": {{exc}}"))
+            out = []
+            for reply in replies:
+                if not reply.ok:
+                    _mismatch(shown, split, "the candidate raised" +
+                              (" (held out: no message shown)" if redact
+                               else f": {{reply.error or 'the candidate call failed'}}"))
+                out.append(_check_value(reply.value, shown, split, redact))
+            return out
+
         cand_scores, base_scores, inc_scores = [], [], []
         varied = False
+        holdout_seen = False
+        holdout_varied = False
+        check_idx = len(seeds) // 2
+        batch_seeds = [*seeds, seeds[check_idx], seeds[0]]
         # TRAIN episodes before HOLDOUT ones, as in the deterministic script (OMNI-290).
         ordered_plan = sorted({plan!r}, key=lambda item: item.get("split") == "holdout")
         touched_holdout = False
@@ -903,6 +942,7 @@ def _stochastic_script(
         for bt in ordered_plan:
             if bt["split"] == "holdout":
                 touched_holdout = True
+                holdout_seen = True
             try:
                 with open(bt["fixture"], encoding="utf-8") as fh:
                     fixture = json.load(fh)
@@ -916,15 +956,18 @@ def _stochastic_script(
             shown = bt["name"] if not redact else "a held-out episode"
             scoring_here = skill is not None and bt["split"] == "holdout"
             base_args = copy.deepcopy(args) if scoring_here else None
-            inc_args = copy.deepcopy(args) if scoring_here and inc is not None else None
+            inc_args = args if scoring_here and inc is not None else None
 
-            samples = [_sample(args, seed, shown, bt["split"], redact) for seed in seeds]
-            if _sample(args, seeds[0], shown, bt["split"], redact) != samples[0]:
+            drawn = _sample_batch(args, batch_seeds, shown, bt["split"], redact)
+            samples = drawn[:len(seeds)]
+            if drawn[len(seeds)] != samples[check_idx] or drawn[len(seeds) + 1] != samples[0]:
                 print("NOTREPRODUCIBLE", json.dumps({{"backtest": shown,
                                                       "split": bt["split"]}}))
                 sys.exit({EXIT_NOT_REPRODUCIBLE})
             if len(set(samples)) > 1:
                 varied = True
+                if bt["split"] == "holdout":
+                    holdout_varied = True
             if not scoring_here:
                 continue
             if not _number(expected):
@@ -933,14 +976,21 @@ def _stochastic_script(
             base = canon.canonical(baseline_fn(*base_args))
             if _number(base):
                 base_samples = [float(base)]
-            elif isinstance(base, list) and base and all(_number(v) for v in base):
+            elif isinstance(base, (list, tuple)) and base and all(_number(v) for v in base):
                 base_samples = [float(v) for v in base]
             else:
                 print("NOBASELINE", skill["baseline"],
-                      "returned something other than a number or a list of numbers")
+                      "returned something other than a number or a sequence of numbers")
                 sys.exit({EXIT_NO_BASELINE})
-            cand_scores.append(scoring.crps(samples, expected))
-            base_scores.append(scoring.crps(base_samples, expected))
+            cand_score = scoring.crps(samples, expected)
+            if not math.isfinite(cand_score):
+                _mismatch(shown, bt["split"], "candidate forecast score overflowed")
+            base_score = scoring.crps(base_samples, expected)
+            if not math.isfinite(base_score):
+                print("NOBASELINE", skill["baseline"], "forecast score overflowed")
+                sys.exit({EXIT_NO_BASELINE})
+            cand_scores.append(cand_score)
+            base_scores.append(base_score)
             if inc is not None:
                 inc_samples = None
                 if inc:
@@ -948,7 +998,7 @@ def _stochastic_script(
                         _no_incumbent("it ran out of time")
                     _inc_t0 = _time.monotonic()
                     try:
-                        replies = inc.call([copy.deepcopy(inc_args) for _ in seeds],
+                        replies = inc.call([inc_args for _ in seeds],
                                            kwargs=[{{"seed": s}} for s in seeds],
                                            timeout_s=inc_remaining).results
                     except Exception as exc:
@@ -957,11 +1007,13 @@ def _stochastic_script(
                     values = [canon.canonical(r.value) if r.ok else None for r in replies]
                     if values and all(_number(v) for v in values):
                         inc_samples = [float(v) for v in values]
-                if inc_samples is None:
-                    inc_samples = base_samples
-                inc_scores.append(scoring.crps(inc_samples, expected))
+                inc_score = (scoring.crps(inc_samples, expected)
+                             if inc_samples is not None else None)
+                if inc_score is None or not math.isfinite(inc_score):
+                    inc_score = base_score
+                inc_scores.append(inc_score)
 
-        if not varied:
+        if not (holdout_varied if holdout_seen else varied):
             print("IGNORESSEED", json.dumps({{"runs": len(seeds)}}))
             sys.exit({EXIT_IGNORES_SEED})
 
@@ -969,6 +1021,10 @@ def _stochastic_script(
             # Neither score is said: both are measured on held-out answers (M31).
             versus = scoring.paired_comparison(cand_scores, base_scores,
                                                margin=skill["margin"])
+            if versus.verdict is scoring.ComparisonVerdict.UNMEASURABLE:
+                print("NOBASELINE", skill["baseline"],
+                      "cannot be compared (unmeasurable: too few episodes or zero baseline error)")
+                sys.exit({EXIT_NO_BASELINE})
             if versus.verdict is not scoring.ComparisonVerdict.ACCEPT:
                 print("NOSKILL", json.dumps({{
                     "baseline": skill["baseline"],

@@ -57,7 +57,9 @@ _BASELINES = (
     "def far(n):\n    return float(n)\n"
     f"_R = {_TABLE}\n"
     "def near(n):\n    return _R[n] + 0.05\n"
+    "def exact(n):\n    return _R[n]\n"
     "def spread(n):\n    return [float(n) - 1.0, float(n), float(n) + 1.0]\n"
+    "def tuple_spread(n):\n    return (float(n) - 1.0, float(n), float(n) + 1.0)\n"
     "def words(n):\n    return 'twelve'\n"
 )
 
@@ -190,6 +192,46 @@ def test_a_calibrated_sampler_beats_a_far_baseline(tmp_path: pathlib.Path) -> No
 
 def test_a_baseline_may_answer_with_samples_of_its_own(tmp_path: pathlib.Path) -> None:
     assert _gate(tmp_path, _SHARP, baseline="spread") is None
+    assert _gate(tmp_path, _SHARP, baseline="tuple_spread") is None
+
+
+def test_a_stochastic_skill_check_requires_at_least_two_held_out_episodes(
+    tmp_path: pathlib.Path,
+) -> None:
+    # OMNI-313 follow-up: paired_comparison needs MIN_QUESTIONS (2) episodes;
+    # a 1-episode stochastic skill check is refused at declaration, not at runtime.
+    one = _episodes(tmp_path)[:1]
+    with pytest.raises(ValueError, match="at least 2 held-out"):
+        replace(default_contract(), determinism=Determinism.STOCHASTIC,
+                backtests=one, skill=BacktestSkill(baseline="far", margin=0.1))
+    with pytest.raises(ValueError, match="at least 2 held-out"):
+        replace(ROMAN, determinism=Determinism.STOCHASTIC,
+                oracle_path=default_contract().oracle_path,
+                backtests=one, skill=BacktestSkill(baseline="far", margin=0.1))
+
+
+def test_a_zero_error_baseline_is_unmeasurable_and_reported_as_harness(
+    tmp_path: pathlib.Path,
+) -> None:
+    result = _gate(tmp_path, _SHARP, baseline="exact")
+    assert result is not None and result.reason.startswith("harness:")
+
+
+@pytest.mark.parametrize("candidate", [
+    "def sum_of_divisors(n, seed=0):\n    return 1e308 if seed % 2 else -1e308\n",
+    "def sum_of_divisors(n, seed=0):\n    return -1e308 if seed % 2 else 1e308\n",
+    "def sum_of_divisors(n, seed=0):\n    return 1e308 if seed % 2 else 1e307\n",
+    "def sum_of_divisors(n, seed=0):\n"
+    "    return (-1.5e308, -1e308, 1.5e308)[seed % 3]\n",
+])
+def test_extreme_finite_samples_never_score_zero_or_crash_as_harness(
+    tmp_path: pathlib.Path, candidate: str,
+) -> None:
+    # OMNI-312/313 follow-up: [-1e308, 1e308] must not exploit CRPS into 0.0,
+    # and an overflowing CRPS must reject the candidate (never harness crash).
+    result = _gate(tmp_path, candidate)
+    assert result is not None and not result.passed
+    assert gate_from_reason(result.reason) == "backtest", result.reason
 
 
 def test_a_sampler_without_a_skill_check_passes_on_reproducibility_alone(
@@ -214,6 +256,7 @@ def test_a_candidate_that_ignores_its_seed_is_rejected(tmp_path: pathlib.Path) -
     assert result is not None and not result.passed
     assert "ignores its seed" in result.reason
     assert gate_from_reason(result.reason) == "backtest"
+    assert result.seed == 7
 
 
 def test_a_candidate_not_reproducible_under_its_seed_is_rejected(tmp_path: pathlib.Path) -> None:
@@ -221,7 +264,55 @@ def test_a_candidate_not_reproducible_under_its_seed_is_rejected(tmp_path: pathl
     assert result is not None and not result.passed
     assert "not reproducible under its seed" in result.reason
     assert gate_from_reason(result.reason) == "backtest"
+    assert result.seed == 7
     _held_out_values_absent(result.reason)
+
+
+def test_a_mod_n_cycling_candidate_is_rejected_as_not_reproducible(tmp_path: pathlib.Path) -> None:
+    # OMNI-313 follow-up: cycling call_count % N reproduces seeds[0] on call N
+    # if only seeds[0] is re-asked after N calls; re-asking a non-zero seed first
+    # catches period-N cycling.
+    cycler = (
+        f"_R = {_TABLE}\n"
+        "_COUNT = 0\n\n"
+        "def sum_of_divisors(n, seed=0):\n"
+        "    global _COUNT\n"
+        "    value = _R[n] + (_COUNT % 8) * 0.05\n"
+        "    _COUNT += 1\n"
+        "    return value\n"
+    )
+    result = _gate(tmp_path, cycler)
+    assert result is not None and not result.passed
+    assert "not reproducible under its seed" in result.reason
+    assert gate_from_reason(result.reason) == "backtest"
+    assert result.seed == 7
+
+
+def test_varying_only_on_train_episodes_is_rejected_as_ignoring_seed(
+    tmp_path: pathlib.Path,
+) -> None:
+    # OMNI-313 follow-up: varying on a TRAIN episode must not mask a candidate
+    # that returns a deterministic constant on every HOLDOUT episode.
+    train_ep = Backtest(
+        name="train-only",
+        fixture=_write(tmp_path / "ftrain100.json", {"args": [100]}),
+        expect=_write(tmp_path / "etrain100.json", {"value": 100.5}),
+        split=Split.TRAIN,
+    )
+    cheater = (
+        "import random\n\n"
+        f"_R = {_TABLE}\n\n"
+        "def sum_of_divisors(n, seed=0):\n"
+        "    if n == 100:\n"
+        "        return 100.5 + random.Random(seed).gauss(0.0, 0.2)\n"
+        "    return _R[n]\n"
+    )
+    spec = _spec(tmp_path)
+    spec = replace(spec, backtests=spec.backtests + (train_ep,))
+    result = gauntlet._gate_backtest(_ctx(tmp_path, spec, cheater))
+    assert result is not None and not result.passed
+    assert "ignores its seed" in result.reason
+    assert gate_from_reason(result.reason) == "backtest"
 
 
 @pytest.mark.parametrize("candidate", [_WORDS, _RAISES])
@@ -266,11 +357,28 @@ def test_a_retrain_equal_to_the_merged_model_loses_the_tie(tmp_path: pathlib.Pat
     assert result is not None and "did not beat the merged model" in result.reason
 
 
-@pytest.mark.parametrize("incumbent", [_RAISES, "def other(n):\n    return n\n"])
+@pytest.mark.parametrize("incumbent", [
+    _RAISES,
+    "def other(n):\n    return n\n",
+    "def sum_of_divisors(n, seed=0):\n    return 1e308 if seed % 2 else -1e308\n",
+    "def sum_of_divisors(n, seed=0):\n"
+    "    return (-1.5e308, -1e308, 1.5e308)[seed % 3]\n",
+])
 def test_a_broken_merged_model_is_scored_as_the_baseline(
     tmp_path: pathlib.Path, incumbent: str,
 ) -> None:
     assert _gate(tmp_path, _SHARP, incumbent=incumbent) is None
+
+
+def test_a_stochastic_merged_model_that_times_out_judges_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    slow = "import time\n\ndef sum_of_divisors(n, seed=0):\n    time.sleep(60)\n    return 1.0\n"
+    monkeypatch.setattr(gauntlet, "_timeout_seconds", lambda: 2.0)
+    result = _gate(tmp_path, _SHARP, incumbent=slow)
+    assert result is not None and not result.passed
+    assert result.reason.startswith("harness: the merged model"), result.reason
+    assert gate_from_reason(result.reason) == "harness"
 
 
 def test_scoring_is_copied_into_the_exam_not_imported_from_the_repo() -> None:

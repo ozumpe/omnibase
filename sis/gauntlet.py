@@ -767,7 +767,7 @@ import sys
 sys.path.append({root!r})
 from sis import sandbox_worker  # noqa: E402
 
-sandbox_worker.install_proxy(
+_sis_worker = sandbox_worker.install_proxy(
     globals(), source_path={source!r}, entry={entry!r}, exports={exports!r},
     optional={optional!r}, worker_name={name!r}, call_timeout_s={timeout!r},
 )

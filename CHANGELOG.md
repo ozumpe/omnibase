@@ -14,12 +14,19 @@ release renames that heading to the new tag.
 ## Unreleased
 
 - OMNI-313 (Phase C 2): the backtest gate's stochastic comparator. A contract
-  with `determinism: stochastic` is sampled `sampled_runs` times per episode
-  (new contract field, default 32) with seeds drawn from the validation's seed;
-  a candidate not reproducible under its seed, or one that ignores it, is
-  rejected; held-out episodes are scored by CRPS and must beat the baseline by
-  the skill's margin and, on a retrain, the merged model, each by a paired
-  t-interval (a tie loses). Deterministic contracts run a byte-identical script.
+  with `determinism: stochastic` is sampled in one worker batch of
+  `sampled_runs` seeds per episode (new contract field, default 32) drawn from
+  the validation's seed; a candidate not reproducible under its seed (including
+  period-N cycling), or one whose held-out samples ignore it, is rejected;
+  held-out episodes (at least 2 when `BacktestSkill` is set) are scored by CRPS
+  and must beat the baseline by the skill's margin and, on a retrain, the
+  merged model, each by a paired t-interval on the margin-adjusted contrast
+  (a tie loses; unmeasurable baselines are harness faults). Also hardens
+  `sis/scoring.py` (OMNI-312): exact non-negative empirical-CDF integral for
+  CRPS (no `inf - inf → 0.0` overflow or large-offset cancellation), exact
+  paired margin contrast `c_i - (1 - m) * r_i`, `t_quantile` bounds validation,
+  and strict `bool` checks on `brier`/`log_score`. Deterministic contracts run
+  a byte-identical script.
 - OMNI-307 (L95): the GitHub adapter's write reads the file first through the
   same check as `_get_file` (a 5xx retried, any failure but a 404 raised), so
   a 403 or an outage on the read no longer turns into a write without the

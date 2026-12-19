@@ -46,6 +46,7 @@ from sis.backtest import (
 )
 from sis.invariant import DEFAULT_INVARIANT_EXAMPLES, Invariant
 from sis.paths import PROJECT_ROOT
+from sis.scoring import MIN_QUESTIONS as MIN_STOCHASTIC_HOLDOUT
 from sis.slo import DomainSLO
 
 
@@ -377,7 +378,11 @@ class OptimizationContract:
                 f"{sorted({n for n in names if names.count(n) > 1})} — names identify a "
                 "fixture in the episodic log, so they have to be unique to be useful"
             )
-        check_skill(self.skill, self.backtests, contract=self.name, has_oracle=True)
+        check_skill(
+            self.skill, self.backtests, contract=self.name, has_oracle=True,
+            min_holdout=(MIN_STOCHASTIC_HOLDOUT
+                         if self.determinism is Determinism.STOCHASTIC else 1),
+        )
         check_holdout_budget(self.holdout_budget, contract=self.name)
 
     @property
@@ -525,8 +530,12 @@ class FeatureContract:
                 f"contract {self.name!r} has duplicate backtest names: "
                 f"{sorted({n for n in names if names.count(n) > 1})}"
             )
-        check_skill(self.skill, self.backtests, contract=self.name,
-                    has_oracle=self.oracle_path is not None)
+        check_skill(
+            self.skill, self.backtests, contract=self.name,
+            has_oracle=self.oracle_path is not None,
+            min_holdout=(MIN_STOCHASTIC_HOLDOUT
+                         if self.determinism is Determinism.STOCHASTIC else 1),
+        )
         check_training(self.training, self.backtests, contract=self.name)
         check_holdout_budget(self.holdout_budget, contract=self.name)
         check_sampled_runs(self.sampled_runs, contract=self.name)
