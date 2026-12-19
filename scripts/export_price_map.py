@@ -6,10 +6,16 @@ through the sanitising door, and writes ``site/data/prices.json``. Nothing is
 written to the sensor's trace: the map is for people, not for the model.
 
 Usage:
-    poetry run python scripts/export_price_map.py [--bulk PET.zip] [--out site/data/prices.json]
+    poetry run python scripts/export_price_map.py [--bulk PET.zip] [--out site/data/prices.json] \\
+        [--max-age-days 15]
 
 Needs the ``real`` group for the download. Exits 1, writing nothing, if any
-value was refused or a mapped series was missing from the file.
+value was refused, a mapped series was missing from the file, or (with
+``--max-age-days``) the newest week is older than that.
+
+The Pages workflow runs it at every deploy and twice a week (OMNI-319), so the
+live map follows EIA without a commit; the committed file is the fallback the
+tests read.
 """
 
 from __future__ import annotations
@@ -62,12 +68,27 @@ def readings(bulk: pathlib.Path, fetched_at: datetime.datetime) -> tuple[list[Re
     return out, eia_attribution(updated, fetched_at)
 
 
+def check_fresh(weeks: list[str], now: datetime.datetime, max_age_days: int) -> None:
+    """Refuse a map whose newest week is more than *max_age_days* before *now* (OMNI-319).
+
+    A scheduled refresh that keeps deploying the same old week would look
+    alive; failing makes the job red, so a human hears of it.
+    """
+    newest = datetime.date.fromisoformat(weeks[-1])
+    age = (now.date() - newest).days
+    if age > max_age_days:
+        raise ExportRefused(f"the newest week, {newest}, is {age} days old "
+                            f"(more than {max_age_days}): has EIA stopped publishing?")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="scripts/export_price_map.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bulk", type=pathlib.Path, default=None,
                         help="a downloaded PET.zip (default: download it now)")
     parser.add_argument("--out", type=pathlib.Path, default=DEFAULT_OUT)
+    parser.add_argument("--max-age-days", type=int, default=None,
+                        help="refuse a map whose newest week is older than this")
     args = parser.parse_args(argv)
     now = datetime.datetime.now(datetime.UTC)
     try:
@@ -78,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
                 found, attribution = readings(fetch_eia_bulk(pathlib.Path(scratch)).path, now)
         data: dict[str, Any] = price_map(found, generated_at=now.isoformat(timespec="seconds"),
                                          attribution=attribution)
+        if args.max_age_days is not None:
+            check_fresh(data["weeks"], now, args.max_age_days)
     except ExportRefused as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1

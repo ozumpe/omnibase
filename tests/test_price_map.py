@@ -147,3 +147,35 @@ def test_the_export_script_refuses_an_implausible_price(tmp_path: pathlib.Path) 
     out = tmp_path / "prices.json"
     assert export.main(["--bulk", str(bulk), "--out", str(out)]) == 1
     assert not out.exists()
+
+
+def test_a_map_older_than_the_limit_is_refused() -> None:
+    """OMNI-319: a scheduled refresh that finds only an old week fails, never redeploys it."""
+    import scripts.export_price_map as export
+
+    now = datetime.datetime(2026, 12, 29, 15, tzinfo=UTC)
+    export.check_fresh(["2026-12-07", "2026-12-14"], now, 15)
+    with pytest.raises(ExportRefused, match="16 days old"):
+        export.check_fresh(["2026-12-07", "2026-12-13"], now, 15)
+
+
+def test_the_export_script_writes_nothing_when_the_newest_week_is_too_old(
+        tmp_path: pathlib.Path) -> None:
+    import scripts.export_price_map as export
+
+    bulk = _bulk(tmp_path / "PET.zip", dict.fromkeys(MAP_SERIES, 3.5))
+    out = tmp_path / "prices.json"
+    # The bulk file's newest week is 2026-12-14; "now" is later than that.
+    assert export.main(["--bulk", str(bulk), "--out", str(out), "--max-age-days", "1"]) == 1
+    assert not out.exists()
+
+
+def test_the_pages_workflow_refreshes_the_map_before_it_deploys() -> None:
+    """OMNI-319: every deploy, and a weekly schedule, rewrites prices.json from EIA first."""
+    workflow = (PROJECT_ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
+    assert "schedule:" in workflow and "cron:" in workflow
+    refresh = workflow.index("scripts/export_price_map.py --max-age-days")
+    assert refresh < workflow.index("actions/upload-pages-artifact")
+    # The refresh needs the download library; the scoreboard is never refreshed here.
+    assert "--with real" in workflow
+    assert "export_site_data.py --" not in workflow

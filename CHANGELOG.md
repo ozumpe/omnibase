@@ -32,6 +32,12 @@ release renames that heading to the new tag.
   closes every sandbox worker it opened before `os._exit`, the backtest's
   incumbent included, so none keeps running and no `/tmp/sis-worker-*`
   directory is left behind (`sandbox_worker._OPEN`).
+- OMNI-319 (Phase C): the price map refreshes itself. The Pages workflow
+  rewrites `site/data/prices.json` from EIA's public bulk file at every
+  deploy and on Tuesdays and Thursdays, with no commit or merge; a refresh
+  that fails, or whose newest week is over 15 days old
+  (`export_price_map.py --max-age-days`), deploys nothing. The scoreboard
+  still comes from the run's records.
 - OMNI-318 (Phase C): the landing page has a price map. EIA's weekly retail
   regular gasoline for the U.S., its regions, nine states and ten cities
   shades each state by the finest area covering it, with a ranking, the
