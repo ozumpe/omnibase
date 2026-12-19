@@ -28,7 +28,7 @@ function drawChart(weeks) {
   const judged = weeks.filter((w) => w.actual !== null);
   if (judged.length < 2) {
     box.append(el("p", { class: "empty" },
-      "The chart fills as weeks are scored after the merge. The first ones arrive with the next Friday run."));
+      "The chart fills as weeks are scored after the merge. The first ones arrive with the next weekly run."));
     return;
   }
   const W = 860, H = 260, pad = { l: 48, r: 12, t: 12, b: 28 };
@@ -73,18 +73,16 @@ function drawFeed(tried, testRepo) {
   for (const item of [...tried].reverse()) {
     const pass = item.verdict === "passed every gate" || item.verdict === "merged by a human" || item.verdict === "promoted";
     const fail = item.verdict === "rejected" || item.verdict === "failed to run";
-    const li = el("li", { class: pass ? "pass" : fail ? "fail" : "" });
-    li.append(el("span", { class: "when" }, new Date(item.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })));
-    const body = el("span");
-    body.append(el("span", { class: "verdict" }, `${item.verdict[0].toUpperCase()}${item.verdict.slice(1)}. `));
-    body.append(document.createTextNode(item.why));
-    if (item.pr && /^\d+$/.test(item.pr)) {
-      body.append(document.createTextNode(" "));
-      body.append(el("a", { href: `${testRepo}/pull/${item.pr}` }, `Read PR ${item.pr}`));
-    }
-    li.append(body);
-    li.append(el("span", { class: "cost" }, item.cost_usd ? dollars(item.cost_usd) : "$0"));
-    feed.append(li);
+    const tr = el("tr");
+    tr.append(el("td", { class: "when mono" }, new Date(item.ts).toLocaleString(undefined, { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })));
+    const verdict = el("td");
+    verdict.append(el("span", { class: `verdict-pill ${pass ? "pass" : fail ? "fail" : ""}` }, `${item.verdict[0].toUpperCase()}${item.verdict.slice(1)}`));
+    tr.append(verdict, el("td", {}, item.why));
+    const pr = el("td");
+    if (item.pr && /^\d+$/.test(item.pr)) pr.append(el("a", { href: `${testRepo}/pull/${item.pr}` }, `PR ${item.pr}`));
+    else pr.textContent = "–";
+    tr.append(pr, el("td", { class: "num mono" }, item.cost_usd ? dollars(item.cost_usd) : "$0"));
+    feed.append(tr);
   }
 }
 
@@ -99,6 +97,7 @@ async function main() {
   setField("actual", last ? price(last.actual) : "–");
   setField("streak", String(data.scoreboard.streak));
   drawChart(weeks);
+  setField("margin", `${data.margin_pct}%`);
   const merged = data.tried.find((t) => t.verdict === "merged by a human");
   document.getElementById("exam-note").textContent = merged
     ? `The rule in use passed its exam: it beat "${data.baseline}" by at least ${data.margin_pct}% on held-out history, and a human merged it on ${day(merged.ts)}.`
