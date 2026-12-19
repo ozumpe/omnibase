@@ -43,9 +43,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import re
 import textwrap
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from enum import Enum
@@ -83,6 +84,14 @@ EXIT_NO_SKILL = 7       # candidate did not beat the baseline on average (Backte
 EXIT_NO_BASELINE = 8    # the named baseline does not exist (harness fault)
 EXIT_NO_GAIN = 9        # candidate did not beat the incumbent it would replace (OMNI-237)
 EXIT_NO_INCUMBENT = 10  # the incumbent's worker could not be asked (harness fault, OMNI-295)
+EXIT_NOT_REPRODUCIBLE = 11  # a stochastic candidate's sample changed under the same seed
+EXIT_IGNORES_SEED = 12      # a stochastic candidate gave one value whatever its seed
+
+# A stochastic contract's forecast for one question is this many samples, one
+# per seed (OMNI-313). A contract field (``sampled_runs``) like ``diff_trials``:
+# how many samples resolve a distribution is a property of the target.
+DEFAULT_SAMPLED_RUNS = 32
+MIN_SAMPLED_RUNS = 2    # one sample cannot show the seed is used
 
 # A private fixture (OMNI-163) lives in ``specs/<name>/private/``, which is
 # gitignored, and is listed with its digest in ``specs/<name>/private.json``,
@@ -505,6 +514,8 @@ def build_script(
     nonce: str = "",
     skill: BacktestSkill | None = None,
     incumbent: Mapping[str, Any] | None = None,
+    seeds: Sequence[int] | None = None,
+    scoring_path: str | None = None,
 ) -> str:
     """Build the backtest script, which the gate runs in its harness process.
 
@@ -548,7 +559,19 @@ def build_script(
     be asked (the sandbox broke, it hung starting, a call timed out or died)
     judges nothing, so the gate ends as a harness fault, neither accepting
     nor blaming the candidate (OMNI-295). A rejection says neither error.
+
+    With *seeds*, the contract is stochastic (OMNI-313) and the script is
+    :func:`_stochastic_script`'s: the comparator changes, nothing else. Without
+    them the script is byte for byte what it was before Phase C.
     """
+    if seeds is not None:
+        if scoring_path is None:
+            raise ValueError("a stochastic backtest scores with sis.scoring; "
+                             "give scoring_path, its copy in the exam")
+        return _stochastic_script(
+            candidate_path=candidate_path, canonical_path=canonical_path,
+            scoring_path=scoring_path, oracle_path=oracle_path, entry=entry, plan=plan,
+            nonce=nonce, skill=skill, incumbent=incumbent, seeds=list(seeds))
     verdict = f"OK {nonce}" if nonce else "OK"
     skill_plan = None if skill is None else {"baseline": skill.baseline,
                                              "margin": skill.margin}
@@ -749,6 +772,243 @@ def build_script(
         print({verdict!r})
         """
     )
+
+
+def _stochastic_script(
+    *,
+    candidate_path: str,
+    canonical_path: str,
+    scoring_path: str,
+    oracle_path: str | None,
+    entry: str,
+    plan: list[dict[str, Any]],
+    nonce: str,
+    skill: BacktestSkill | None,
+    incumbent: Mapping[str, Any] | None,
+    seeds: list[int],
+) -> str:
+    """The backtest script for a stochastic contract (OMNI-313, Phase C 2).
+
+    The candidate is called once per seed on every episode, each call with
+    its own copy of the arguments; the samples are its forecast. Every sample
+    must be a finite number, and the first seed asked again must give the
+    same sample (``NOTREPRODUCIBLE``); a candidate whose samples never vary
+    ignores its seed (``IGNORESSEED``). The per-backtest comparator is not
+    consulted: a distribution is not within a tolerance of one value.
+
+    With *skill*, each held-out episode is scored by CRPS
+    (:func:`sis.scoring.crps`, a copy in the exam) for the candidate and the
+    baseline, which may answer with a number or a list of numbers, and
+    :func:`sis.scoring.paired_comparison` must ACCEPT the candidate at the
+    skill's margin. With *incumbent* as well, the merged model is asked with
+    the same seeds in a worker of its own and must lose at margin 0; its
+    failures are scored as the baseline's answer and a worker that cannot be
+    asked judges nothing, as in :func:`build_script`. A rejection says
+    neither score, and nothing the candidate wrote on a held-out input.
+    """
+    verdict = f"OK {nonce}" if nonce else "OK"
+    skill_plan = None if skill is None else {"baseline": skill.baseline,
+                                             "margin": skill.margin}
+    return textwrap.dedent(
+        f"""\
+        import sys, json, copy, math, importlib.util
+
+        def _load(path, name):
+            spec = importlib.util.spec_from_file_location(name, path)
+            mod = importlib.util.module_from_spec(spec)
+            sys.modules[name] = mod  # a dataclass looks its module up while it is built
+            spec.loader.exec_module(mod)
+            return mod
+
+        canon = _load({canonical_path!r}, "_sis_canonical")
+        scoring = _load({scoring_path!r}, "_sis_scoring")
+        cand = _load({candidate_path!r}, "candidate")
+        oracle_path = {oracle_path!r}
+        oracle = _load(oracle_path, "oracle") if oracle_path else None
+        seeds = {seeds!r}
+        incumbent = {dict(incumbent) if incumbent is not None else None!r}
+        inc = None
+        if incumbent is not None:
+            sys.path.append(incumbent["root"])
+            import time as _time
+            from sis import sandbox_worker as _sw
+
+            def _no_incumbent(why):
+                print("NOINCUMBENT", json.dumps({{"why": why}}))
+                sys.exit({EXIT_NO_INCUMBENT})
+
+            inc_remaining = float(incumbent["timeout"])
+            try:
+                with open(incumbent["source"], encoding="utf-8") as fh:
+                    _inc_t0 = _time.monotonic()
+                    inc = _sw.SandboxWorker(
+                        fh.read(), {entry!r}, name=incumbent["worker"],
+                        call_timeout_s=incumbent["timeout"]).start()
+                    inc_remaining -= _time.monotonic() - _inc_t0
+                import atexit
+                atexit.register(inc.close)
+            except _sw.WorkerStartError as exc:
+                if exc.harness or exc.timed_out:
+                    _no_incumbent("its worker did not start")
+                inc = False  # its own code did not load: judged as the baseline
+            except Exception as exc:
+                _no_incumbent(f"its worker did not start ({{type(exc).__name__}})")
+
+        entry_fn = getattr(cand, {entry!r}, None)
+        if not callable(entry_fn):
+            print("NOENTRY", {entry!r})
+            sys.exit({EXIT_NO_ENTRY})
+        canon.guard_exports(cand, [{entry!r}])
+        entry_fn = getattr(cand, {entry!r})
+
+        skill = {skill_plan!r}
+        if skill is not None:
+            baseline_fn = getattr(oracle, skill["baseline"], None) if oracle else None
+            if not callable(baseline_fn):
+                print("NOBASELINE", skill["baseline"])
+                sys.exit({EXIT_NO_BASELINE})
+
+        def _number(value):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return False
+            try:
+                return math.isfinite(value)
+            except OverflowError:
+                return False
+
+        def _mismatch(shown, split, detail):
+            print("MISMATCH", json.dumps({{"backtest": shown, "split": split,
+                                           "comparator": "crps", "detail": detail}}))
+            sys.exit({EXIT_MISMATCH})
+
+        def _sample(args, seed, shown, split, redact):
+            try:
+                value = canon.canonical(entry_fn(*copy.deepcopy(args), seed=seed))
+            except canon.NotPlainError as exc:
+                _mismatch(shown, split, "a sample is not a plain builtin value" +
+                          (" (held out: no detail shown)" if redact else f" ({{exc}})"))
+            except canon.CandidateRaised as exc:
+                _mismatch(shown, split, "the candidate raised" +
+                          (" (held out: no message shown)" if redact else f": {{exc}}"))
+            if not _number(value):
+                _mismatch(shown, split, "a sampled forecast is numbers, and a sample is not one")
+            return float(value)
+
+        cand_scores, base_scores, inc_scores = [], [], []
+        varied = False
+        # TRAIN episodes before HOLDOUT ones, as in the deterministic script (OMNI-290).
+        ordered_plan = sorted({plan!r}, key=lambda item: item.get("split") == "holdout")
+        touched_holdout = False
+
+        for bt in ordered_plan:
+            if bt["split"] == "holdout":
+                touched_holdout = True
+            try:
+                with open(bt["fixture"], encoding="utf-8") as fh:
+                    fixture = json.load(fh)
+                with open(bt["expect"], encoding="utf-8") as fh:
+                    expected = json.load(fh)["value"]
+                args = fixture["args"]
+            except Exception as exc:
+                print("BADFIXTURE", bt["name"], exc)
+                sys.exit({EXIT_BAD_FIXTURE})
+            redact = bt["split"] == "holdout" or touched_holdout
+            shown = bt["name"] if not redact else "a held-out episode"
+            scoring_here = skill is not None and bt["split"] == "holdout"
+            base_args = copy.deepcopy(args) if scoring_here else None
+            inc_args = copy.deepcopy(args) if scoring_here and inc is not None else None
+
+            samples = [_sample(args, seed, shown, bt["split"], redact) for seed in seeds]
+            if _sample(args, seeds[0], shown, bt["split"], redact) != samples[0]:
+                print("NOTREPRODUCIBLE", json.dumps({{"backtest": shown,
+                                                      "split": bt["split"]}}))
+                sys.exit({EXIT_NOT_REPRODUCIBLE})
+            if len(set(samples)) > 1:
+                varied = True
+            if not scoring_here:
+                continue
+            if not _number(expected):
+                _mismatch(shown, bt["split"], "the skill check scores numbers, and the "
+                          "recorded outcome is not one")
+            base = canon.canonical(baseline_fn(*base_args))
+            if _number(base):
+                base_samples = [float(base)]
+            elif isinstance(base, list) and base and all(_number(v) for v in base):
+                base_samples = [float(v) for v in base]
+            else:
+                print("NOBASELINE", skill["baseline"],
+                      "returned something other than a number or a list of numbers")
+                sys.exit({EXIT_NO_BASELINE})
+            cand_scores.append(scoring.crps(samples, expected))
+            base_scores.append(scoring.crps(base_samples, expected))
+            if inc is not None:
+                inc_samples = None
+                if inc:
+                    if inc_remaining <= 0:
+                        _no_incumbent("it ran out of time")
+                    _inc_t0 = _time.monotonic()
+                    try:
+                        replies = inc.call([copy.deepcopy(inc_args) for _ in seeds],
+                                           kwargs=[{{"seed": s}} for s in seeds],
+                                           timeout_s=inc_remaining).results
+                    except Exception as exc:
+                        _no_incumbent(f"a call failed ({{type(exc).__name__}})")
+                    inc_remaining -= _time.monotonic() - _inc_t0
+                    values = [canon.canonical(r.value) if r.ok else None for r in replies]
+                    if values and all(_number(v) for v in values):
+                        inc_samples = [float(v) for v in values]
+                if inc_samples is None:
+                    inc_samples = base_samples
+                inc_scores.append(scoring.crps(inc_samples, expected))
+
+        if not varied:
+            print("IGNORESSEED", json.dumps({{"runs": len(seeds)}}))
+            sys.exit({EXIT_IGNORES_SEED})
+
+        if skill is not None and cand_scores:
+            # Neither score is said: both are measured on held-out answers (M31).
+            versus = scoring.paired_comparison(cand_scores, base_scores,
+                                               margin=skill["margin"])
+            if versus.verdict is not scoring.ComparisonVerdict.ACCEPT:
+                print("NOSKILL", json.dumps({{
+                    "baseline": skill["baseline"],
+                    "margin": skill["margin"],
+                    "episodes": len(cand_scores),
+                    "verdict": versus.verdict.value,
+                    "rule": "CRPS",
+                }}))
+                sys.exit({EXIT_NO_SKILL})
+            if inc is not None:
+                if inc:
+                    inc.close()
+                versus = scoring.paired_comparison(cand_scores, inc_scores, margin=0.0)
+                if versus.verdict is not scoring.ComparisonVerdict.ACCEPT:
+                    print("NOGAIN", json.dumps({{"episodes": len(cand_scores),
+                                                 "verdict": versus.verdict.value,
+                                                 "rule": "CRPS"}}))
+                    sys.exit({EXIT_NO_GAIN})
+
+        print({verdict!r})
+        """
+    )
+
+
+def check_sampled_runs(runs: int, *, contract: str) -> None:
+    """Refuse a sample count that could not show a distribution, at declaration."""
+    if type(runs) is not int or runs < MIN_SAMPLED_RUNS:
+        raise ValueError(f"contract {contract!r}: sampled_runs must be a whole number of at "
+                         f"least {MIN_SAMPLED_RUNS}; got {runs!r}")
+
+
+def sample_seeds(seed: int, runs: int) -> list[int]:
+    """The *runs* distinct seeds a stochastic backtest calls its candidate with. Pure.
+
+    Drawn from the validation's own seed, so a verdict is reproducible from the
+    seed the log records, and a fresh validation asks with fresh seeds.
+    """
+    if runs < MIN_SAMPLED_RUNS:
+        raise ValueError(f"a sampled forecast needs at least {MIN_SAMPLED_RUNS} runs, got {runs}")
+    return random.Random(seed).sample(range(2**31), runs)
 
 
 def plan_entry(backtest: Backtest, *, fixture_path: Path, expect_path: Path) -> dict[str, Any]:

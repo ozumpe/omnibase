@@ -412,6 +412,23 @@ touch the code a rule is about. History (what changed when) belongs in
     persistence's). Its fixture is private, so the contract is registered only
     once `specs/ca_price_wholesale/private.json` is promoted; a malformed one
     makes only this contract unavailable, with the reason (OMNI-176).
+  - **A stochastic contract changes only the backtest's comparator** (OMNI-313,
+    Phase C 2). With `determinism: stochastic` the gate calls the candidate once
+    per seed (`sampled_runs`, a contract field, default 32), each call on its own
+    copy of the arguments; the seeds are drawn from the validation's seed
+    (`backtest.sample_seeds`), which a rejection reports. Every sample must be a
+    finite number; the first seed asked again must give the same sample, or the
+    candidate is rejected as not reproducible; a candidate whose samples never
+    vary is rejected as ignoring its seed. The per-backtest comparator is not
+    used. With a `BacktestSkill`, each held-out episode is scored by CRPS (the
+    exam's own copy of `sis/scoring.py`) for the candidate and the baseline (a
+    number or a list of samples), and `scoring.paired_comparison` must accept
+    the candidate at the skill's margin; on a retrain the incumbent is asked with
+    the same seeds and must lose at margin 0, a tie losing. Failures of the
+    incumbent and rejections behave as above. A deterministic contract runs the
+    script it ran before, byte for byte (`tests/test_stochastic_backtest.py`),
+    and the validation is still one holdout judgement however many samples it
+    draws.
   - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`,
     OMNI-207, D5). Every accept or reject tells the loop a little about the
     held-out episodes, so a loop that retries until something clears the skill

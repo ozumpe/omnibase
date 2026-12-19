@@ -64,10 +64,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from sis import canonical, config
+from sis import canonical, config, scoring
 from sis import verdict as verdict_mod
 from sis.backtest import (
     EXIT_BAD_FIXTURE,
+    EXIT_IGNORES_SEED,
     EXIT_MISMATCH,
     EXIT_NO_BASELINE,
     EXIT_NO_COMPARATOR,
@@ -75,10 +76,12 @@ from sis.backtest import (
     EXIT_NO_GAIN,
     EXIT_NO_INCUMBENT,
     EXIT_NO_SKILL,
+    EXIT_NOT_REPRODUCIBLE,
     build_script,
     parse_expectation,
     parse_fixture,
     plan_entry,
+    sample_seeds,
     sha256_hex,
 )
 from sis.contract import (
@@ -1068,6 +1071,15 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                      "root": str(PROJECT_ROOT),
                      "timeout": _timeout_seconds(),
                      "worker": f"sis-gate-{uuid.uuid4().hex[:12]}"}
+    # Stochastic (OMNI-313): only the comparator changes. N seeded samples per
+    # episode, scored by CRPS with the exam's own copy of sis.scoring; the
+    # seeds come from the validation's seed, which a rejection reports.
+    stochastic = spec.determinism is Determinism.STOCHASTIC
+    seeds = sample_seeds(ctx.seed, spec.sampled_runs) if stochastic else None
+    scoring_path = (str(ctx.put(f"{_HARNESS}/_sis_scoring.py",
+                                pathlib.Path(scoring.__file__).read_text(encoding="utf-8")))
+                    if stochastic else None)
+    seen = {"seed": ctx.seed} if stochastic else {}
     script = build_script(
         candidate_path=str(ctx.tmp / _HARNESS / "target.py"),
         canonical_path=str(_install_canonical(ctx)),
@@ -1080,6 +1092,8 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
         nonce=nonce,
         skill=spec.skill,
         incumbent=incumbent,
+        seeds=seeds,
+        scoring_path=scoring_path,
     )
     result = _run_harness(ctx, ["-c", script], worker,
                           timeout=_timeout_seconds() * (2 if incumbent is not None else 1))
@@ -1102,21 +1116,38 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                    "or did not return a number",
             errors=result.stdout.splitlines(),
         )
+    error = ("mean CRPS of its samples" if stochastic else "mean absolute error")
     if result.returncode == EXIT_NO_SKILL:
         detail = result.stdout.strip().rpartition("NOSKILL")[2].strip()
         return _reject(
             "backtest",
             "backtest failed: candidate did not beat the baseline on held-out "
-                   f"history (mean absolute error not far enough below it) — {detail}",
-            errors=result.stdout.splitlines(),
+                   f"history ({error} not far enough below it) — {detail}",
+            errors=result.stdout.splitlines(), **seen,
         )
     if result.returncode == EXIT_NO_GAIN:
         detail = result.stdout.strip().rpartition("NOGAIN")[2].strip()
         return _reject(
             "backtest",
             "backtest failed: candidate did not beat the merged model it would replace on "
-                   f"held-out history (mean absolute error not below it) — {detail}",
-            errors=result.stdout.splitlines(),
+                   f"held-out history ({error} not below it) — {detail}",
+            errors=result.stdout.splitlines(), **seen,
+        )
+    if result.returncode == EXIT_NOT_REPRODUCIBLE:
+        detail = result.stdout.strip().rpartition("NOTREPRODUCIBLE")[2].strip()
+        return _reject(
+            "backtest",
+            "backtest failed: candidate is not reproducible under its seed (the same seed "
+                   f"gave a different sample, seed={ctx.seed}) — {detail}",
+            errors=result.stdout.splitlines(), **seen,
+        )
+    if result.returncode == EXIT_IGNORES_SEED:
+        detail = result.stdout.strip().rpartition("IGNORESSEED")[2].strip()
+        return _reject(
+            "backtest",
+            "backtest failed: candidate ignores its seed (every episode gave one value "
+                   f"for every seed, so it forecasts no distribution) — {detail}",
+            errors=result.stdout.splitlines(), **seen,
         )
     if result.returncode == EXIT_NO_INCUMBENT:
         detail = result.stdout.strip().rpartition("NOINCUMBENT")[2].strip()
@@ -1132,7 +1163,7 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
         return _reject(
             "backtest",
             f"backtest failed: candidate did not reproduce recorded history — {detail}",
-            errors=result.stdout.splitlines(),
+            errors=result.stdout.splitlines(), **seen,
         )
     if result.returncode != 0:
         return _harness("harness: the backtest script crashed",

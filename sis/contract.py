@@ -33,10 +33,12 @@ from enum import Enum
 from typing import Protocol
 
 from sis.backtest import (
+    DEFAULT_SAMPLED_RUNS,
     TRAINING_FILE,
     Backtest,
     BacktestSkill,
     TrainingSplit,
+    check_sampled_runs,
     check_skill,
     check_training,
     load_training,
@@ -127,6 +129,11 @@ class Contract(Protocol):
     @property
     def determinism(self) -> Determinism:
         """Whether the entry point returns a value or a distribution."""
+        ...
+
+    @property
+    def sampled_runs(self) -> int:
+        """Samples per question for a stochastic contract (OMNI-313); unused otherwise."""
         ...
 
     @property
@@ -314,6 +321,8 @@ class OptimizationContract:
     # precisely why determinism is a field here rather than a third contract
     # class. See Determinism.
     determinism: Determinism = Determinism.DETERMINISTIC
+    # Samples per held-out question when stochastic (OMNI-313), one per seed.
+    sampled_runs: int = DEFAULT_SAMPLED_RUNS
     invariants: tuple[Invariant, ...] = ()
     # Mirrors ``diff_trials``' role: statistical power is a property of the
     # target, not of the engine, so it is a contract field rather than a constant.
@@ -358,6 +367,7 @@ class OptimizationContract:
         if not 0.5 < self.bench_confidence < 1.0:
             raise ValueError(
                 f"bench_confidence must be in (0.5, 1.0), got {self.bench_confidence}")
+        check_sampled_runs(self.sampled_runs, contract=self.name)
         if self.diff_trials < 1:
             raise ValueError(f"diff_trials must be >= 1, got {self.diff_trials}")
         names = [b.name for b in self.backtests]
@@ -483,6 +493,8 @@ class FeatureContract:
     # brakes.holdout_count_repeats. See sis.holdout.counts_repeats.
     holdout_count_repeats: bool | None = None
     determinism: Determinism = Determinism.DETERMINISTIC
+    # Samples per held-out question when stochastic (OMNI-313), one per seed.
+    sampled_runs: int = DEFAULT_SAMPLED_RUNS
     invariants: tuple[Invariant, ...] = ()
     # Mirrors ``diff_trials``' role: statistical power is a property of the
     # target, not of the engine, so it is a contract field rather than a constant.
@@ -517,6 +529,7 @@ class FeatureContract:
                     has_oracle=self.oracle_path is not None)
         check_training(self.training, self.backtests, contract=self.name)
         check_holdout_budget(self.holdout_budget, contract=self.name)
+        check_sampled_runs(self.sampled_runs, contract=self.name)
 
     def gate_profile(self) -> tuple[GateName, ...]:
         """The Class-2 profile: the right shape, the spec's cases, and history."""

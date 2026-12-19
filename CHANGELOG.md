@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-313 (Phase C 2): the backtest gate's stochastic comparator. A contract
+  with `determinism: stochastic` is sampled `sampled_runs` times per episode
+  (new contract field, default 32) with seeds drawn from the validation's seed;
+  a candidate not reproducible under its seed, or one that ignores it, is
+  rejected; held-out episodes are scored by CRPS and must beat the baseline by
+  the skill's margin and, on a retrain, the merged model, each by a paired
+  t-interval (a tie loses). Deterministic contracts run a byte-identical script.
 - OMNI-312 (Phase C 1): `sis/scoring.py` (FORBIDDEN), proper scoring rules for
   a forecast given as samples: CRPS (energy form, exact for the samples'
   empirical distribution), Brier, log score and `exceedance_probability`, all
