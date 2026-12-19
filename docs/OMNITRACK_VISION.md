@@ -14,8 +14,9 @@
 - **Phase B is built:** a sustained model-error breach starts a retrain
   (`--loop-trigger model-error`), and retraining that stops helping stops
   (`sis/futility.py`). Its milestone is `scripts/phase_b_demo.py`.
-- **E2 groundwork only:** the determinism field, the seed requirement at the
-  interface gate and the backtest comparator seam exist. Scoring rules, the
+- **E2 in progress (Phase C):** the determinism field, the seed requirement at
+  the interface gate, proper scoring rules (`sis/scoring.py`) and the backtest
+  gate's stochastic comparator (N seeded samples scored by CRPS) exist. The
   calibration gate and a stochastic reaction-model contract do not. E3–E5 and
   Phase G are not built.
 
