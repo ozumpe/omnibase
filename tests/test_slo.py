@@ -319,21 +319,24 @@ def test_a_candidate_that_floods_stdout_fails_the_slo_gate_itself() -> None:
     assert "flooded stdout" in result.reason
 
 
-def test_slo_isolates_backtest_fixtures_blocks_forgery_and_attributes_exits(
-        tmp_path: pathlib.Path) -> None:
-    # OMNI-290 (H18):
-    # 1. _gate_slo must not mount ctx.tmpdir's backtest fixtures or leak held-out exception text.
-    from sis.backtest import Backtest, Split
+def _slo_backtest(tmp_path: pathlib.Path, split: Any) -> Any:
+    from sis.backtest import Backtest
 
     fix = tmp_path / "0_fixture.json"
     exp = tmp_path / "0_expect.json"
     fix.write_text('{"schema": 1, "args": [4]}', encoding="utf-8")
     exp.write_text('{"schema": 1, "value": "IV", "note": "TOP_SECRET_HOLDOUT_7719"}',
                    encoding="utf-8")
-    bt = Backtest(name="2026-01-05", fixture=str(fix), expect=str(exp),
-                  compare="exact", split=Split.HOLDOUT)
-    # Candidate passes mypy, acceptance and backtest, then on SLO input 2341
-    # tries to read fixtures/* and raise any found secret.
+    return Backtest(name="2026-01-05", fixture=str(fix), expect=str(exp),
+                    compare="exact", split=split)
+
+
+def test_slo_redacts_held_out_errors_and_hides_fixtures(tmp_path: pathlib.Path) -> None:
+    # OMNI-290 (H18): _gate_slo must not mount ctx.tmpdir's backtest fixtures or
+    # leak held-out exception text.
+    from sis.backtest import Split
+
+    bt = _slo_backtest(tmp_path, Split.HOLDOUT)
     exfil = ROMAN_OK.replace(
         "    out: list[str] = []",
         "    if value == 2341:\n"
@@ -349,8 +352,12 @@ def test_slo_isolates_backtest_fixtures_blocks_forgery_and_attributes_exits(
     assert "TOP_SECRET" not in res_exfil.reason
     assert "held out: no message shown" in res_exfil.reason
 
+
+def test_slo_cwd_never_contains_train_fixtures(tmp_path: pathlib.Path) -> None:
     # Even on a contract without held-out backtests, fixtures/ is absent from _gate_slo's cwd.
-    train_bt = replace(bt, split=Split.TRAIN)
+    from sis.backtest import Split
+
+    train_bt = _slo_backtest(tmp_path, Split.TRAIN)
     probe = ROMAN_OK.replace(
         "    out: list[str] = []",
         "    if value == 2341:\n"
@@ -363,7 +370,9 @@ def test_slo_isolates_backtest_fixtures_blocks_forgery_and_attributes_exits(
                               backtests=(train_bt,)))
     assert res_probe.passed, res_probe.reason
 
-    # 2. Forging TIMINGS or patching time.perf_counter cannot pass a 1ms SLO or pose as harness.
+
+def test_slo_blocks_forged_timings_on_exit() -> None:
+    # Forging TIMINGS via os._exit cannot pass a 1ms SLO or pose as harness.
     forger = ROMAN_SLOW.replace(
         "    time.sleep(0.005)",
         "    if value == 2341:\n"
@@ -376,6 +385,8 @@ def test_slo_isolates_backtest_fixtures_blocks_forgery_and_attributes_exits(
     assert not res_forge.passed
     assert res_forge.verdict is not None and res_forge.verdict.gate == "slo_error"
 
+
+def test_slo_blocks_perf_counter_monkeypatch() -> None:
     clock_cheat = ROMAN_SLOW.replace(
         "    time.sleep(0.005)",
         "    time.perf_counter = lambda: 0.0\n    time.sleep(0.015)",
@@ -385,11 +396,14 @@ def test_slo_isolates_backtest_fixtures_blocks_forgery_and_attributes_exits(
     assert not res_clock.passed
     assert res_clock.verdict is not None and res_clock.verdict.gate == "slo"
 
-    # 3. Harmless candidate stdout does not crash the timing script, and sys.exit is slo_error.
+
+def test_slo_allows_harmless_candidate_stdout() -> None:
     chatty = ROMAN_OK.replace(
         "    out: list[str] = []", "    print('hello')\n    out: list[str] = []")
     assert gauntlet.validate(chatty, contract=_with(DomainSLO(budget_ms=50, inputs=INPUTS))).passed
 
+
+def test_slo_attributes_sys_exit_as_slo_error() -> None:
     exiter = ROMAN_OK.replace(
         "    out: list[str] = []",
         "    if value == 2341:\n        import sys\n        sys.exit(1)\n    out: list[str] = []",

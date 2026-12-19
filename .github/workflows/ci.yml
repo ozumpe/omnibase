@@ -76,9 +76,18 @@ jobs:
       - name: pytest (test gate)
         run: poetry run pytest -q
 
+  timing:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+
       - name: pytest (benchmark timing gate)
-        # Serial, after the parallel run, so nothing else competes for the CPUs
-        # the benchmark times on (OMNI-141). Serve-marked ones run in `serve`.
+        # Serial on its own runner so nothing competes for the CPUs the
+        # benchmark times on (OMNI-141), and in parallel with `fast` so it
+        # doesn't sit on the critical path. Serve-marked ones run in `serve`.
         run: poetry run pytest -q -m "timing and not serve" -n 0
 
   serve:
@@ -131,7 +140,7 @@ jobs:
         run: poetry run pytest -q -m docs -n 0
 
   test:
-    needs: [changes, lint, fast, serve, sandbox-docker, docs]
+    needs: [changes, lint, fast, timing, serve, sandbox-docker, docs]
     if: always()   # must report even when jobs were skipped or failed
     runs-on: ubuntu-latest
     steps:

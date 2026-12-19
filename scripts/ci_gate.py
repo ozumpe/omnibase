@@ -41,7 +41,7 @@ from typing import Any
 # otherwise.
 DOCS_SUFFIXES = frozenset({".md", ".svg", ".png"})
 
-CODE_JOBS = ("lint", "fast", "serve", "sandbox-docker")
+CODE_JOBS = ("lint", "fast", "timing", "serve", "sandbox-docker")
 DOCS_JOBS = ("docs",)
 
 

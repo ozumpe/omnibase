@@ -861,7 +861,12 @@ def bootstrap() -> dict[str, Any]:
         print("[sis] note: episodic.store=none — brake state is per-process and "
               "resets on restart (fine for the stub + in-memory adapters)", file=sys.stderr)
 
-    ray.init(namespace=NAMESPACE, ignore_reinit_error=True, logging_level=logging.ERROR)
+    ray.init(
+        namespace=NAMESPACE,
+        ignore_reinit_error=True,
+        logging_level=logging.ERROR,
+        include_dashboard=False,
+    )
 
     # Shared substrate first, so role __init__ can register against it.
     workspace = get_workspace()

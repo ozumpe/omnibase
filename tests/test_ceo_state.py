@@ -11,13 +11,13 @@ ray = pytest.importorskip("ray")
 
 from sis import org  # noqa: E402
 from sis.roles import CEO  # noqa: E402
+from tests.conftest import fresh_org  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def handles():  # type: ignore[no-untyped-def]
-    h = org.bootstrap()  # brings up the shared substrate (SelfModel/Workspace)
-    yield h
-    ray.shutdown()
+    with fresh_org() as h:
+        yield h
 
 
 def test_snapshot_reflects_outcomes(handles) -> None:  # type: ignore[no-untyped-def]

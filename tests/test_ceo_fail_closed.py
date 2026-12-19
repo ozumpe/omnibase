@@ -12,6 +12,7 @@ import pytest
 ray = pytest.importorskip("ray")
 
 from sis import episodic, org  # noqa: E402
+from tests.conftest import fresh_org  # noqa: E402
 
 _CORRUPT = '{"ceo": {"spent_usd": 3.2'  # truncated mid-write, the old failure mode
 
@@ -23,12 +24,11 @@ def planted(tmp_path_factory: pytest.TempPathFactory):  # type: ignore[no-untype
     (tmp / "episodic_state.json").write_text(_CORRUPT, encoding="utf-8")
     patch = pytest.MonkeyPatch()
     patch.setattr(org.episodic, "get_episodic_store", lambda *a, **k: store)
-    ray.shutdown()
     try:
-        yield org.bootstrap(), tmp / "episodic_state.json"
+        with fresh_org() as h:
+            yield h, tmp / "episodic_state.json"
     finally:
         patch.undo()
-        ray.shutdown()
 
 
 def test_the_breaker_is_open_and_says_why(planted) -> None:  # type: ignore[no-untyped-def]

@@ -26,17 +26,18 @@ FAILED_IMPL: dict[str, Any] = {
 
 @pytest.fixture(scope="module")
 def handles():  # type: ignore[no-untyped-def]
-    h = org.bootstrap()
-    # Deterministic failures: swap the SWE handle for a fake whose implement()
-    # always fails the gauntlet. ray.put gives run_cycle the ObjectRef shape it
-    # expects from a real actor call.
-    h["SWE"] = SimpleNamespace(
-        already_built=SimpleNamespace(remote=lambda contract_name=None: ray.put(None)),
-        implement=SimpleNamespace(
-            remote=lambda story_id, contract_name=None, earlier=(), retrain=False:
-            ray.put(FAILED_IMPL)))
-    yield h
-    ray.shutdown()
+    from tests.conftest import fresh_org
+
+    with fresh_org() as h:
+        # Deterministic failures: swap the SWE handle for a fake whose implement()
+        # always fails the gauntlet. ray.put gives run_cycle the ObjectRef shape it
+        # expects from a real actor call.
+        h["SWE"] = SimpleNamespace(
+            already_built=SimpleNamespace(remote=lambda contract_name=None: ray.put(None)),
+            implement=SimpleNamespace(
+                remote=lambda story_id, contract_name=None, earlier=(), retrain=False:
+                ray.put(FAILED_IMPL)))
+        yield h
 
 
 def test_failed_cycle_files_a_bug(handles) -> None:  # type: ignore[no-untyped-def]

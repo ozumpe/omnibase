@@ -71,7 +71,7 @@ def _register(handles: dict[str, Any], workdir: pathlib.Path, name: str, *,
     stub.write_text(answer, encoding="utf-8")
     ray.get(handles["SelfModel"].register_contract.remote(
         replace(ROMAN, name=name, entry_module=_target_rel(workdir, name),
-                stub_candidate_path=str(stub))))
+                stub_candidate_path=str(stub), invariant_examples=10)))
     return name
 
 
