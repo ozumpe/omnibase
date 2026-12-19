@@ -5,13 +5,27 @@ name: Landing page
 # which scripts/export_site_data.py and scripts/export_price_map.py (OMNI-318)
 # write through sis/site_export.py (the door that refuses a licensed series).
 # The fast suite checks the committed data on every PR (tests/test_site_export.py,
-# tests/test_price_map.py), so nothing here needs the engine installed.
+# tests/test_price_map.py).
+#
+# OMNI-319: the price map refreshes itself. Every deploy, and a schedule after
+# EIA's Monday release, rewrites data/prices.json from EIA's public bulk file
+# through the same door, so the live map follows EIA with no commit and no
+# merge. The map reads only public retail series; the scoreboard (site.json)
+# needs the run's private records and is not refreshed here. A refresh that
+# fails, or finds nothing newer than 15 days, fails the job: nothing is
+# deployed and the last good page stays up.
 on:
   push:
     branches: [develop]
     paths:
       - site/**
+      - scripts/export_price_map.py
+      - sis/site_export.py
       - .github/workflows/pages.yml
+  schedule:
+    # Tuesdays and Thursdays, 15:17 UTC: EIA publishes Monday evening (Tuesday
+    # after a holiday); Thursday catches a late bulk file.
+    - cron: "17 15 * * 2,4"
   workflow_dispatch:
 
 permissions:
@@ -31,6 +45,11 @@ jobs:
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7
+      - uses: ./.github/actions/setup
+      - name: Refresh the price map from EIA
+        run: |
+          poetry install --no-interaction --with real
+          poetry run python scripts/export_price_map.py --max-age-days 15
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:

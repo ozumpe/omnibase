@@ -305,9 +305,10 @@ class AnthropicClient:
             system=[{"type": "text", "text": system,
                      "cache_control": {"type": "ephemeral"}}],
             messages=_cache_last_turn(messages),
-            tools=tools,
-            tool_choice={"type": "auto" if allow_tools else "none"},
         )
+        if tools:   # no tools: no tool fields at all
+            request["tools"] = tools
+            request["tool_choice"] = {"type": "auto" if allow_tools else "none"}
         counted = self._pop_input_tokens()
         message = _send(client, request, self.model, input_tokens=counted)
         text = "".join(block.text for block in message.content if block.type == "text")
@@ -330,8 +331,9 @@ class AnthropicClient:
         """``POST /v1/messages/count_tokens``: free, and no completion is made."""
         import anthropic
 
-        request: dict[str, Any] = dict(model=self.model, system=system,
-                                       messages=messages, tools=tools)
+        request: dict[str, Any] = dict(model=self.model, system=system, messages=messages)
+        if tools:
+            request["tools"] = tools
         counted = _anthropic(anthropic).messages.count_tokens(**request)
         return int(counted.input_tokens)
 
@@ -842,10 +844,13 @@ class GeminiClient:
     def count_input(self, *, system: str, messages: list[dict[str, Any]],
                     tools: list[dict[str, Any]]) -> int:
         """``models/{model}:countTokens``: free, and no completion is made."""
-        request = {"generateContentRequest": {
+        inner: dict[str, Any] = {
             "model": f"models/{self.model}",
             "systemInstruction": {"parts": [{"text": system}]},
-            "contents": to_gemini_contents(messages), "tools": to_gemini_tools(tools)}}
+            "contents": to_gemini_contents(messages)}
+        if tools:
+            inner["tools"] = to_gemini_tools(tools)
+        request = {"generateContentRequest": inner}
         counted = _http_transport("POST", self._url(":countTokens"), request,
                                   self._headers(), 30.0)
         total = counted.get("totalTokens")
