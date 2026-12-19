@@ -13,6 +13,22 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-309 (L97): `python -m sis.viewer --trace` replays the trace's latest
+  weeks (or `--from`/`--to`) with the predictor of `--contract` (default
+  `contracts.default`), draws only the readings from a little before that
+  window, and refuses a malformed fixture episode by name instead of crashing.
+  STAGED_DELIVERY and ENGINE_RULES now name the reviewer's own model,
+  `self_reviewed`, every config section, PADD 5 utilisation with
+  `sis/events.py`, and `sis/promotion.py`, `sis/futility.py`, `sis/events.py`
+  and `sis/llm.py` as FORBIDDEN.
+- OMNI-306 (L94): a conversation turn or token count without tools sends no
+  tool fields to Anthropic (`tools`, `tool_choice`) or to Gemini's
+  `countTokens` (`tools`), as the OpenAI-compatible adapter and Gemini's
+  turns already did.
+- OMNI-310: the two develop blue/green tests whose verdict rests on live
+  latency (a merge that must switch, a slower merge that must be retired) are
+  marked `timing`, so they run serially after the parallel run instead of on a
+  loaded box.
 - OMNI-313 (Phase C 2): the backtest gate's stochastic comparator. A contract
   with `determinism: stochastic` is sampled in one worker batch of
   `sampled_runs` seeds per episode (new contract field, default 32) drawn from
