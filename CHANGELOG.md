@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-307 (L95): the GitHub adapter's write reads the file first through the
+  same check as `_get_file` (a 5xx retried, any failure but a 404 raised), so
+  a 403 or an outage on the read no longer turns into a write without the
+  file's sha and a misleading 422.
 - OMNI-304 (L92): the agent's review rules find `locals()`, a dunder built
   from constant pieces (`'__' + 'class' + '__'`, `'_' * 2`, `''.join`,
   f-strings), `string.Formatter`, and a module reached through other modules

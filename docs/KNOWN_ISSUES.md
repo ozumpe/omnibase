@@ -23,9 +23,6 @@ None open.
 - [OMNI-306] **L94** — `GeminiClient.count_input` and
   `AnthropicClient.converse` send empty `tools: []` when no tools are supplied
   *(found 2026-12-17 by the post-v0.11.0 review)*.
-- [OMNI-307] **L95** — `GitHubVersionControl._put_file` swallows non-404
-  `GET /contents/{path}` errors (e.g. 403/5xx) as `{}` instead of raising
-  *(found 2026-12-17 by the post-v0.11.0 review)*.
 - [OMNI-309] **L97** — `sis/viewer.py` hardcodes `AUTUMN_2022` and
   `CA_PRICE_PERSISTENCE` in `--trace` mode, and `docs/STAGED_DELIVERY.md` plus
   `docs/ENGINE_RULES.md` have four doc-drift items *(found 2026-12-17 by the
@@ -105,6 +102,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-307] **L95** — `GitHubVersionControl._put_file` took a 403 or 5xx on its read for "file absent" and sent a write without the sha, which failed as a misleading 422; the read now retries a 5xx and raises on any failure but a 404, as `_get_file` does
 - [OMNI-304] **L92** — the review rules missed `locals()`, dunders built from constant pieces, `string.Formatter` and modules reached through two allowlisted modules, and `parse_reply` read braces in prose as part of the answer; all are now findings, and each JSON object is tried in turn
 - [OMNI-305] **L93** — a promotion that replaced a contract's episodes (a rotation) left the superseded episode files under `specs/<name>/`, and staging over a symlink named for the contract failed; superseded episodes are now removed and the symlink is replaced
 - [OMNI-308] **L96** — a gate's harness that ended on a worker timeout or crash (`os._exit`, which runs no atexit hook) left every worker it had opened, the backtest's incumbent too, and their `/tmp/sis-worker-*` directories behind; `_end` now closes them first
