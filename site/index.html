@@ -29,6 +29,25 @@
       <p class="note" id="exam-note"></p>
     </section>
 
+    <section id="map" aria-labelledby="map-title">
+      <h2 id="map-title">Where gas costs what</h2>
+      <p class="sub">The forecast is for California, which pays more than almost anywhere else. EIA's weekly survey of regular gasoline shows how far apart the country is: each state takes the price of the narrowest area EIA reports for it, and the dots are cities.</p>
+      <p class="headline" id="map-headline">Loading…</p>
+      <div class="map-card">
+        <div class="map-frame">
+          <svg id="price-map" role="img" aria-labelledby="map-headline"></svg>
+          <div class="tip" id="map-tip" hidden></div>
+        </div>
+        <div class="map-controls">
+          <button type="button" id="map-play" aria-label="Play the last year">▶</button>
+          <input type="range" id="map-week" min="0" max="0" value="0" aria-label="Week">
+          <span class="week-label" id="map-week-label">–</span>
+        </div>
+        <div class="map-legend" id="map-legend" aria-hidden="true"></div>
+      </div>
+      <ol class="ranking" id="map-ranking" aria-label="Every area, most expensive first"></ol>
+    </section>
+
     <section id="tried" aria-labelledby="tried-title">
       <h2 id="tried-title">What it tried</h2>
       <p class="sub">Every idea, including the ones that failed. The failures are what show the exam is real. A rejection names the gate that stopped it, never the exam's numbers.</p>
@@ -68,8 +87,9 @@
 
   <footer>
     <p><strong>What it can't do yet:</strong> it forecasts one thing, one week ahead. The scoreboard starts filling only with weeks scored after the rule was merged, so it is short for now. Open defects are listed in <a data-href="docs/KNOWN_ISSUES.md">KNOWN_ISSUES</a>.</p>
-    <p class="small">Prices: U.S. Energy Information Administration, California weekly retail regular gasoline. Licensed data the engine uses for modelling is never shown here. Data updated <span data-field="generated_at">–</span> from <span data-field="code_version">–</span>. Apache 2.0.</p>
+    <p class="small">Prices: U.S. Energy Information Administration, weekly retail regular gasoline. Map shapes: U.S. Census Bureau via us-atlas (ISC). Licensed data the engine uses for modelling is never shown here. Data updated <span data-field="generated_at">–</span> from <span data-field="code_version">–</span>. Apache 2.0.</p>
   </footer>
   <script src="app.js"></script>
+  <script src="map.js"></script>
 </body>
 </html>

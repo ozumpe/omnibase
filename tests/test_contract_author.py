@@ -607,3 +607,49 @@ def test_load_staged_review_and_promote_refuse_symlinks(
     with pytest.raises(ValueError, match="symlink"):
         promote(staged, approved=True, digest=staged.digest, specs_dir=tmp_path / "specs")
     assert not (tmp_path / "specs").exists()
+
+
+# --- OMNI-305 (L93) -------------------------------------------------------------------
+
+
+def _promoted(tmp_path: pathlib.Path, files: dict[str, str]) -> pathlib.Path:
+    staged = stage(_draft(name="rotated", files=files), staging_dir=tmp_path / "staging")
+    return promote(staged, approved=True, digest=staged.digest, specs_dir=tmp_path / "specs")
+
+
+def test_a_promotion_that_replaces_the_episodes_removes_the_superseded_ones(
+        tmp_path: pathlib.Path) -> None:
+    # After a rotation the old held-out episodes stayed under specs/<name>/,
+    # beside the new set, though no index named them any more.
+    old = {f"private/backtests/2022-09-{d}_{kind}.json": "{}"
+           for d in ("05", "12") for kind in ("fixture", "expect")}
+    old |= {"backtests/2022-09-05_fixture.json": "{}", "private.json": "{}"}
+    target = _promoted(tmp_path, old)
+    new = {f"private/backtests/2022-10-{d}_{kind}.json": "{}"
+           for d in ("17", "24") for kind in ("fixture", "expect")}
+    new |= {"backtests/2022-10-17_fixture.json": "{}", "private.json": "{\"v\": 2}"}
+    _promoted(tmp_path, new)
+    held = sorted(p.relative_to(target).as_posix() for p in target.rglob("*.json"))
+    assert held == sorted(new)
+
+
+def test_a_promotion_without_episodes_keeps_the_promoted_ones(tmp_path: pathlib.Path) -> None:
+    # A training split promoted alone replaces no episode.
+    target = _promoted(tmp_path, {"private/backtests/2022-09-05_fixture.json": "{}",
+                                  "backtests/2022-09-05_fixture.json": "{}"})
+    _promoted(tmp_path, {"training.json": "{}"})
+    assert (target / "private/backtests/2022-09-05_fixture.json").exists()
+    assert (target / "backtests/2022-09-05_fixture.json").exists()
+
+
+def test_staging_never_writes_through_a_symlink(tmp_path: pathlib.Path) -> None:
+    # The staging area is loop-writable. A dangling symlink named for the
+    # contract was not "there", so staging wrote the draft wherever it pointed.
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    elsewhere = tmp_path / "specs" / "planner"
+    (staging / "planner").symlink_to(elsewhere, target_is_directory=True)
+    staged = stage(_draft(), staging_dir=staging)
+    assert not elsewhere.exists()
+    assert not (staging / "planner").is_symlink()
+    assert (staged.directory / "tests.py").read_text(encoding="utf-8") == "# drafted\n"

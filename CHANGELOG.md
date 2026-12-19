@@ -13,6 +13,33 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-307 (L95): the GitHub adapter's write reads the file first through the
+  same check as `_get_file` (a 5xx retried, any failure but a 404 raised), so
+  a 403 or an outage on the read no longer turns into a write without the
+  file's sha and a misleading 422.
+- OMNI-304 (L92): the agent's review rules find `locals()`, a dunder built
+  from constant pieces (`'__' + 'class' + '__'`, `'_' * 2`, `''.join`,
+  f-strings), `string.Formatter`, and a module reached through other modules
+  (`re.enum.bltns`, `collections.abc.sys`, `from re import enum`). The
+  reviewer's reply is read object by object, so braces in its prose no longer
+  hide the answer, and two different answers are not an approval.
+- OMNI-305 (L93): a promotion that brings episodes (a rotation, a rebuild)
+  removes the episode files under `specs/<name>/backtests/` and
+  `private/backtests/` that it does not name; one that brings none (a
+  training split alone) leaves them. Staging removes a symlink named for the
+  contract instead of following it.
+- OMNI-308 (L96): a gate's harness that ends on a worker timeout or crash
+  closes every sandbox worker it opened before `os._exit`, the backtest's
+  incumbent included, so none keeps running and no `/tmp/sis-worker-*`
+  directory is left behind (`sandbox_worker._OPEN`).
+- OMNI-318 (Phase C): the landing page has a price map. EIA's weekly retail
+  regular gasoline for the U.S., its regions, nine states and ten cities
+  shades each state by the finest area covering it, with a ranking, the
+  change on the week and a slider over the last year.
+  `scripts/export_price_map.py` writes `site/data/prices.json` from the bulk
+  file through the sanitising door and `sis.site_export` (its own allowlist;
+  never the trace, never a model input); `scripts/build_us_map.py` made the
+  shapes from us-atlas (ISC).
 - OMNI-312 (Phase C 1): `sis/scoring.py` (FORBIDDEN), proper scoring rules for
   a forecast given as samples: CRPS (energy form, exact for the samples'
   empirical distribution), Brier, log score and `exceedance_probability`, all
