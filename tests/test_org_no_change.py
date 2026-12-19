@@ -57,16 +57,18 @@ NO_GAIN_IMPL: dict[str, Any] = {
     pytest.param((NO_GAIN_IMPL, "no_gain"), id="no_gain"),
 ])
 def handles(request):  # type: ignore[no-untyped-def]
+    from tests.conftest import fresh_org
+
     impl, status = request.param
-    h = org.bootstrap()
-    h["SWE"] = SimpleNamespace(
-        # A Class-1 target is never "already built" (OMNI-149).
-        already_built=SimpleNamespace(remote=lambda contract_name=None: ray.put(None)),
-        implement=SimpleNamespace(
-            remote=lambda story_id, contract_name=None, earlier=(), retrain=False: ray.put(impl)))
-    h["_expected_status"] = status
-    yield h
-    ray.shutdown()
+    with fresh_org() as h:
+        h["SWE"] = SimpleNamespace(
+            # A Class-1 target is never "already built" (OMNI-149).
+            already_built=SimpleNamespace(remote=lambda contract_name=None: ray.put(None)),
+            implement=SimpleNamespace(
+                remote=lambda story_id, contract_name=None, earlier=(), retrain=False:
+                ray.put(impl)))
+        h["_expected_status"] = status
+        yield h
 
 
 def test_no_change_files_no_bug(handles) -> None:  # type: ignore[no-untyped-def]

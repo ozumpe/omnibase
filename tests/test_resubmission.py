@@ -37,11 +37,10 @@ def workdir(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
 
 @pytest.fixture(scope="module")
 def handles() -> Iterator[dict[str, Any]]:
-    ray.shutdown()
-    try:
-        yield org.bootstrap()
-    finally:
-        ray.shutdown()
+    from tests.conftest import fresh_org
+
+    with fresh_org() as h:
+        yield h
 
 
 def _register(handles: dict[str, Any], workdir: pathlib.Path, name: str) -> str:

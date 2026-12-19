@@ -166,7 +166,7 @@ def test_the_required_check_waits_for_every_job_and_always_reports() -> None:
     """
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
     gate = _job_block(workflow, "test")
-    assert "needs: [changes, lint, fast, serve, sandbox-docker, docs]" in gate
+    assert "needs: [changes, lint, fast, timing, serve, sandbox-docker, docs]" in gate
     assert "if: always()" in gate
     assert "scripts/ci_gate.py verdict" in gate
 
@@ -181,7 +181,7 @@ def test_the_workflow_is_never_skipped_by_path_filters() -> None:
 
 def test_the_suites_run_on_code_changes_and_the_docs_gate_on_docs_changes() -> None:
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
-    for job in ("lint", "fast", "serve", "sandbox-docker"):
+    for job in ("lint", "fast", "timing", "serve", "sandbox-docker"):
         assert "if: needs.changes.outputs.docs_only != 'true'" in _job_block(workflow, job)
     docs = _job_block(workflow, "docs")
     assert "if: needs.changes.outputs.docs_only == 'true'" in docs
@@ -323,11 +323,11 @@ def test_the_default_run_excludes_the_timing_marker() -> None:
     assert "not timing" in addopts
 
 
-def test_ci_runs_the_timing_tests_serially_in_the_fast_job() -> None:
-    """Excluded by default, so without this step they would run nowhere."""
-    fast = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "fast")
-    line = next((ln for ln in fast.splitlines() if "-m \"timing" in ln), None)
-    assert line is not None, "the fast job must run the timing-marked tests"
+def test_ci_runs_the_timing_tests_serially_in_the_timing_job() -> None:
+    """Excluded by default, so without this job they would run nowhere."""
+    timing = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "timing")
+    line = next((ln for ln in timing.splitlines() if "-m \"timing" in ln), None)
+    assert line is not None, "the timing job must run the timing-marked tests"
     assert "-n 0" in line and "no:xdist" not in line
 
 

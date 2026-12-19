@@ -269,36 +269,45 @@ def test_the_example_database_is_disabled_in_the_sandbox() -> None:
 # --- the gate, end to end -------------------------------------------------
 
 
+@pytest.fixture(scope="module")
+def _evades_seed7() -> gauntlet.Result:
+    return gauntlet.validate(ROMAN_EVADES_ACCEPTANCE, contract=ROMAN, seed=7)
+
+
+@pytest.fixture(scope="module")
+def _raises_seed7() -> gauntlet.Result:
+    return gauntlet.validate(ROMAN_RAISES_OUTSIDE_ACCEPTANCE, contract=ROMAN, seed=7)
+
+
 def test_a_correct_candidate_passes_every_law() -> None:
     assert gauntlet.validate(ROMAN_OK, contract=ROMAN).passed
 
 
-def test_a_candidate_that_satisfies_every_spec_case_can_still_break_a_law() -> None:
+def test_a_candidate_that_satisfies_every_spec_case_can_still_break_a_law(
+    _evades_seed7: gauntlet.Result,
+) -> None:
     """The reason this gate exists.
 
     ROMAN_EVADES_ACCEPTANCE is correct for all ten values the acceptance tests
     enumerate. Only a law over generated inputs finds the band where it is not.
     """
-    result = gauntlet.validate(ROMAN_EVADES_ACCEPTANCE, contract=ROMAN, seed=7)
-    assert not result.passed
-    assert gate_from_reason(result.reason) == "invariant"
-    assert "round_trip" in result.reason
+    assert not _evades_seed7.passed
+    assert gate_from_reason(_evades_seed7.reason) == "invariant"
+    assert "round_trip" in _evades_seed7.reason
 
 
-def test_a_violation_reports_a_shrunk_counterexample() -> None:
+def test_a_violation_reports_a_shrunk_counterexample(_evades_seed7: gauntlet.Result) -> None:
     # The payoff over plain seeded random generation: 'args=(1000,)' is the
     # boundary of the defect, not whichever value happened to trip it.
-    result = gauntlet.validate(ROMAN_EVADES_ACCEPTANCE, contract=ROMAN, seed=7)
-    assert "args=(1000,)" in result.reason
+    assert "args=(1000,)" in _evades_seed7.reason
 
 
-def test_a_violation_is_reproducible_from_the_seed_alone() -> None:
+def test_a_violation_is_reproducible_from_the_seed_alone(_evades_seed7: gauntlet.Result) -> None:
     # Without this the recorded counterexample names something nobody can
     # regenerate, which is most of the value of recording it.
-    first = gauntlet.validate(ROMAN_EVADES_ACCEPTANCE, contract=ROMAN, seed=7)
     second = gauntlet.validate(ROMAN_EVADES_ACCEPTANCE, contract=ROMAN, seed=7)
-    assert first.reason == second.reason
-    assert first.seed == second.seed == 7
+    assert _evades_seed7.reason == second.reason
+    assert _evades_seed7.seed == second.seed == 7
 
 
 def test_the_seed_reaches_the_reason_so_it_lands_in_the_episodic_log() -> None:
@@ -307,16 +316,13 @@ def test_the_seed_reaches_the_reason_so_it_lands_in_the_episodic_log() -> None:
 
 
 def test_seeds_differ_between_runs_when_the_caller_does_not_pin_one() -> None:
-    """A fixed seed would mean a fixed input set, which a candidate could learn.
-
-    Checked on the context rather than by running the gate twice, so the test
-    does not depend on two random draws differing.
-    """
+    """A fixed seed would mean a fixed input set, which a candidate could learn."""
+    fast_roman = replace(ROMAN, invariant_examples=15)
     seeds = {
-        gauntlet.validate(ROMAN_EVADES_ACCEPTANCE, contract=ROMAN).seed
-        for _ in range(3)
+        gauntlet.validate(ROMAN_EVADES_ACCEPTANCE, contract=fast_roman).seed
+        for _ in range(2)
     }
-    assert len(seeds) > 1
+    assert len(seeds) == 2
 
 
 def test_an_unresolvable_law_is_a_harness_fault_not_the_candidates() -> None:
@@ -377,18 +383,20 @@ def test_the_candidate_gets_a_copy_of_the_args_the_law_judges() -> None:
 # --- M11: a candidate's own exception is the candidate's failure ---------
 
 
-def test_a_candidate_that_raises_outside_the_acceptance_range_fails_the_invariant_gate() -> None:
-    result = gauntlet.validate(ROMAN_RAISES_OUTSIDE_ACCEPTANCE, contract=ROMAN, seed=7)
-    assert not result.passed
-    assert not result.reason.startswith("harness"), result.reason
-    assert gate_from_reason(result.reason) == "invariant"
-    assert "IndexError" in result.reason and "to_roman" in result.reason
-    assert "seed=7" in result.reason, "the seed is the reproduction handle"
+def test_a_candidate_that_raises_outside_the_acceptance_range_fails_the_invariant_gate(
+    _raises_seed7: gauntlet.Result,
+) -> None:
+    assert not _raises_seed7.passed
+    assert not _raises_seed7.reason.startswith("harness"), _raises_seed7.reason
+    assert gate_from_reason(_raises_seed7.reason) == "invariant"
+    assert "IndexError" in _raises_seed7.reason and "to_roman" in _raises_seed7.reason
+    assert "seed=7" in _raises_seed7.reason, "the seed is the reproduction handle"
 
 
-def test_the_counterexample_is_shrunk_to_the_edge_of_the_band() -> None:
-    result = gauntlet.validate(ROMAN_RAISES_OUTSIDE_ACCEPTANCE, contract=ROMAN, seed=7)
-    assert "args=(2000,)" in result.reason
+def test_the_counterexample_is_shrunk_to_the_edge_of_the_band(
+    _raises_seed7: gauntlet.Result,
+) -> None:
+    assert "args=(2000,)" in _raises_seed7.reason
 
 
 def test_a_candidate_that_exits_mid_call_does_not_read_as_a_pass() -> None:

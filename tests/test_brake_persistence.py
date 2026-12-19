@@ -39,10 +39,11 @@ class _DiskFull(episodic.JsonlEpisodicStore):
 
 @pytest.fixture(scope="module")
 def handles():  # type: ignore[no-untyped-def]
-    h = org.bootstrap()
-    ray.get(h["SWE"].__ray_call__.remote(_proposals_cost_money))
-    yield h
-    ray.shutdown()
+    from tests.conftest import fresh_org
+
+    with fresh_org() as h:
+        ray.get(h["SWE"].__ray_call__.remote(_proposals_cost_money))
+        yield h
 
 
 @pytest.fixture(autouse=True)

@@ -39,6 +39,7 @@ the candidate passes all gates.
 """
 
 import ast
+import atexit
 import contextlib
 import dataclasses
 import functools
@@ -849,6 +850,9 @@ def _harness_env(ctx: _GateContext) -> dict[str, str]:
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONHASHSEED": "0",
         "HYPOTHESIS_STORAGE_DIRECTORY": str(scratch / ".hypothesis"),
+        # Acceptance suites are stdlib+pytest only; skipping third-party plugin
+        # discovery (xdist, hypothesis, panel/bokeh, ...) halves pytest startup.
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
     })
     return env
 
@@ -1542,9 +1546,48 @@ def _gate_noop(ctx: _GateContext) -> Result | None:
     return None
 
 
+_MYPY_STDLIB_WARMUP = (
+    "import collections, datetime, functools, itertools, json, math, os, "
+    "random, re, statistics, sys, time, typing\n"
+)
+
+
+@functools.cache
+def _mypy_stdlib_cache() -> pathlib.Path | None:
+    """A process-private read-only stdlib `.mypy_cache` seed (copied per candidate).
+
+    Each `_gate_mypy` run gets its own fresh writable copy inside its own tmpdir
+    so candidates never share mutable cache state while avoiding re-parsing
+    Python's stdlib typeshed on every validation. Skipped in docker mode.
+    """
+    root = pathlib.Path(tempfile.mkdtemp(prefix="sis-mypy-seed-"))
+    atexit.register(shutil.rmtree, root, True)
+    seed = root / ".mypy_cache"
+    warm = root / "_warmup.py"
+    warm.write_text(_MYPY_STDLIB_WARMUP, encoding="utf-8")
+    try:
+        proc = subprocess.run(
+            [_PY, "-m", "mypy", "--strict", "--cache-dir", str(seed), str(warm)],
+            cwd=str(root), capture_output=True, text=True, timeout=30.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not seed.is_dir():
+        return None
+    for leftover in seed.rglob("_warmup.*"):
+        with contextlib.suppress(OSError):
+            leftover.unlink()
+    return seed
+
+
 def _gate_mypy(ctx: _GateContext) -> Result | None:
     """Static types. Generated code must be fully annotated — see DESIGN.md §5."""
     cache = pathlib.Path(ctx.env.get("HOME", ctx.tmpdir)) / ".mypy_cache"
+    if sandbox_mode() != "docker" and not cache.exists():
+        seed = _mypy_stdlib_cache()
+        if seed is not None:
+            with contextlib.suppress(OSError):
+                shutil.copytree(seed, cache)
     result = _run(
         [_PY, "-m", "mypy", "--strict", "--cache-dir", str(cache), str(ctx.candidate)],
         ctx.tmpdir, ctx.env,

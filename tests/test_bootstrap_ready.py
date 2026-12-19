@@ -17,17 +17,15 @@ import pytest
 import ray
 
 from sis import org
+from tests.conftest import fresh_org
 
 ROLES = {"CEO", "PM", "CTO", "Designer", "SWE", "QA", "DevOps"}
 
 
 @pytest.fixture(scope="module")
 def handles() -> Iterator[dict[str, Any]]:
-    if ray.is_initialized():
-        ray.shutdown()   # a cluster another module left running has its roles registered
-    h = org.bootstrap()
-    yield h
-    ray.shutdown()
+    with fresh_org() as h:
+        yield h
 
 
 def test_the_whole_org_is_registered_when_bootstrap_returns(handles: dict[str, Any]) -> None:
