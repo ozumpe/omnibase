@@ -88,6 +88,7 @@ EXIT_NOT_REPRODUCIBLE = 11  # a stochastic candidate's sample changed under the 
 EXIT_IGNORES_SEED = 12      # a stochastic candidate gave one value whatever its seed
 EXIT_MISCALIBRATED = 13     # its held-out interval coverage is outside the band (OMNI-314)
 EXIT_TOO_FEW_TO_CALIBRATE = 14  # too few held-out questions to judge calibration (harness)
+EXIT_NO_SHOCK_CONTEXT = 15  # the contract's shock context is missing or malformed (harness)
 
 # A stochastic contract's forecast for one question is this many samples, one
 # per seed (OMNI-313). A contract field (``sampled_runs``) like ``diff_trials``:
@@ -187,6 +188,50 @@ class BacktestSkill:
             raise ValueError("a skill check names the baseline it must beat")
         if not 0.0 <= self.margin < 1.0:
             raise ValueError(f"margin must be in [0.0, 1.0), got {self.margin}")
+
+
+@dataclass(frozen=True)
+class ShockWeighting:
+    """Held-out shock weeks that a known input explains count more (OMNI-320).
+
+    Human-set, per contract. *context* names a function in the contract's
+    oracle, called with each held-out episode's arguments like the baseline,
+    that returns ``{"previous": <the target's last known value>, "explained":
+    <whether a known input moved with it>}``; it is trusted code and runs in the
+    harness. A week is a shock when its outcome moved from ``previous`` by more
+    than the *quantile* of the training split's weekly moves
+    (:func:`sis.scoring.shock_threshold`). An explained shock weighs *weight*,
+    every other week 1. Shocks no input explains are counted and reported as a
+    likely missing input.
+    """
+
+    context: str
+    weight: float
+    quantile: float = 0.9
+
+    def __post_init__(self) -> None:
+        if not self.context:
+            raise ValueError("shock weighting names the oracle function that gives each "
+                             "week's context")
+        if not (isinstance(self.weight, int | float) and 1.0 <= self.weight <= 10.0):
+            raise ValueError(f"shock weight must be in [1, 10], got {self.weight!r}")
+        if not (isinstance(self.quantile, int | float) and 0.5 <= self.quantile < 1.0):
+            raise ValueError(f"shock quantile must be in [0.5, 1), got {self.quantile!r}")
+
+
+def target_changes(training: TrainingSplit) -> list[float]:
+    """The training split's absolute week-on-week moves of its target series. Pure.
+
+    What a shock threshold is fitted on: the training split only, so no held-out
+    answer can move it (OMNI-320). Records are ordered by event time; one that
+    is not a number is skipped.
+    """
+    points = sorted(
+        (parse_event_time(str(r["event_time"]), where=training.path), float(r["value"]))
+        for r in training.state["readings"]
+        if r.get("series") == training.target and isinstance(r.get("value"), int | float)
+        and not isinstance(r.get("value"), bool))
+    return [abs(b - a) for (_, a), (_, b) in zip(points, points[1:], strict=False)]
 
 
 def check_skill(
@@ -523,6 +568,7 @@ def build_script(
     seeds: Sequence[int] | None = None,
     scoring_path: str | None = None,
     calibration: Mapping[str, Any] | None = None,
+    shocks: Mapping[str, Any] | None = None,
 ) -> str:
     """Build the backtest script, which the gate runs in its harness process.
 
@@ -571,7 +617,8 @@ def build_script(
     :func:`_stochastic_script`'s: the comparator changes, nothing else. Without
     them the script is byte for byte what it was before Phase C. *calibration*
     (``levels``, ``z``, ``min_questions``, a :class:`sis.scoring.CalibrationCheck`
-    as plain values) is used only then.
+    as plain values) and *shocks* (``context``, ``weight``, ``threshold``,
+    OMNI-320) are used only then.
     """
     if seeds is not None:
         if scoring_path is None:
@@ -581,7 +628,8 @@ def build_script(
             candidate_path=candidate_path, canonical_path=canonical_path,
             scoring_path=scoring_path, oracle_path=oracle_path, entry=entry, plan=plan,
             nonce=nonce, skill=skill, incumbent=incumbent, seeds=list(seeds),
-            calibration=dict(calibration) if calibration is not None else None)
+            calibration=dict(calibration) if calibration is not None else None,
+            shocks=dict(shocks) if shocks is not None else None)
     verdict = f"OK {nonce}" if nonce else "OK"
     skill_plan = None if skill is None else {"baseline": skill.baseline,
                                              "margin": skill.margin}
@@ -797,6 +845,7 @@ def _stochastic_script(
     incumbent: Mapping[str, Any] | None,
     seeds: list[int],
     calibration: dict[str, Any] | None = None,
+    shocks: dict[str, Any] | None = None,
 ) -> str:
     """The backtest script for a stochastic contract (OMNI-313, Phase C 2).
 
@@ -938,6 +987,13 @@ def _stochastic_script(
 
         cand_scores, base_scores, inc_scores, pits = [], [], [], []
         calibration = {calibration!r}
+        shocks = {shocks!r}
+        shock_flags, explained_flags = [], []
+        if shocks is not None:
+            context_fn = getattr(oracle, shocks["context"], None) if oracle else None
+            if not callable(context_fn):
+                print("NOSHOCKCONTEXT", shocks["context"])
+                sys.exit({EXIT_NO_SHOCK_CONTEXT})
         varied = False
         holdout_seen = False
         holdout_varied = False
@@ -1000,6 +1056,16 @@ def _stochastic_script(
             cand_scores.append(cand_score)
             base_scores.append(base_score)
             pits.append(scoring.pit(samples, expected))
+            if shocks is not None:
+                context = canon.canonical(context_fn(*copy.deepcopy(args)))
+                if not (isinstance(context, dict) and _number(context.get("previous"))
+                        and isinstance(context.get("explained"), bool)):
+                    print("NOSHOCKCONTEXT", shocks["context"],
+                          "returned something other than {{previous, explained}}")
+                    sys.exit({EXIT_NO_SHOCK_CONTEXT})
+                shock_flags.append(scoring.is_shock(context["previous"], expected,
+                                                    shocks["threshold"]))
+                explained_flags.append(context["explained"])
             if inc is not None:
                 inc_samples = None
                 if inc:
@@ -1026,6 +1092,14 @@ def _stochastic_script(
             print("IGNORESSEED", json.dumps({{"runs": len(seeds)}}))
             sys.exit({EXIT_IGNORES_SEED})
 
+        weights = None
+        if shocks is not None:
+            weights = scoring.shock_weights(shock_flags, explained_flags, shocks["weight"])
+            # Counts only, never which weeks (M31).
+            print("SHOCKS", json.dumps({{
+                "shocks": sum(shock_flags),
+                "unexplained": scoring.unexplained_shocks(shock_flags, explained_flags)}}))
+
         if calibration is not None and cand_scores:
             # Calibration before skill (OMNI-314): a sharp but over-confident
             # forecast fails here with its own reason. Only the level and the
@@ -1045,7 +1119,7 @@ def _stochastic_script(
         if skill is not None and cand_scores:
             # Neither score is said: both are measured on held-out answers (M31).
             versus = scoring.paired_comparison(cand_scores, base_scores,
-                                               margin=skill["margin"])
+                                               margin=skill["margin"], weights=weights)
             if versus.verdict is scoring.ComparisonVerdict.UNMEASURABLE:
                 print("NOBASELINE", skill["baseline"],
                       "cannot be compared (unmeasurable: too few episodes or zero baseline error)")
@@ -1062,7 +1136,8 @@ def _stochastic_script(
             if inc is not None:
                 if inc:
                     inc.close()
-                versus = scoring.paired_comparison(cand_scores, inc_scores, margin=0.0)
+                versus = scoring.paired_comparison(cand_scores, inc_scores, margin=0.0,
+                                                   weights=weights)
                 if versus.verdict is not scoring.ComparisonVerdict.ACCEPT:
                     print("NOGAIN", json.dumps({{"episodes": len(cand_scores),
                                                  "verdict": versus.verdict.value,

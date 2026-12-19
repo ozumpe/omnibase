@@ -213,12 +213,25 @@ def t_quantile(p: float, df: int) -> float:
     return (low + high) / 2.0
 
 
+def _weights(weights: Sequence[float] | None, n: int) -> list[float] | None:
+    """Checked per-question weights, or None when they would change nothing."""
+    if weights is None:
+        return None
+    if len(weights) != n:
+        raise ValueError(f"one weight per question, got {len(weights)} for {n}")
+    w = [_finite(x, "every weight") for x in weights]
+    if any(x <= 0.0 for x in w):
+        raise ValueError("every weight is positive")
+    return None if len(set(w)) <= 1 else w
+
+
 def paired_comparison(
     candidate: Sequence[float],
     reference: Sequence[float],
     *,
     margin: float,
     confidence: float = DEFAULT_CONFIDENCE,
+    weights: Sequence[float] | None = None,
 ) -> Comparison:
     """Is the candidate's mean score at least *margin* below the reference's? Pure.
 
@@ -240,6 +253,11 @@ def paired_comparison(
 
     Unequal lengths, a negative or non-finite score, a margin outside
     ``[0, 1)`` or a confidence outside ``(0, 1)`` is refused.
+
+    *weights* (OMNI-320), one positive weight per question, weigh the means
+    and the interval (reliability weights; the t-interval's degrees of
+    freedom follow the effective number of questions). Equal weights, or
+    None, take exactly the unweighted path.
     """
     if len(candidate) != len(reference):
         raise ValueError(f"paired scores need one per question on both sides, got "
@@ -255,6 +273,7 @@ def paired_comparison(
     if any(s < 0.0 for s in (*cand, *ref)):
         raise ValueError("scores here are lower-is-better and never negative")
     n = len(cand)
+    w = _weights(weights, n)
     nan = math.nan
     if n < MIN_QUESTIONS:
         return Comparison(ComparisonVerdict.UNMEASURABLE, n, nan, nan, nan, nan, nan, nan,
@@ -271,6 +290,19 @@ def paired_comparison(
     contrast_s = [c - (1.0 - m) * r for c, r in zip(c_scaled, r_scaled, strict=True)]
     mean_contrast_s = statistics.fmean(contrast_s)
     half_s = t_quantile(0.5 + conf / 2.0, n - 1) * statistics.stdev(contrast_s) / math.sqrt(n)
+    if w is not None:
+        total = math.fsum(w)
+        cand_mean_s = math.fsum(wi * c for wi, c in zip(w, c_scaled, strict=True)) / total
+        ref_mean_s = math.fsum(wi * r for wi, r in zip(w, r_scaled, strict=True)) / total
+        mean_diff_s = cand_mean_s - ref_mean_s
+        mean_contrast_s = math.fsum(wi * x for wi, x in zip(w, contrast_s, strict=True)) / total
+        squares = math.fsum(wi * wi for wi in w)
+        spread = math.fsum(wi * (x - mean_contrast_s) ** 2
+                           for wi, x in zip(w, contrast_s, strict=True))
+        variance = spread / (total - squares / total)
+        effective = total * total / squares
+        df = max(1, int(effective) - 1)
+        half_s = t_quantile(0.5 + conf / 2.0, df) * math.sqrt(variance * squares) / total
     low_s, high_s = mean_contrast_s - half_s, mean_contrast_s + half_s
     cand_mean, ref_mean = cand_mean_s * scale, ref_mean_s * scale
     mean_diff = mean_diff_s * scale
@@ -386,3 +418,76 @@ def calibration(pits: Sequence[float], check: CalibrationCheck) -> Calibration:
         if covered > level + band:
             return Calibration(CalibrationVerdict.UNDERCONFIDENT, n, level)
     return Calibration(CalibrationVerdict.CALIBRATED, n)
+
+
+# --- shocks (OMNI-320) ------------------------------------------------------
+#
+# Olaf, 2026-12-19: "shocks need to count more, however, the model will miss
+# inputs that are causing these shocks, so it may learn something but not the
+# right thing." So a held-out week whose outcome jumped counts more only when a
+# known input moved with it (explained); a jump no input explains keeps weight 1
+# and is counted, as the sign of a missing input.
+
+DEFAULT_SHOCK_QUANTILE = 0.9
+# Weekly changes a threshold needs: a decile of fewer is a guess.
+MIN_SHOCK_HISTORY = 20
+
+
+def quantile(values: Sequence[float], q: float) -> float:
+    """The *q* quantile of *values*, linearly interpolated between order statistics. Pure."""
+    xs = sorted(_samples(values))
+    p = _finite(q, "q")
+    if not 0.0 <= p <= 1.0:
+        raise ValueError(f"q must be in [0, 1], got {p!r}")
+    position = p * (len(xs) - 1)
+    low = math.floor(position)
+    high = min(low + 1, len(xs) - 1)
+    return xs[low] + (xs[high] - xs[low]) * (position - low)
+
+
+def shock_threshold(changes: Sequence[float], q: float = DEFAULT_SHOCK_QUANTILE) -> float:
+    """How large a weekly move must be to count as a shock: the *q* quantile of *changes*. Pure.
+
+    *changes* are absolute week-on-week moves of the target **in the training
+    split only**, so no held-out answer can move the threshold. Fewer than
+    :data:`MIN_SHOCK_HISTORY`, or a zero threshold (every week a shock), is
+    refused.
+    """
+    if len(changes) < MIN_SHOCK_HISTORY:
+        raise ValueError(f"a shock threshold needs at least {MIN_SHOCK_HISTORY} weekly "
+                         f"changes, got {len(changes)}")
+    if any(_finite(c, "every change") < 0.0 for c in changes):
+        raise ValueError("changes are absolute moves, never negative")
+    threshold = quantile(changes, q)
+    if threshold <= 0.0:
+        raise ValueError("the training split barely moves: a zero threshold would make "
+                         "every week a shock")
+    return threshold
+
+
+def is_shock(previous: float, outcome: float, threshold: float) -> bool:
+    """Whether the move from *previous* to *outcome* is beyond *threshold*. Pure."""
+    return abs(_finite(outcome, "the outcome") - _finite(previous, "the previous value")) \
+        > _finite(threshold, "the threshold")
+
+
+def shock_weights(shocks: Sequence[bool], explained: Sequence[bool],
+                  weight: float) -> list[float]:
+    """Per-question weights: *weight* for an explained shock, 1 otherwise. Pure.
+
+    An unexplained shock keeps weight 1: fitting a jump no input explains
+    earns the candidate nothing extra.
+    """
+    if len(shocks) != len(explained):
+        raise ValueError("one explained flag per question")
+    w = _finite(weight, "the shock weight")
+    if w < 1.0:
+        raise ValueError(f"a shock weight is at least 1, got {w!r}")
+    return [w if s and e else 1.0 for s, e in zip(shocks, explained, strict=True)]
+
+
+def unexplained_shocks(shocks: Sequence[bool], explained: Sequence[bool]) -> int:
+    """How many shocks no known input explains: the likely-missing-input count. Pure."""
+    if len(shocks) != len(explained):
+        raise ValueError("one explained flag per question")
+    return sum(1 for s, e in zip(shocks, explained, strict=True) if s and not e)

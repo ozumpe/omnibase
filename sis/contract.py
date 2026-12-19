@@ -37,6 +37,7 @@ from sis.backtest import (
     TRAINING_FILE,
     Backtest,
     BacktestSkill,
+    ShockWeighting,
     TrainingSplit,
     check_sampled_runs,
     check_skill,
@@ -108,6 +109,27 @@ def check_holdout_budget(limit: int | None, *, contract: str) -> None:
     if limit is not None and (type(limit) is not int or limit < 1):
         raise ValueError(f"contract {contract!r}: holdout_budget must be a whole number of "
                          f"at least 1, or None for brakes.holdout_budget; got {limit!r}")
+
+
+def check_shocks(shocks: ShockWeighting | None, spec: FeatureContract, *,
+                 contract: str) -> None:
+    """Refuse shock weighting that could not be applied, at declaration (OMNI-320).
+
+    It weighs a stochastic contract's skill comparison, so it needs one; its
+    threshold is fitted on the training split, so it needs that too; and its
+    context function lives in the oracle.
+    """
+    if shocks is None:
+        return
+    if spec.determinism is not Determinism.STOCHASTIC or spec.skill is None:
+        raise ValueError(f"contract {contract!r}: shock weighting weighs a stochastic "
+                         "contract's skill comparison, and this contract has none")
+    if spec.training is None:
+        raise ValueError(f"contract {contract!r}: a shock threshold is fitted on the "
+                         "training split, and this contract declares none")
+    if spec.oracle_path is None:
+        raise ValueError(f"contract {contract!r}: shock context {shocks.context!r} is "
+                         "resolved in the contract's oracle, but it has none")
 
 
 def check_stochastic(spec: Contract, *, contract: str) -> None:
@@ -518,6 +540,9 @@ class FeatureContract:
     # History the proposer may see and fit on (OMNI-205): all of it known before
     # the first held-out episode. No gate reads it.
     training: TrainingSplit | None = None
+    # Held-out shock weeks a known input explains count more (OMNI-320);
+    # None, the default, weighs every week alike. Human-set.
+    shocks: ShockWeighting | None = None
     # For a forecast: how long after the week's value first became known its
     # question is asked, as its fixture asks it (fixture_builder.Question).
     # The live error series asks the same moment (OMNI-239), or it scores the
@@ -572,6 +597,7 @@ class FeatureContract:
                          if self.determinism is Determinism.STOCHASTIC else 1),
         )
         check_training(self.training, self.backtests, contract=self.name)
+        check_shocks(self.shocks, self, contract=self.name)
         check_holdout_budget(self.holdout_budget, contract=self.name)
         check_sampled_runs(self.sampled_runs, contract=self.name)
         check_stochastic(self, contract=self.name)

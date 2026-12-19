@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-320 (Phase C 5a): shock-weighted held-out scoring for stochastic
+  contracts. New `FeatureContract.shocks` (`ShockWeighting`): a held-out week
+  that moved beyond a quantile of the training split's weekly moves is a shock;
+  it weighs more in the skill and incumbent comparisons only when the
+  contract's oracle says a known input moved with it. Unexplained shocks keep
+  weight 1 and are counted (`Result.unexplained_shocks`, "likely missing input"
+  in the reason). `scoring.paired_comparison` takes optional weights.
 - OMNI-314 (Phase C 3): a stochastic forecast must be calibrated as well as
   skilled. The held-out coverage of central intervals (PIT from ranks; levels
   0.5 and 0.9, band of two binomial standard errors) is checked before skill;

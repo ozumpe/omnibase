@@ -448,6 +448,19 @@ touch the code a rule is about. History (what changed when) belongs in
     coverage. A stochastic contract with held-out episodes must name a skill
     check and hold at least `calibration.min_questions` (default 20, floor 5) of
     them, or it is refused at declaration: with fewer, a band passes by chance.
+  - **Shock weeks a known input explains count more** (OMNI-320, Phase C 5a;
+    Olaf's decision of 2026-12-19). A stochastic `FeatureContract` may set
+    `shocks` (`backtest.ShockWeighting`: an oracle `context` function, a
+    `weight` from 1 to 10, a `quantile`). The threshold is that quantile of the
+    training split's weekly moves of its target (`backtest.target_changes`,
+    `scoring.shock_threshold`), never of held-out answers. A held-out week whose
+    outcome moved beyond it from the context's `previous` is a shock; it weighs
+    `weight` in the skill and incumbent comparisons only when the context says
+    a known input moved with it (`explained`). A shock no input explains keeps
+    weight 1, so fitting it earns nothing, and is counted: the result carries
+    `unexplained_shocks` and its reason says "likely missing input", counts only
+    (M31). Weight 1 judges exactly as without weighting; calibration is never
+    weighted.
   - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`,
     OMNI-207, D5). Every accept or reject tells the loop a little about the
     held-out episodes, so a loop that retries until something clears the skill
