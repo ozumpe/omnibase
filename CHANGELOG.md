@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-306 (L94): a conversation turn or token count without tools sends no
+  tool fields to Anthropic (`tools`, `tool_choice`) or to Gemini's
+  `countTokens` (`tools`), as the OpenAI-compatible adapter and Gemini's
+  turns already did.
 - OMNI-310: the two develop blue/green tests whose verdict rests on live
   latency (a merge that must switch, a slower merge that must be retired) are
   marked `timing`, so they run serially after the parallel run instead of on a

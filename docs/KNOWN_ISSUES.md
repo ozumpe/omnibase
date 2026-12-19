@@ -20,9 +20,6 @@ None open.
 
 ## Low
 
-- [OMNI-306] **L94** — `GeminiClient.count_input` and
-  `AnthropicClient.converse` send empty `tools: []` when no tools are supplied
-  *(found 2026-12-17 by the post-v0.11.0 review)*.
 - [OMNI-309] **L97** — `sis/viewer.py` hardcodes `AUTUMN_2022` and
   `CA_PRICE_PERSISTENCE` in `--trace` mode, and `docs/STAGED_DELIVERY.md` plus
   `docs/ENGINE_RULES.md` have four doc-drift items *(found 2026-12-17 by the
@@ -102,6 +99,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-306] **L94** — the Anthropic adapter sent `tools: []` and a `tool_choice` on a turn without tools, and its and Gemini's token counts sent `tools: []`; no tool fields go out now when there are no tools, as the contract says
 - [OMNI-310] **L98** — two develop blue/green tests judge live latency and failed under `-n auto` when the loaded box made green look 5x slower; they are now marked `timing` and run serially
 - [OMNI-307] **L95** — `GitHubVersionControl._put_file` took a 403 or 5xx on its read for "file absent" and sent a write without the sha, which failed as a misleading 422; the read now retries a 5xx and raises on any failure but a 404, as `_get_file` does
 - [OMNI-304] **L92** — the review rules missed `locals()`, dunders built from constant pieces, `string.Formatter` and modules reached through two allowlisted modules, and `parse_reply` read braces in prose as part of the answer; all are now findings, and each JSON object is tried in turn
