@@ -121,6 +121,13 @@ def test_a_trace_replays_its_latest_weeks_by_default(
     assert first_shown >= min(weeks) - prediction_error.DEFAULT_LOOKBACK
     assert first_shown.date() > mondays[60] and len(timeline.readings) < 2 * len(mondays)
 
+    # OMNI-309 follow-up: ask_after > 0 (e.g. ca_price_wholesale's 1-day wait)
+    # shifts the question timestamp; the latest week must still be included.
+    shifted = viewer.load_trace(path, ask=_persistence, ask_after=datetime.timedelta(days=1))
+    assert len(shifted.forecasts) == viewer.DEFAULT_TRACE_WEEKS
+    shifted_weeks = [f.week for f in shifted.forecasts if f.week is not None]
+    assert max(shifted_weeks).date() == mondays[-1]
+
 
 def test_a_trace_replays_the_window_asked_for(
         tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -138,6 +145,7 @@ def test_a_trace_replays_the_window_asked_for(
 def test_the_predictor_follows_the_contract_asked_for() -> None:
     contract = viewer.forecaster("ca_price_persistence")
     assert contract.name == "ca_price_persistence"
+    assert viewer._fixture_dir(contract) == viewer.FIXTURE
     source = viewer.predictor_source(contract=contract)
     assert f"def {contract.entry}" in source
     with pytest.raises(ValueError, match="no forecasting contract named"):
@@ -147,6 +155,8 @@ def test_the_predictor_follows_the_contract_asked_for() -> None:
 @pytest.mark.parametrize(("name", "episode"), [
     ("2022-09-05_fixture.json", {"no": "args"}),
     ("2022-09-05_fixture.json", {"args": []}),
+    ("2022-09-05_fixture.json", {"args": [{"readings": [], "absent": [],
+                                           "as_of": "2022-09-06T00:00:00+00:00"}]}),
     ("not-a-date_fixture.json", {"args": [{"readings": [], "absent": [],
                                            "as_of": "2022-09-06T00:00:00+00:00"}]}),
 ])

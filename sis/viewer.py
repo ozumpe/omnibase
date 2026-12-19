@@ -197,7 +197,7 @@ def load_fixture(directory: pathlib.Path = FIXTURE, *, ask: Ask | None = None) -
     for path in episodes:
         try:
             question, shown, missing = _episode(path, where)
-        except (KeyError, IndexError, TypeError, ValueError) as exc:
+        except (KeyError, IndexError, OSError, TypeError, ValueError) as exc:
             raise ValueError(f"{where}: episode {path.name} cannot be read: "
                              f"{type(exc).__name__}: {exc}") from exc
         for reading in shown:
@@ -233,19 +233,32 @@ def _episode(path: pathlib.Path, where: str) -> tuple[Question, list[Reading], l
 
 
 def latest_weeks(readings: Sequence[Reading], weeks: int, *, target: str = CALIFORNIA,
+                 ask_after: datetime.timedelta = datetime.timedelta(0),
                  ) -> tuple[datetime.datetime, datetime.datetime] | None:
     """The window that asks *target*'s last *weeks* weeks: from the first of them
-    becoming known to just after the last. Pure."""
+    being asked to just after the last. Pure."""
     first: dict[datetime.datetime, datetime.datetime] = {}
     for reading in readings:
         if reading.series == target:
             known = first.get(reading.event_time)
             first[reading.event_time] = reading.known_at if known is None \
                 else min(known, reading.known_at)
-    moments = sorted(first.values())
+    moments = sorted(known + ask_after for known in first.values())
     if not moments:
         return None
     return moments[-min(weeks, len(moments))], moments[-1] + datetime.timedelta(seconds=1)
+
+
+def _fixture_dir(contract: FeatureContract) -> pathlib.Path:
+    """The fixture directory for *contract*, else the default public one."""
+    if contract.backtests:
+        parent = (PROJECT_ROOT / contract.backtests[0].fixture).parent
+        if parent.name == "backtests":
+            parent = parent.parent
+        if parent.name == "private":
+            parent = parent.parent
+        return parent
+    return FIXTURE
 
 
 def load_trace(path: pathlib.Path, *, ask: Ask | None = None,
@@ -273,7 +286,7 @@ def load_trace(path: pathlib.Path, *, ask: Ask | None = None,
          parse_event_time(line["known_at"], where=str(path)))
         for line in lines if line.get("kind") == "reading" and line.get("reconstructed") is True)
     if start is None and end is None:
-        start, end = latest_weeks(readings, weeks) or (None, None)
+        start, end = latest_weeks(readings, weeks, ask_after=ask_after) or (None, None)
     asked = prediction_error.questions(readings, absent, start=start, end=end,
                                        ask_after=ask_after)
     if start is not None:
@@ -509,7 +522,8 @@ def _main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="python -m sis.viewer", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--fixture", type=pathlib.Path, default=FIXTURE)
+    parser.add_argument("--fixture", type=pathlib.Path, default=None,
+                        help="fixture directory (default: the contract's fixture)")
     parser.add_argument("--trace", type=pathlib.Path, help="a sensor trace instead of a fixture")
     parser.add_argument("--predictor", type=pathlib.Path, default=None)
     parser.add_argument("--contract", default=None,
@@ -545,7 +559,9 @@ def _main(argv: list[str] | None = None) -> int:
                         entry=contract.entry)
         recorded = (load_trace(args.trace, ask=ask, start=args.start, end=args.end,
                                ask_after=contract.ask_after)
-                    if args.trace is not None else load_fixture(args.fixture, ask=ask))
+                    if args.trace is not None
+                    else load_fixture(args.fixture if args.fixture is not None
+                                      else _fixture_dir(contract), ask=ask))
     except (OSError, ValueError, WorkerError) as exc:  # TraceRefused is a ValueError
         print(f"refused: {exc}", file=sys.stderr)
         return 1
