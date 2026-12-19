@@ -38,7 +38,7 @@ MIN_QUESTIONS = 2
 
 
 def _finite(value: float, what: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
+    if isinstance(value, bool) or not isinstance(value, int | float):
         raise ValueError(f"{what} must be a number, got {type(value).__name__}")
     number = float(value)
     if not math.isfinite(number):
@@ -59,21 +59,40 @@ def _probability(probability: float) -> float:
     return p
 
 
+def _occurred(occurred: bool) -> bool:
+    if not isinstance(occurred, bool):
+        raise ValueError(f"occurred must be a bool, got {type(occurred).__name__}")
+    return occurred
+
+
 def crps(samples: Sequence[float], outcome: float) -> float:
     """CRPS of the samples' empirical distribution at *outcome*. Pure.
 
-    Energy form: ``mean|X - y| - mean|X - X'| / 2`` over the samples, with
-    ``X'`` running over all samples including ``X`` itself. That is the exact
-    CRPS of the step function the samples define, so it is proper for it; a
-    single sample scores its absolute error. ``O(n log n)``.
+    Exact integral of ``(F_n(t) - 1_{t >= y})^2`` over adjacent sorted sample
+    intervals — algebraically identical to the energy form
+    ``mean|X - y| - mean|X - X'| / 2`` for the empirical distribution, still
+    ``O(n log n)``, with every summand non-negative (no large-offset
+    cancellation and no ``inf - inf`` clamping to ``0.0``). A single sample
+    scores its absolute error.
     """
     xs = sorted(_samples(samples))
     y = _finite(outcome, "the outcome")
     n = len(xs)
-    to_outcome = sum(abs(x - y) for x in xs) / n
-    # sum over ordered pairs |x_i - x_j| = 2 * sum_i (2i - n + 1) x_(i), i from 0
-    spread = 2.0 * sum((2 * i - n + 1) * x for i, x in enumerate(xs)) / (n * n)
-    return max(0.0, to_outcome - spread / 2.0)
+    total = 0.0
+    if y < xs[0]:
+        total += xs[0] - y
+    for i in range(1, n):
+        prev, cur = xs[i - 1], xs[i]
+        f = i / n
+        if prev < y < cur:
+            total += (f * f) * (y - prev) + ((1.0 - f) ** 2) * (cur - y)
+        elif cur <= y:
+            total += (f * f) * (cur - prev)
+        else:
+            total += ((1.0 - f) ** 2) * (cur - prev)
+    if y > xs[-1]:
+        total += y - xs[-1]
+    return total
 
 
 def exceedance_probability(samples: Sequence[float], threshold: float) -> float:
@@ -86,7 +105,8 @@ def exceedance_probability(samples: Sequence[float], threshold: float) -> float:
 def brier(probability: float, occurred: bool) -> float:
     """Brier score ``(p - o)^2`` of one event forecast. Pure."""
     p = _probability(probability)
-    return (p - (1.0 if occurred else 0.0)) ** 2
+    happened = _occurred(occurred)
+    return (p - (1.0 if happened else 0.0)) ** 2
 
 
 def log_score(probability: float, occurred: bool) -> float:
@@ -98,8 +118,14 @@ def log_score(probability: float, occurred: bool) -> float:
     probabilities first (a contract field, not the candidate's choice).
     """
     p = _probability(probability)
-    likelihood = p if occurred else 1.0 - p
-    return math.inf if likelihood == 0.0 else -math.log(likelihood)
+    happened = _occurred(occurred)
+    if happened:
+        if p == 0.0:
+            return math.inf
+        return 0.0 if p == 1.0 else -math.log(p)
+    if p == 1.0:
+        return math.inf
+    return 0.0 if p == 0.0 else -math.log1p(-p)
 
 
 class ComparisonVerdict(str, Enum):
@@ -111,7 +137,12 @@ class ComparisonVerdict(str, Enum):
 
 @dataclass(frozen=True)
 class Comparison:
-    """The outcome of :func:`paired_comparison`, all scores lower-is-better."""
+    """The outcome of :func:`paired_comparison`, all scores lower-is-better.
+
+    ``ci_low`` and ``ci_high`` bound the mean of the per-question margin
+    contrast ``candidate - (1 - margin) * reference``, tested against 0
+    (equal to ``candidate - reference`` when ``margin == 0``).
+    """
 
     verdict: ComparisonVerdict
     questions: int
@@ -119,8 +150,8 @@ class Comparison:
     reference_mean: float
     skill: float          # 1 - candidate_mean / reference_mean; NaN when unmeasurable
     mean_difference: float  # mean of candidate - reference per question
-    ci_low: float
-    ci_high: float
+    ci_low: float         # lower bound on mean(candidate - (1 - margin) * reference)
+    ci_high: float        # upper bound on mean(candidate - (1 - margin) * reference)
     margin: float
     confidence: float
 
@@ -160,16 +191,22 @@ def _betainc(a: float, b: float, x: float) -> float:
 
 
 def t_quantile(p: float, df: int) -> float:
-    """The *p* quantile of Student's t with *df* degrees of freedom, p > 0.5. Pure."""
+    """The *p* quantile of Student's t with *df* degrees of freedom, 0.5 < p < 1. Pure."""
+    prob = _finite(p, "p")
+    if not 0.5 < prob < 1.0:
+        raise ValueError(f"p must be in (0.5, 1), got {prob!r}")
+    if isinstance(df, bool) or not isinstance(df, int) or df < 1:
+        raise ValueError(f"df must be an integer >= 1, got {df!r}")
+
     def upper_tail(t: float) -> float:
         return 0.5 * _betainc(df / 2.0, 0.5, df / (df + t * t))
 
     low, high = 0.0, 1.0
-    while upper_tail(high) > 1.0 - p:
+    while upper_tail(high) > 1.0 - prob:
         high *= 2.0
     for _ in range(100):
         mid = (low + high) / 2.0
-        if upper_tail(mid) > 1.0 - p:
+        if upper_tail(mid) > 1.0 - prob:
             low = mid
         else:
             high = mid
@@ -187,15 +224,17 @@ def paired_comparison(
 
     *candidate* and *reference* are per-question scores of the same questions,
     in the same order, from one rule. The question is the backtest skill
-    check's (``cand <= (1 - margin) * ref`` on the means), so ``margin=0.10``
-    asks for a score 10% lower. The evidence is the paired differences: a
-    Student-t interval on their mean must lie strictly below
-    ``-margin * reference_mean`` to accept. A tie loses, so a candidate equal
-    to its reference is rejected even at margin 0 (the no-op analogue).
+    check's (``cand < (1 - margin) * ref`` on the means), so ``margin=0.10``
+    asks for a score 10% lower. The evidence is the per-question margin
+    contrast ``c_i - (1 - margin) * r_i``: a Student-t interval on its mean
+    must lie strictly below ``0`` to accept, accounting for the variance of
+    both forecasts and their covariance across questions. A tie loses, so a
+    candidate equal to its reference is rejected even at margin 0 (the no-op
+    analogue).
 
-    - ``ACCEPT`` — the mean difference and the interval's upper bound clear it.
-    - ``REJECT`` — the mean difference misses it or only meets it.
-    - ``INCONCLUSIVE`` — the mean clears it, the interval does not.
+    - ``ACCEPT`` — the mean contrast and the interval's upper bound are < 0.
+    - ``REJECT`` — the mean contrast is >= 0 (misses or only meets the margin).
+    - ``INCONCLUSIVE`` — the mean contrast is < 0, the interval upper bound is >= 0.
     - ``UNMEASURABLE`` — fewer than :data:`MIN_QUESTIONS` questions, or a
       reference that scores 0 on every question (nothing to be better than).
 
@@ -220,20 +259,30 @@ def paired_comparison(
     if n < MIN_QUESTIONS:
         return Comparison(ComparisonVerdict.UNMEASURABLE, n, nan, nan, nan, nan, nan, nan,
                           m, conf)
-    cand_mean, ref_mean = statistics.fmean(cand), statistics.fmean(ref)
-    diffs = [c - r for c, r in zip(cand, ref, strict=True)]
-    mean_diff = statistics.fmean(diffs)
-    half = t_quantile(0.5 + conf / 2.0, n - 1) * statistics.stdev(diffs) / math.sqrt(n)
-    low, high = mean_diff - half, mean_diff + half
-    if ref_mean == 0.0:
+    scale = max(max(cand), max(ref))
+    if scale == 0.0:
+        return Comparison(ComparisonVerdict.UNMEASURABLE, n, 0.0, 0.0, nan, 0.0, 0.0, 0.0, m, conf)
+    # Scale into [0, 1] before fmean/stdev so huge finite scores cannot raise
+    # OverflowError in math.fsum or squaring; the test and skill are scale-invariant.
+    c_scaled = [c / scale for c in cand]
+    r_scaled = [r / scale for r in ref]
+    cand_mean_s, ref_mean_s = statistics.fmean(c_scaled), statistics.fmean(r_scaled)
+    mean_diff_s = statistics.fmean(c - r for c, r in zip(c_scaled, r_scaled, strict=True))
+    contrast_s = [c - (1.0 - m) * r for c, r in zip(c_scaled, r_scaled, strict=True)]
+    mean_contrast_s = statistics.fmean(contrast_s)
+    half_s = t_quantile(0.5 + conf / 2.0, n - 1) * statistics.stdev(contrast_s) / math.sqrt(n)
+    low_s, high_s = mean_contrast_s - half_s, mean_contrast_s + half_s
+    cand_mean, ref_mean = cand_mean_s * scale, ref_mean_s * scale
+    mean_diff = mean_diff_s * scale
+    low, high = low_s * scale, high_s * scale
+    if ref_mean_s == 0.0:
         return Comparison(ComparisonVerdict.UNMEASURABLE, n, cand_mean, ref_mean, nan,
                           mean_diff, low, high, m, conf)
-    bar = -m * ref_mean
-    if mean_diff >= bar:
+    if mean_contrast_s >= 0.0:
         verdict = ComparisonVerdict.REJECT
-    elif high < bar:
+    elif high_s < 0.0:
         verdict = ComparisonVerdict.ACCEPT
     else:
         verdict = ComparisonVerdict.INCONCLUSIVE
-    return Comparison(verdict, n, cand_mean, ref_mean, 1.0 - cand_mean / ref_mean,
+    return Comparison(verdict, n, cand_mean, ref_mean, 1.0 - cand_mean_s / ref_mean_s,
                       mean_diff, low, high, m, conf)
