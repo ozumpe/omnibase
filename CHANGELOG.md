@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-310: the two develop blue/green tests whose verdict rests on live
+  latency (a merge that must switch, a slower merge that must be retired) are
+  marked `timing`, so they run serially after the parallel run instead of on a
+  loaded box.
 - OMNI-307 (L95): the GitHub adapter's write reads the file first through the
   same check as `_get_file` (a 5xx retried, any failure but a 404 raised), so
   a 403 or an outage on the read no longer turns into a write without the

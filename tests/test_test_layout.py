@@ -297,6 +297,9 @@ TIMING_FLAKES = {
     "OMNI-274": ("test_org", "test_full_cycle_reaches_human_merge_gate"),
     "OMNI-141 (comment of 2026-12-04)": (
         "test_gauntlet", "test_improvement_over_provided_baseline_passes"),
+    # The develop blue/green judge times live calls the same way.
+    "OMNI-310": ("test_develop_platform", "test_a_merge_that_passes_switches_blue_and_green"),
+    "OMNI-310 (the slower merge)": ("test_develop_platform", "test_a_slower_merge_is_retired"),
 }
 
 
