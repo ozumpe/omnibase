@@ -76,6 +76,7 @@ def _serves(platform: DevelopPlatform, n: int) -> Any:
 # --- the platform, end to end in the sandbox --------------------------------------
 
 
+@pytest.mark.timing  # its verdict rests on live latency (OMNI-310)
 def test_a_merge_that_passes_switches_blue_and_green() -> None:
     platform = _platform(NAIVE)
     try:
@@ -101,6 +102,7 @@ def test_a_wrong_merge_is_retired_and_blue_keeps_serving() -> None:
         platform.close()
 
 
+@pytest.mark.timing  # its verdict rests on live latency (OMNI-310)
 def test_a_slower_merge_is_retired() -> None:
     platform = _platform(FAST)
     try:

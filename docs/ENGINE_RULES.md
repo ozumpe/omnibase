@@ -821,7 +821,9 @@ touch the code a rule is about. History (what changed when) belongs in
   `poetry run pytest -m timing -n 0`, as CI's fast job does after its parallel
   run. That includes a full cycle on a Class 1 contract, whose gauntlet runs
   in a Ray actor. To find them, record where `benchmark_runs_decision` is
-  reached from the gauntlet (28 tests on 2026-12-09).
+  reached from the gauntlet (28 tests on 2026-12-09). A test whose verdict
+  rests on live latency, such as a develop blue/green judgment that must
+  switch or must retire a slower merge, is marked `timing` too (OMNI-310).
 - **Writing a Serve test: `deploy_canary` attaches green at
   `DEFAULT_CANARY_WEIGHT` (5%), not 0.** A test that asserts blue answered
   must `shift_traffic(v, 0.0)` first, or it fails one run in twenty.
