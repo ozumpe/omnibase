@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-327: the landing page is restyled as a dark dashboard after Olaf's
+  OmniTrack mock-up: a sticky header with three views (forecast and
+  scoreboard, regional price map, attempts, cost and loop; `#map` and
+  `#tried` open one directly), a KPI strip, an area inspector beside the map
+  and the attempts as a table. Every value it showed before is still shown;
+  mock-up sections with no data source are filed as OMNI-328..332 under
+  OMNI-321. No web fonts or third-party scripts.
 - OMNI-309 (L97): `python -m sis.viewer --trace` replays the trace's latest
   weeks (or `--from`/`--to`) with the predictor of `--contract` (default
   `contracts.default`), draws only the readings from a little before that

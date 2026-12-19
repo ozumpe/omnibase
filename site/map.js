@@ -8,7 +8,6 @@
   const KIND_WORDS = { national: "nation", region: "region", subregion: "region", state: "state", city: "city" };
   // Diverging around the U.S. average of the week shown: blue is cheaper, red dearer.
   const STOPS = {
-    light: ["#1f5f7a", "#7fb0c6", "#f3efe6", "#f0ab7e", "#c4462f", "#6e1423"],
     dark: ["#5fa8c8", "#2f6178", "#2c2c2c", "#8a4a2c", "#d0603f", "#ffb59a"],
   };
 
@@ -35,8 +34,7 @@
     const byCode = Object.fromEntries(prices.areas.map((a) => [a.code, a]));
     const us = byCode.NUS;
     const weeks = prices.weeks;
-    const dark = window.matchMedia("(prefers-color-scheme: dark)").matches;
-    const stops = dark ? STOPS.dark : STOPS.light;
+    const stops = STOPS.dark;   // the page is dark only
 
     // One colour domain for the whole year, so the slider shows real change.
     let reach = 0.25;
@@ -104,6 +102,45 @@
     slider.max = String(weeks.length - 1);
     slider.value = String(weeks.length - 1);
     let current = weeks.length - 1;
+    let pinned = "SCA";          // the inspector shows California until another area is picked
+    let order = [];
+
+    // --- the inspector: one area in detail, beside the map ---
+    const KIND_LABEL = { national: "Nation", region: "PADD region", subregion: "PADD sub-region", state: "State", city: "City" };
+    const $ = (id) => document.getElementById(id);
+    function inspect(code, stateName) {
+      const a = byCode[code];
+      if (!a) return;
+      const v = a.values[current];
+      const base = us.values[current];
+      const prev = current > 0 ? a.values[current - 1] : null;
+      $("inspect-kind").textContent = stateName && stateName !== a.name
+        ? `State, priced as ${a.name}` : `Selected ${(KIND_LABEL[a.kind] || "area").toLowerCase()}`;
+      $("inspect-name").textContent = stateName || a.name;
+      $("inspect-price").textContent = v === null ? "–" : money(v);
+      const vs = $("inspect-vs"), bar = $("inspect-vs-bar");
+      if (v === null || base === null || code === "NUS") {
+        vs.textContent = code === "NUS" ? "this is the average" : "–";
+        vs.className = "mono";
+        bar.style.width = "0";
+      } else {
+        const d = v - base;
+        vs.textContent = signed(d);
+        vs.className = `mono ${d > 0 ? "up-text" : d < 0 ? "down-text" : ""}`;
+        const half = Math.min(50, (50 * Math.abs(d)) / reach);
+        bar.style.left = d >= 0 ? "50%" : `${50 - half}%`;
+        bar.style.width = `${half}%`;
+        bar.style.background = colour(d);
+      }
+      const wk = $("inspect-week");
+      if (v === null || prev === null) { wk.textContent = "–"; wk.className = "mono"; }
+      else {
+        wk.textContent = `${v - prev >= 0 ? "▲" : "▼"} ${money(Math.abs(v - prev))}`;
+        wk.className = `mono ${v > prev ? "up-text" : v < prev ? "down-text" : ""}`;
+      }
+      const rank = order.indexOf(code);
+      $("inspect-rank").textContent = rank < 0 ? "–" : `${rank + 1} of ${order.length}`;
+    }
 
     function describe(code, stateName) {
       const a = byCode[code];
@@ -150,6 +187,8 @@
         li.classList.toggle("national", a.code === "NUS");
         ranking.append(li);
       }
+      order = shown.map((a) => a.code);
+      inspect(pinned);
       const ca = byCode.SCA.values[current];
       const cheapest = shown.filter((a) => a.kind === "state" || a.kind === "city").at(-1);
       const headline = document.getElementById("map-headline");
@@ -182,13 +221,14 @@
       tip.style.left = `${left}px`;
       tip.style.top = `${top < 4 ? y - box.top + 18 : top}px`;
     }
-    function hide() { tip.hidden = true; highlight(null); }
+    function hide() { tip.hidden = true; highlight(null); inspect(pinned); }
     function point(target, event) {
       const code = target.dataset.area;
       if (!code) return hide();
       const lines = describe(code, target.dataset.name);
       if (!lines) return hide();
       highlight(code);
+      inspect(code, target.dataset.name);
       if (event && event.clientX !== undefined && event.type.startsWith("pointer")) {
         showTip(lines, event.clientX, event.clientY);
       } else {
@@ -201,11 +241,13 @@
       n.addEventListener("pointerleave", hide);
       n.addEventListener("focus", () => point(n));
       n.addEventListener("blur", hide);
+      n.addEventListener("click", () => { if (n.dataset.area) pinned = n.dataset.area; });
     }
     for (const li of Object.values(rows)) {
-      li.addEventListener("pointerenter", () => highlight(li.dataset.area));
+      li.addEventListener("pointerenter", () => { highlight(li.dataset.area); inspect(li.dataset.area); });
+      li.addEventListener("click", () => { pinned = li.dataset.area; inspect(pinned); });
       li.addEventListener("pointerleave", hide);
-      li.addEventListener("focus", () => highlight(li.dataset.area));
+      li.addEventListener("focus", () => { highlight(li.dataset.area); inspect(li.dataset.area); });
       li.addEventListener("blur", hide);
     }
 

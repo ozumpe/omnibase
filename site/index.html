@@ -4,91 +4,171 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>OmniBase: a forecaster that writes its own code</title>
-  <meta name="description" content="OmniBase proposes code, history grades it, a human merges it. Live scoreboard, every idea it tried, and what it cost.">
+  <meta name="description" content="OmniBase proposes code, history grades it, a human merges it. Live scoreboard, regional gas prices, every idea it tried, and what it cost.">
+  <meta name="color-scheme" content="dark">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <header class="hero">
-    <p class="eyebrow">OmniBase, an open-source experiment</p>
-    <h1>A forecaster that writes its own code, and has to prove it on data it has never seen.</h1>
-    <p class="lede">Each week it reads public fuel prices, writes a new forecasting rule, and runs it through an exam it cannot see or change. If the rule beats the simple baseline, it opens a pull request. A human decides whether to merge.</p>
-    <p class="tagline">It proposes. History grades it. You merge.</p>
+  <header class="top">
+    <div class="top-inner">
+      <div class="brand">
+        <div class="badge-tile" aria-hidden="true">OB</div>
+        <div>
+          <div class="brand-line">
+            <h1>OmniBase: a forecaster that writes its own code</h1>
+            <span class="chip mono sky">omnitrack · ca_price_wholesale</span>
+          </div>
+          <p class="brand-sub">It proposes. History grades it. You merge.</p>
+        </div>
+      </div>
+      <nav class="tabs" role="tablist" aria-label="Views">
+        <button type="button" role="tab" id="tab-scoreboard" data-tab="scoreboard" aria-controls="panel-scoreboard">1. Forecast &amp; Scoreboard</button>
+        <button type="button" role="tab" id="tab-map" data-tab="map" aria-controls="panel-map">2. Regional Price Map</button>
+        <button type="button" role="tab" id="tab-tried" data-tab="tried" aria-controls="panel-tried">3. Attempts, Cost &amp; Loop</button>
+      </nav>
+    </div>
   </header>
 
   <main>
-    <section id="scoreboard" aria-labelledby="scoreboard-title">
-      <h2 id="scoreboard-title">The scoreboard</h2>
-      <p class="question" data-field="question">Loading…</p>
-      <div class="cards">
-        <div class="card"><span class="label">Its forecast</span><span class="value" data-field="predicted">–</span></div>
-        <div class="card"><span class="label">Baseline: same as this week</span><span class="value" data-field="baseline">–</span></div>
-        <div class="card"><span class="label">What actually happened</span><span class="value" data-field="actual">–</span></div>
-        <div class="card accent"><span class="label">Weeks in a row it beat the baseline</span><span class="value" data-field="streak">–</span></div>
-      </div>
-      <div id="chart" class="chart" role="img" aria-label="Forecast, baseline and actual price over the last weeks"></div>
-      <p class="note" id="exam-note"></p>
+    <section class="kpis" aria-label="This week at a glance">
+      <div class="kpi"><div class="kpi-head"><span>Its forecast</span><span class="chip mono emerald">Next week</span></div><p class="kpi-value mono" data-field="predicted">–</p><p class="kpi-note">California retail regular, $/gal</p></div>
+      <div class="kpi"><div class="kpi-head"><span>Baseline</span><span class="chip mono slate">Persistence</span></div><p class="kpi-value mono" data-field="baseline">–</p><p class="kpi-note">Same as this week</p></div>
+      <div class="kpi"><div class="kpi-head"><span>What actually happened</span><span class="chip mono sky">EIA</span></div><p class="kpi-value mono" data-field="actual">–</p><p class="kpi-note">Weekly retail survey</p></div>
+      <div class="kpi"><div class="kpi-head"><span>Beat the baseline</span><span class="chip mono indigo">Streak</span></div><p class="kpi-value mono accent" data-field="streak">–</p><p class="kpi-note">Weeks in a row</p></div>
+      <div class="kpi"><div class="kpi-head"><span>Spent</span><span class="chip mono amber">Capped</span></div><p class="kpi-value mono" data-field="spent">–</p><p class="kpi-note">of a <span data-field="budget">–</span> weekly budget</p></div>
     </section>
 
-    <section id="map" aria-labelledby="map-title">
-      <h2 id="map-title">Where gas costs what</h2>
-      <p class="sub">The forecast is for California, which pays more than almost anywhere else. EIA's weekly survey of regular gasoline shows how far apart the country is: each state takes the price of the narrowest area EIA reports for it, and the dots are cities.</p>
-      <p class="headline" id="map-headline">Loading…</p>
-      <div class="map-card">
-        <div class="map-frame">
-          <svg id="price-map" role="img" aria-labelledby="map-headline"></svg>
-          <div class="tip" id="map-tip" hidden></div>
+    <!-- TAB 1: forecast and scoreboard -->
+    <section id="panel-scoreboard" class="panel" role="tabpanel" aria-labelledby="tab-scoreboard">
+      <div class="grid-12">
+        <div class="card span-7" id="scoreboard">
+          <div class="card-head">
+            <div>
+              <h2>The scoreboard</h2>
+              <p class="question" data-field="question">Loading…</p>
+            </div>
+            <span class="chip mono indigo">Held-out exam</span>
+          </div>
+          <div id="chart" class="chart" role="img" aria-label="Forecast, baseline and actual price over the last weeks"></div>
         </div>
+
+        <div class="card span-5 inspector">
+          <span class="eyebrow mono sky">How it is graded</span>
+          <h3>An exam it cannot see or change</h3>
+          <p class="body">Each week it reads public fuel prices, writes a new forecasting rule, and runs it through an exam it cannot see or change. If the rule beats the simple baseline, it opens a pull request. A human decides whether to merge.</p>
+          <div class="contract">
+            <div class="contract-head"><span class="mono indigo-text">Exam rule</span><span class="mono sky-text">beat the baseline by <span data-field="margin">–</span></span></div>
+            <p class="note" id="exam-note"></p>
+          </div>
+          <div class="contract">
+            <div class="contract-head"><span class="mono indigo-text">What it can't do yet</span></div>
+            <p class="note">It forecasts one thing, one week ahead. The scoreboard starts filling only with weeks scored after the rule was merged, so it is short for now.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: regional price map -->
+    <section id="panel-map" class="panel" role="tabpanel" aria-labelledby="tab-map" hidden>
+      <div class="bar-card">
+        <p class="headline" id="map-headline">Loading…</p>
         <div class="map-controls">
           <button type="button" id="map-play" aria-label="Play the last year">▶</button>
           <input type="range" id="map-week" min="0" max="0" value="0" aria-label="Week">
-          <span class="week-label" id="map-week-label">–</span>
+          <span class="week-label mono" id="map-week-label">–</span>
         </div>
-        <div class="map-legend" id="map-legend" aria-hidden="true"></div>
       </div>
-      <ol class="ranking" id="map-ranking" aria-label="Every area, most expensive first"></ol>
-    </section>
+      <div class="grid-12" id="map">
+        <div class="card span-7">
+          <div class="card-head">
+            <div>
+              <h2 id="map-title">Where gas costs what</h2>
+              <p class="sub">The forecast is for California, which pays more than almost anywhere else. Each state takes the price of the narrowest area EIA reports for it; the dots are cities. Point at any area to inspect it.</p>
+            </div>
+            <span class="chip mono sky">EIA weekly retail</span>
+          </div>
+          <div class="map-frame">
+            <svg id="price-map" role="img" aria-labelledby="map-headline"></svg>
+            <div class="tip" id="map-tip" hidden></div>
+          </div>
+          <div class="map-legend" id="map-legend" aria-hidden="true"></div>
+        </div>
 
-    <section id="tried" aria-labelledby="tried-title">
-      <h2 id="tried-title">What it tried</h2>
-      <p class="sub">Every idea, including the ones that failed. The failures are what show the exam is real. A rejection names the gate that stopped it, never the exam's numbers.</p>
-      <ol class="feed" id="feed"></ol>
-    </section>
-
-    <section id="cost" aria-labelledby="cost-title">
-      <h2 id="cost-title">What it cost</h2>
-      <div class="cards">
-        <div class="card"><span class="label">Spent</span><span class="value" data-field="spent">–</span></div>
-        <div class="card"><span class="label">Weekly budget</span><span class="value" data-field="budget">–</span></div>
-        <div class="card"><span class="label">Per accepted improvement</span><span class="value" data-field="per_accepted">–</span></div>
+        <div class="card span-5 inspector" aria-live="polite">
+          <div class="inspector-head">
+            <div>
+              <span class="eyebrow mono sky" id="inspect-kind">Selected area</span>
+              <h3 id="inspect-name">–</h3>
+            </div>
+            <span class="chip mono big" id="inspect-price">–</span>
+          </div>
+          <div class="meters">
+            <div class="meter-label"><span>Against the U.S. average</span><span class="mono" id="inspect-vs">–</span></div>
+            <div class="meter"><i id="inspect-vs-bar"></i></div>
+            <div class="meter-label"><span>On the week</span><span class="mono" id="inspect-week">–</span></div>
+            <div class="meter-label"><span>Rank, most expensive first</span><span class="mono" id="inspect-rank">–</span></div>
+          </div>
+          <div class="ranking-head">Every area, most expensive first</div>
+          <ol class="ranking" id="map-ranking" aria-label="Every area, most expensive first"></ol>
+        </div>
       </div>
-      <p class="sub">A hard spend cap and a circuit breaker stop the loop before it can overspend. A trip pages a human.</p>
     </section>
 
-    <section id="loop" aria-labelledby="loop-title">
-      <h2 id="loop-title">The loop</h2>
-      <ol class="steps">
-        <li><strong>Propose</strong><span>A model writes a new rule on its own branch.</span></li>
-        <li><strong>Sandbox</strong><span>The code runs in a locked container, never in the engine itself.</span></li>
-        <li><strong>Exam</strong><span>It must beat the baseline by 10% on held-out history it was never shown.</span></li>
-        <li><strong>Pull request</strong><span>Only a rule that passes every gate opens one, after its own review.</span></li>
-        <li><strong>Human merge</strong><span>The engine cannot merge. Promotion follows only a merge it sees a person make.</span></li>
-      </ol>
-    </section>
+    <!-- TAB 3: attempts, cost and loop -->
+    <section id="panel-tried" class="panel" role="tabpanel" aria-labelledby="tab-tried" hidden>
+      <div class="card" id="tried">
+        <div class="card-head">
+          <div>
+            <h2>What it tried</h2>
+            <p class="sub">Every idea, including the ones that failed. The failures are what show the exam is real. A rejection names the gate that stopped it, never the exam's numbers.</p>
+          </div>
+          <span class="chip mono emerald">Newest first</span>
+        </div>
+        <div class="table-wrap">
+          <table class="feed-table">
+            <thead><tr><th>When</th><th>Verdict</th><th>Why</th><th>Pull request</th><th class="num">Cost</th></tr></thead>
+            <tbody id="feed"></tbody>
+          </table>
+        </div>
+      </div>
 
-    <section id="doors" aria-labelledby="doors-title">
-      <h2 id="doors-title">Go deeper</h2>
-      <div class="doors">
-        <a class="door" data-href="README.md"><strong>Curious</strong><span>What it is and how to run one cycle.</span></a>
-        <a class="door" data-href="docs/RUNBOOK.md"><strong>Operating it</strong><span>Running the loop, the AWS box and the brakes.</span></a>
-        <a class="door" data-href="docs/ENGINE_RULES.md"><strong>Contributing</strong><span>Every rule the engine keeps, and why.</span></a>
+      <div class="grid-12">
+        <div class="card span-5" id="cost">
+          <div class="card-head"><div><h2>What it cost</h2><p class="sub">A hard spend cap and a circuit breaker stop the loop before it can overspend. A trip pages a human.</p></div></div>
+          <div class="mini-cards">
+            <div class="mini"><span>Spent</span><b class="mono" data-field="spent">–</b></div>
+            <div class="mini"><span>Weekly budget</span><b class="mono" data-field="budget">–</b></div>
+            <div class="mini"><span>Per accepted improvement</span><b class="mono" data-field="per_accepted">–</b></div>
+          </div>
+        </div>
+        <div class="card span-7" id="loop">
+          <div class="card-head"><div><h2>The loop</h2><p class="sub">Five steps, and only the last one is a person.</p></div></div>
+          <ol class="steps">
+            <li><strong>Propose</strong><span>A model writes a new rule on its own branch.</span></li>
+            <li><strong>Sandbox</strong><span>The code runs in a locked container, never in the engine itself.</span></li>
+            <li><strong>Exam</strong><span>It must beat the baseline on held-out history it was never shown.</span></li>
+            <li><strong>Pull request</strong><span>Only a rule that passes every gate opens one, after its own review.</span></li>
+            <li><strong>Human merge</strong><span>The engine cannot merge. Promotion follows only a merge it sees a person make.</span></li>
+          </ol>
+        </div>
+      </div>
+
+      <div class="card" id="doors">
+        <div class="card-head"><div><h2>Go deeper</h2></div></div>
+        <div class="doors">
+          <a class="door" data-href="README.md"><strong>Curious</strong><span>What it is and how to run one cycle.</span></a>
+          <a class="door" data-href="docs/RUNBOOK.md"><strong>Operating it</strong><span>Running the loop, the AWS box and the brakes.</span></a>
+          <a class="door" data-href="docs/ENGINE_RULES.md"><strong>Contributing</strong><span>Every rule the engine keeps, and why.</span></a>
+        </div>
       </div>
     </section>
   </main>
 
   <footer>
-    <p><strong>What it can't do yet:</strong> it forecasts one thing, one week ahead. The scoreboard starts filling only with weeks scored after the rule was merged, so it is short for now. Open defects are listed in <a data-href="docs/KNOWN_ISSUES.md">KNOWN_ISSUES</a>.</p>
+    <p>Open defects are listed in <a data-href="docs/KNOWN_ISSUES.md">KNOWN_ISSUES</a>.</p>
     <p class="small">Prices: U.S. Energy Information Administration, weekly retail regular gasoline. Map shapes: U.S. Census Bureau via us-atlas (ISC). Licensed data the engine uses for modelling is never shown here. Data updated <span data-field="generated_at">–</span> from <span data-field="code_version">–</span>. Apache 2.0.</p>
   </footer>
+  <script src="tabs.js"></script>
   <script src="app.js"></script>
   <script src="map.js"></script>
 </body>
