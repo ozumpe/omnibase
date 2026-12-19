@@ -58,10 +58,13 @@ leaving the canary to fail one sample into a live rollout.
 from __future__ import annotations
 
 import inspect
+import random
 import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Protocol
+
+from sis.scoring import Bound
 
 # How many generated examples per invariant. Mirrors ``diff_trials``' role on
 # OptimizationContract — statistical power is a property of the target, so it is
@@ -78,6 +81,11 @@ EXIT_VIOLATED = 3        # an invariant does not hold
 EXIT_NO_ENTRY = 4        # candidate does not export the entry point
 EXIT_UNRESOLVED = 5      # a named strategy or predicate does not exist
 EXIT_STRATEGY_ERROR = 6  # the strategy itself blew up — harness fault, not the candidate
+EXIT_OUT_OF_BOUNDS = 7   # a stochastic forecast broke a scenario bound (OMNI-315)
+EXIT_BAD_SCENARIO = 8    # a scenario raised or gave no cases — harness fault
+
+# Scenario seeds per bound (OMNI-315): each is one draw of the scenario.
+DEFAULT_SCENARIO_SEEDS = 5
 
 
 @dataclass(frozen=True)
@@ -106,6 +114,55 @@ class Invariant:
             raise ValueError(f"invariant {self.name!r} names no strategy")
         if not self.check:
             raise ValueError(f"invariant {self.name!r} names no predicate")
+
+
+@dataclass(frozen=True)
+class ScenarioBound:
+    """A named scenario with expected *bounds* on a stochastic forecast (OMNI-315).
+
+    ``scenario`` names a function, resolved like an invariant's names (the
+    contract's oracle first, then ``specs/invariants.py``), called as
+    ``scenario(seed)`` and returning ``{case: args}``: e.g. ``before`` and
+    ``after`` a supply shock. The candidate is sampled on every case with the
+    same seeds, and every bound must hold on each of ``seeds`` scenario draws.
+    Refute-only (D4): holding never promotes a candidate.
+    """
+
+    name: str
+    scenario: str
+    bounds: tuple[Bound, ...]
+    seeds: int = DEFAULT_SCENARIO_SEEDS
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("scenario bound name must not be empty")
+        if not self.scenario:
+            raise ValueError(f"scenario bound {self.name!r} names no scenario")
+        if not self.bounds or not all(isinstance(b, Bound) for b in self.bounds):
+            raise ValueError(f"scenario bound {self.name!r} needs at least one Bound")
+        if type(self.seeds) is not int or self.seeds < 1:
+            raise ValueError(f"scenario bound {self.name!r}: seeds must be a whole number "
+                             f"of at least 1, got {self.seeds!r}")
+
+
+def scenario_seeds(seed: int, name: str, count: int) -> list[int]:
+    """The *count* scenario draws for bound *name* under a validation's *seed*. Pure.
+
+    From the seed a rejection reports, so a broken bound is reproducible;
+    different per bound, so two scenarios never share their draws.
+    """
+    return random.Random(f"{seed}/{name}").sample(range(2**31), count)
+
+
+def bound_plan_entry(bound: ScenarioBound, seed: int) -> dict[str, Any]:
+    """One :func:`build_script` bounds entry for *bound*, with its scenario seeds."""
+    return {
+        "name": bound.name,
+        "scenario": bound.scenario,
+        "bounds": [{"stat": b.stat, "case": b.case, "op": b.op, "other": b.other,
+                    "level": b.level} for b in bound.bounds],
+        "seeds": scenario_seeds(seed, bound.name, bound.seeds),
+    }
 
 
 class BoundInvariant(Protocol):
@@ -199,6 +256,9 @@ def build_script(
     examples: int,
     seed: int,
     nonce: str = "",
+    samples: list[int] | None = None,
+    scoring_path: str | None = None,
+    bounds: list[dict[str, Any]] | None = None,
 ) -> str:
     """Build the invariant script, which the gate runs in its harness process.
 
@@ -217,11 +277,22 @@ def build_script(
     predicate compares plain values even when it calls a sibling export itself —
     the roman round-trip law was one of the checks a hostile ``__eq__`` defeated
     (OMNI-46, H4).
+
+    Stochastic (OMNI-315): with *samples* (seeds), the entry is called once per
+    seed and a law judges the list of samples, every one a finite number; only
+    the comparator changes, as in the backtest. *bounds* are
+    :func:`bound_plan_entry` dicts, checked after the laws with the exam's copy
+    of :mod:`sis.scoring` at *scoring_path*.
     """
+    if bounds:
+        if scoring_path is None:
+            raise ValueError("scenario bounds need scoring_path")
+        if samples is None:
+            raise ValueError("scenario bounds need samples (seeds)")
     verdict = f"OK {nonce}" if nonce else "OK"
     return textwrap.dedent(
         f"""\
-        import sys, copy, json, inspect, importlib.util
+        import sys, copy, json, math, inspect, importlib.util
         from dataclasses import dataclass
 
         from hypothesis import given, seed as _seed, settings, HealthCheck
@@ -258,6 +329,50 @@ def build_script(
             _not_plain("plain output", exc)
         canon.guard_exports(cand, {exports!r})   # M11: the candidate's own exception is a violation
         entry_fn = getattr(cand, {entry!r})
+
+        sample_seeds = {samples!r}
+        bounds = {bounds or []!r}
+        scoring_path = {scoring_path!r}
+        scoring = None
+        if scoring_path:
+            _spec = importlib.util.spec_from_file_location("_sis_scoring", scoring_path)
+            scoring = importlib.util.module_from_spec(_spec)
+            sys.modules["_sis_scoring"] = scoring  # a dataclass looks its module up
+            _spec.loader.exec_module(scoring)
+        cand_worker = getattr(cand, "_sis_worker", None)
+        cand_sw = getattr(cand, "sandbox_worker", None)
+
+        def _number(value):
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                return False
+            try:
+                return math.isfinite(value)
+            except OverflowError:
+                return False
+
+        def _forecast(args):
+            # One sample per seed; the samples are the forecast (OMNI-315).
+            if cand_worker is None or cand_sw is None:
+                out = [entry_fn(*copy.deepcopy(args), seed=s) for s in sample_seeds]
+            else:
+                try:
+                    replies = cand_worker.call(
+                        [list(args) for _ in sample_seeds], fn={entry!r},
+                        kwargs=[{{"seed": s}} for s in sample_seeds],
+                    ).results
+                except cand_sw.WorkerTimeout as exc:
+                    cand_sw._end(cand_sw.PROXY_EXIT_TIMEOUT, f"{entry}(): {{exc}}")
+                except cand_sw.WorkerError as exc:
+                    raise canon.CandidateRaised(f"the candidate raised: {{exc}}") from None
+                out = []
+                for reply in replies:
+                    if not reply.ok:
+                        raise canon.CandidateRaised(
+                            f"the candidate raised: {{reply.error or 'the call failed'}}")
+                    out.append(canon.canonical(reply.value))
+            if not all(_number(v) for v in out):
+                raise AssertionError("a sampled forecast is numbers, and a sample is not one")
+            return [float(v) for v in out]
 
         def _resolve(name):
             # Contract-local wins over the shared library.
@@ -298,7 +413,8 @@ def build_script(
                 # the output against `args`, and a candidate that emptied its
                 # input and returned [] was a sorted permutation of what was left.
                 try:
-                    output = entry_fn(*copy.deepcopy(args))
+                    output = (_forecast(args) if sample_seeds is not None
+                              else entry_fn(*copy.deepcopy(args)))
                     held = predicate(args, output, impl) if wants_impl else predicate(args, output)
                 except canon.NotPlainError as exc:
                     raise AssertionError(
@@ -326,6 +442,42 @@ def build_script(
                     "counterexample": message[0] if message else "",
                 }}))
                 sys.exit({EXIT_VIOLATED})
+
+        def _bad_scenario(name, at, why):
+            print("BADSCENARIO", json.dumps({{"scenario": name, "scenario_seed": at,
+                                              "why": why}}))
+            sys.exit({EXIT_BAD_SCENARIO})
+
+        def _out_of_bounds(name, at, what):
+            print("OUTOFBOUNDS", json.dumps({{"scenario": name, "scenario_seed": at,
+                                              "bound": what}}))
+            sys.exit({EXIT_OUT_OF_BOUNDS})
+
+        for sb in bounds:
+            scenario_fn = _resolve(sb["scenario"])
+            if not callable(scenario_fn):
+                print("UNRESOLVED", sb["name"], sb["scenario"])
+                sys.exit({EXIT_UNRESOLVED})
+            checks = [scoring.Bound(**b) for b in sb["bounds"]]
+            for at in sb["seeds"]:
+                try:
+                    cases = scenario_fn(at)
+                except Exception as exc:
+                    _bad_scenario(sb["name"], at, f"it raised {{type(exc).__name__}}: {{exc}}")
+                if (not isinstance(cases, dict) or not cases
+                        or not all(isinstance(a, (list, tuple)) for a in cases.values())):
+                    _bad_scenario(sb["name"], at, "it gave no {{case: args}} dict")
+                try:
+                    samples_by_case = {{case: _forecast(args) for case, args in cases.items()}}
+                except (AssertionError, canon.NotPlainError) as exc:
+                    lines = str(exc).strip().splitlines()
+                    _out_of_bounds(sb["name"], at, lines[0] if lines else "no forecast")
+                try:
+                    broken = scoring.first_broken(samples_by_case, checks)
+                except ValueError as exc:
+                    _bad_scenario(sb["name"], at, str(exc))
+                if broken is not None:
+                    _out_of_bounds(sb["name"], at, broken.describe() + " does not hold")
 
         print({verdict!r})
         """

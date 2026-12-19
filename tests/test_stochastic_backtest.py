@@ -31,6 +31,9 @@ from sis.backtest import (
 from sis.contract import ROMAN, Determinism, OptimizationContract, default_contract
 from sis.episodic import gate_from_reason
 from sis.paths import PROJECT_ROOT
+from sis.scoring import CalibrationCheck
+
+_LAX = CalibrationCheck(z=4.0, min_questions=5)
 
 # sum_of_divisors(n) for the episodes below; each record sits 0.5 above it.
 _TRUTH = {2: 3, 3: 4, 4: 7, 5: 6, 6: 12, 7: 8, 8: 15, 9: 13}
@@ -94,10 +97,13 @@ def _ctx(tmp_path: pathlib.Path, spec: OptimizationContract, candidate_source: s
 
 
 def _spec(tmp_path: pathlib.Path, baseline: str | None = "far", margin: float = 0.10,
-          runs: int = 8) -> OptimizationContract:
+          runs: int = 10) -> OptimizationContract:
     skill = None if baseline is None else BacktestSkill(baseline=baseline, margin=margin)
+    # Eight episodes: calibration (OMNI-314) is judged with its widest band
+    # here; tests/test_calibration_gate.py covers it at its defaults.
     return replace(default_contract(), determinism=Determinism.STOCHASTIC,
-                   sampled_runs=runs, backtests=_episodes(tmp_path), skill=skill)
+                   sampled_runs=runs, backtests=_episodes(tmp_path), skill=skill,
+                   calibration=_LAX)
 
 
 def _gate(tmp_path: pathlib.Path, candidate: str, *, baseline: str | None = "far",
@@ -234,10 +240,12 @@ def test_extreme_finite_samples_never_score_zero_or_crash_as_harness(
     assert gate_from_reason(result.reason) == "backtest", result.reason
 
 
-def test_a_sampler_without_a_skill_check_passes_on_reproducibility_alone(
+def test_a_sampler_without_a_skill_check_is_refused_at_declaration(
     tmp_path: pathlib.Path,
 ) -> None:
-    assert _gate(tmp_path, _WIDE, baseline=None) is None
+    # Calibration alone passes an always-climatology model (OMNI-314).
+    with pytest.raises(ValueError, match="skill"):
+        _spec(tmp_path, baseline=None)
 
 
 def test_a_wide_sampler_does_not_beat_a_sharp_baseline(tmp_path: pathlib.Path) -> None:

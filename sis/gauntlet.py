@@ -69,20 +69,24 @@ from sis import verdict as verdict_mod
 from sis.backtest import (
     EXIT_BAD_FIXTURE,
     EXIT_IGNORES_SEED,
+    EXIT_MISCALIBRATED,
     EXIT_MISMATCH,
     EXIT_NO_BASELINE,
     EXIT_NO_COMPARATOR,
     EXIT_NO_ENTRY,
     EXIT_NO_GAIN,
     EXIT_NO_INCUMBENT,
+    EXIT_NO_SHOCK_CONTEXT,
     EXIT_NO_SKILL,
     EXIT_NOT_REPRODUCIBLE,
+    EXIT_TOO_FEW_TO_CALIBRATE,
     build_script,
     parse_expectation,
     parse_fixture,
     plan_entry,
     sample_seeds,
     sha256_hex,
+    target_changes,
 )
 from sis.contract import (
     DEFAULT_BENCH_BATCH,
@@ -98,9 +102,12 @@ from sis.contract import (
 )
 from sis.invariant import (
     DEFAULT_SEED,
+    EXIT_BAD_SCENARIO,
+    EXIT_OUT_OF_BOUNDS,
     EXIT_STRATEGY_ERROR,
     EXIT_UNRESOLVED,
     EXIT_VIOLATED,
+    bound_plan_entry,
 )
 from sis.invariant import EXIT_NO_ENTRY as EXIT_NO_ENTRY_INV
 from sis.invariant import build_script as invariant_script
@@ -513,6 +520,10 @@ class Result:
     # reason string so it survives into the episodic log's reject_reason without
     # every caller having to plumb a new field.
     seed: int | None = None
+    # Held-out shock weeks no known input explains (OMNI-320), when the
+    # contract weighs shocks: a count, never which weeks. Above 0 it means a
+    # likely missing input, and the reason says so.
+    unexplained_shocks: int | None = None
     # Which gate refused the candidate and what kind of refusal it is
     # (OMNI-208). Set on every failure validate() returns; None on a pass.
     # Code reads this, never the reason's wording.
@@ -595,6 +606,8 @@ class _GateContext:
     seed: int = DEFAULT_SEED
     # Filled in by the differential+benchmark gate; reported on success.
     candidate_latency: float | None = None
+    # Set by the backtest gate when the contract weighs shocks (OMNI-320).
+    unexplained_shocks: int | None = None
     # The sandbox's own writable directory (HOME/TMPDIR, tool caches), kept
     # apart from ``tmp`` and off ``sys.path`` (OMNI-45, M9). None for a hand-built
     # context, which keeps the old single directory.
@@ -905,7 +918,7 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
     anything later.
     """
     spec = ctx.contract
-    if not spec.invariants:
+    if not spec.invariants and not spec.bounds:
         return None
 
     shared_src = pathlib.Path(INVARIANTS_PATH)
@@ -924,6 +937,13 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
     seed = ctx.seed
     nonce = secrets.token_hex(8)
     worker = _install_proxy(ctx)
+    # Stochastic (OMNI-315): a law judges the N seeded samples, and scenario
+    # bounds are checked with the exam's copy of sis.scoring. Seeds come from
+    # the validation's seed, which a rejection reports.
+    stochastic = spec.determinism is Determinism.STOCHASTIC
+    scoring_path = (str(ctx.put(f"{_HARNESS}/_sis_scoring.py",
+                                pathlib.Path(scoring.__file__).read_text(encoding="utf-8")))
+                    if stochastic else None)
     script = invariant_script(
         candidate_path=str(ctx.tmp / _HARNESS / "target.py"),
         canonical_path=str(_install_canonical(ctx)),
@@ -935,6 +955,9 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
         examples=spec.invariant_examples,
         seed=seed,
         nonce=nonce,
+        samples=sample_seeds(seed, spec.sampled_runs) if stochastic else None,
+        scoring_path=scoring_path,
+        bounds=[bound_plan_entry(b, seed) for b in spec.bounds],
     )
     result = _run_harness(ctx, ["-c", script], worker)
     if failure := _worker_failure(result, "invariant", spec):
@@ -956,6 +979,21 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
         return _harness("harness: an invariant's strategy raised while generating inputs "
                    f"({detail.removeprefix('STRATEGY').strip()})",
             errors=result.stdout.splitlines(),
+        )
+    if result.returncode == EXIT_BAD_SCENARIO:
+        return _harness("harness: a scenario bound's scenario could not be drawn "
+                   f"({detail.removeprefix('BADSCENARIO').strip()})",
+            errors=result.stdout.splitlines(),
+        )
+    if result.returncode == EXIT_OUT_OF_BOUNDS:
+        broken = _json_after(detail, "OUTOFBOUNDS")
+        return _reject(
+            "invariant",
+            f"invariant violated in sandbox (seed={seed}): scenario bound "
+            f"{broken.get('scenario')} (scenario seed={broken.get('scenario_seed')}): "
+            f"{broken.get('bound')}",
+            errors=result.stdout.splitlines(),
+            seed=seed,
         )
     if result.returncode == EXIT_VIOLATED:
         return _reject(
@@ -981,6 +1019,18 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
             seed=seed,
         )
     return None
+
+
+def _json_after(stdout: str, tag: str) -> dict[str, Any]:
+    """The JSON object a harness printed after *tag* on its last such line, or {}."""
+    for line in reversed(stdout.splitlines()):
+        if line.startswith(tag + " "):
+            try:
+                found = json.loads(line[len(tag) + 1:])
+            except ValueError:
+                return {}
+            return found if isinstance(found, dict) else {}
+    return {}
 
 
 def _gate_backtest(ctx: _GateContext) -> Result | None:
@@ -1080,6 +1130,20 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                                 pathlib.Path(scoring.__file__).read_text(encoding="utf-8")))
                     if stochastic else None)
     seen = {"seed": ctx.seed} if stochastic else {}
+    weighting = getattr(spec, "shocks", None) if stochastic else None
+    shocks: dict[str, Any] | None = None
+    training = getattr(spec, "training", None)
+    if weighting is not None:
+        try:
+            if training is None:
+                raise ValueError("it declares none")
+            threshold = scoring.shock_threshold(target_changes(training),
+                                                weighting.quantile)
+        except ValueError as exc:
+            return _harness(f"harness: the contract's shock threshold cannot be fitted on "
+                            f"its training split — {exc}")
+        shocks = {"context": weighting.context, "weight": float(weighting.weight),
+                  "threshold": threshold}
     script = build_script(
         candidate_path=str(ctx.tmp / _HARNESS / "target.py"),
         canonical_path=str(_install_canonical(ctx)),
@@ -1094,6 +1158,10 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
         incumbent=incumbent,
         seeds=seeds,
         scoring_path=scoring_path,
+        calibration=({"levels": list(spec.calibration.levels), "z": spec.calibration.z,
+                      "min_questions": spec.calibration.min_questions}
+                     if stochastic else None),
+        shocks=shocks,
     )
     result = _run_harness(ctx, ["-c", script], worker,
                           timeout=_timeout_seconds() * (2 if incumbent is not None else 1))
@@ -1116,13 +1184,18 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                    "or did not return a number",
             errors=result.stdout.splitlines(),
         )
+    missing = _unexplained_shocks(result.stdout) if shocks is not None else None
+    if missing is not None:
+        ctx.unexplained_shocks = missing
+        seen = {**seen, "unexplained_shocks": missing}
+    note = _missing_input_note(missing)
     error = ("mean CRPS of its samples" if stochastic else "mean absolute error")
     if result.returncode == EXIT_NO_SKILL:
         detail = result.stdout.strip().rpartition("NOSKILL")[2].strip()
         return _reject(
             "backtest",
             "backtest failed: candidate did not beat the baseline on held-out "
-                   f"history ({error} not far enough below it) — {detail}",
+                   f"history ({error} not far enough below it) — {detail}{note}",
             errors=result.stdout.splitlines(), **seen,
         )
     if result.returncode == EXIT_NO_GAIN:
@@ -1130,7 +1203,7 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
         return _reject(
             "backtest",
             "backtest failed: candidate did not beat the merged model it would replace on "
-                   f"held-out history ({error} not below it) — {detail}",
+                   f"held-out history ({error} not below it) — {detail}{note}",
             errors=result.stdout.splitlines(), **seen,
         )
     if result.returncode == EXIT_NOT_REPRODUCIBLE:
@@ -1141,6 +1214,26 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                    f"gave a different sample, seed={ctx.seed}) — {detail}",
             errors=result.stdout.splitlines(), **seen,
         )
+    if result.returncode == EXIT_NO_SHOCK_CONTEXT:
+        return _harness("harness: the contract's shock context does not exist in its "
+                        "oracle, or did not return {previous, explained}",
+                        errors=result.stdout.splitlines())
+    if result.returncode == EXIT_MISCALIBRATED:
+        detail = result.stdout.strip().rpartition("MISCALIBRATED")[2].strip()
+        miscal = _json_after(result.stdout, "MISCALIBRATED")
+        wrong = ("over-confident: too few outcomes inside its central intervals"
+                 if miscal.get("verdict") == "overconfident" else
+                 "under-confident: too many outcomes inside its central intervals")
+        return _reject(
+            "backtest",
+            f"backtest failed: candidate's forecast is not calibrated on held-out history "
+                   f"({wrong}) — {detail}{note}",
+            errors=result.stdout.splitlines(), **seen,
+        )
+    if result.returncode == EXIT_TOO_FEW_TO_CALIBRATE:
+        return _harness("harness: too few held-out episodes to judge calibration, so the "
+                        "candidate was not judged (the contract's calibration.min_questions)",
+                        errors=result.stdout.splitlines())
     if result.returncode == EXIT_IGNORES_SEED:
         detail = result.stdout.strip().rpartition("IGNORESSEED")[2].strip()
         return _reject(
@@ -1177,6 +1270,26 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
             errors=result.stdout.splitlines(),
         )
     return None
+
+
+def _unexplained_shocks(stdout: str) -> int | None:
+    """The unexplained-shock count a stochastic backtest printed, or None (OMNI-320)."""
+    for line in stdout.splitlines():
+        if line.startswith("SHOCKS "):
+            try:
+                count = json.loads(line.removeprefix("SHOCKS "))["unexplained"]
+            except (ValueError, KeyError, TypeError):
+                return None
+            return count if type(count) is int and count >= 0 else None
+    return None
+
+
+def _missing_input_note(missing: int | None) -> str:
+    """What a verdict says when held-out shocks went unexplained (OMNI-320). Pure."""
+    if not missing:
+        return ""
+    return (f"; likely missing input: {missing} held-out shock week(s) no known input "
+            "explains")
 
 
 def ensure_sandbox_ready() -> None:
@@ -2623,7 +2736,8 @@ def validate(
                 return _at_gate(_attribute(failure, gate_name, ctx), gate_name)
 
         return Result(
-            passed=True, reason="all gates passed", latency_seconds=ctx.candidate_latency
+            passed=True, reason="all gates passed" + _missing_input_note(ctx.unexplained_shocks),
+            latency_seconds=ctx.candidate_latency, unexplained_shocks=ctx.unexplained_shocks,
         )
 
 

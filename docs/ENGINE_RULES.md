@@ -437,6 +437,44 @@ touch the code a rule is about. History (what changed when) belongs in
     runs the script it ran before, byte for byte
     (`tests/test_stochastic_backtest.py`), and the validation is still one
     holdout judgement however many samples it draws.
+  - **A stochastic forecast must also be calibrated** (OMNI-314, Phase C 3):
+    calibrated without skill is an always-climatology model, skilled without
+    calibration is over-confident, so both are checked, calibration first. For
+    each held-out episode the outcome's rank among the samples gives a PIT
+    (`scoring.pit`); the share inside each central interval (contract field
+    `calibration`, a `scoring.CalibrationCheck`: levels 0.5 and 0.9, band
+    `z * sqrt(level * (1 - level) / n)` with z = 2) must lie in its band, or the
+    candidate is rejected as over- or under-confident, naming the level, never a
+    coverage. A stochastic contract with held-out episodes must name a skill
+    check and hold at least `calibration.min_questions` (default 20, floor 5) of
+    them, or it is refused at declaration: with fewer, a band passes by chance.
+  - **Shock weeks a known input explains count more** (OMNI-320, Phase C 5a;
+    Olaf's decision of 2026-12-19). A stochastic `FeatureContract` may set
+    `shocks` (`backtest.ShockWeighting`: an oracle `context` function, a
+    `weight` from 1 to 10, a `quantile`). The threshold is that quantile of the
+    training split's weekly moves of its target (`backtest.target_changes`,
+    `scoring.shock_threshold`), never of held-out answers. A held-out week whose
+    outcome moved beyond it from the context's `previous` is a shock; it weighs
+    `weight` in the skill and incumbent comparisons only when the context says
+    a known input moved with it (`explained`). A shock no input explains keeps
+    weight 1, so fitting it earns nothing, and is counted: the result carries
+    `unexplained_shocks` and its reason says "likely missing input", counts only
+    (M31). Weight 1 judges exactly as without weighting; calibration is never
+    weighted.
+  - **A stochastic contract's laws judge its samples, and its scenarios state
+    bounds** (OMNI-315, Phase C 4). The invariant gate does not branch: for a
+    stochastic contract each law's predicate gets the list of `sampled_runs`
+    samples (seeds from the validation's seed) instead of one output, and every
+    sample must be a finite number. Field `bounds` holds
+    `invariant.ScenarioBound`s: an oracle (or `specs/invariants.py`) function
+    `scenario(seed) -> {case: args}`, drawn `seeds` times (default 5,
+    `invariant.scenario_seeds`), and `scoring.Bound`s on the samples per case
+    (median, mean, central-interval lower/upper/width at a level, compared with
+    another case or a number; a tie never meets a strict bound). A broken bound
+    is an invariant rejection naming the scenario, its scenario seed and the
+    bound; a scenario that raises or lacks a case is a harness fault. Bounds
+    only refute (D4): a contract with them must be stochastic and have a
+    held-out skill check, or it is refused at declaration.
   - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`,
     OMNI-207, D5). Every accept or reject tells the loop a little about the
     held-out episodes, so a loop that retries until something clears the skill
