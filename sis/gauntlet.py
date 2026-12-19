@@ -103,6 +103,7 @@ from sis.invariant import EXIT_NO_ENTRY as EXIT_NO_ENTRY_INV
 from sis.invariant import build_script as invariant_script
 from sis.invariant import plan_entry as invariant_plan_entry
 from sis.paths import COMPARATORS_PATH, INVARIANTS_PATH, PROJECT_ROOT, SCENARIOS_PATH
+from sis.scoring import t_quantile as _t_quantile
 from sis.slo import (
     EXIT_BAD_WORKLOAD,
     EXIT_NO_WORKLOAD,
@@ -1693,57 +1694,6 @@ def run_score(pairs: Sequence[tuple[float, float]]) -> float | None:
     if len(usable) < _MIN_RUN_PAIRS:
         return None
     return sum(c for c, _ in usable) / sum(b for _, b in usable)
-
-
-def _betacf(a: float, b: float, x: float) -> float:
-    """Continued fraction for the regularised incomplete beta function."""
-    tiny = 1e-300
-    qab, qap, qam = a + b, a + 1.0, a - 1.0
-    c, d = 1.0, 1.0 - qab * x / qap
-    d = 1.0 / (d if abs(d) > tiny else tiny)
-    h = d
-    for m in range(1, 300):
-        m2 = 2 * m
-        for aa in (m * (b - m) * x / ((qam + m2) * (a + m2)),
-                   -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))):
-            d = 1.0 + aa * d
-            d = 1.0 / (d if abs(d) > tiny else tiny)
-            c = 1.0 + aa / c
-            c = c if abs(c) > tiny else tiny
-            h *= d * c
-        if abs(d * c - 1.0) < 1e-14:
-            break
-    return h
-
-
-def _betainc(a: float, b: float, x: float) -> float:
-    """Regularised incomplete beta ``I_x(a, b)``."""
-    if x <= 0.0:
-        return 0.0
-    if x >= 1.0:
-        return 1.0
-    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)
-                     + a * math.log(x) + b * math.log1p(-x))
-    if x < (a + 1.0) / (a + b + 2.0):
-        return front * _betacf(a, b, x) / a
-    return 1.0 - front * _betacf(b, a, 1.0 - x) / b
-
-
-def _t_quantile(p: float, df: int) -> float:
-    """The *p* quantile of Student's t with *df* degrees of freedom, p > 0.5."""
-    def upper_tail(t: float) -> float:
-        return 0.5 * _betainc(df / 2.0, 0.5, df / (df + t * t))
-
-    low, high = 0.0, 1.0
-    while upper_tail(high) > 1.0 - p:
-        high *= 2.0
-    for _ in range(100):
-        mid = (low + high) / 2.0
-        if upper_tail(mid) > 1.0 - p:
-            low = mid
-        else:
-            high = mid
-    return (low + high) / 2.0
 
 
 def benchmark_runs_decision(

@@ -587,7 +587,8 @@ touch the code a rule is about. History (what changed when) belongs in
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
     OMNI-35), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
-    error is computed (`sis/prediction_error.py`, OMNI-36), how judgements of a
+    error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
+    rules a stochastic forecast is judged by (`sis/scoring.py`, OMNI-312), how judgements of a
     held-out fixture are counted (`sis/holdout.py`, OMNI-207), what the
     proposer's workbench may reach and spend (`sis/workbench.py`, OMNI-206),
     the contract-author approval gate
