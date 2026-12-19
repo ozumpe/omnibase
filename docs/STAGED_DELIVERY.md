@@ -213,8 +213,9 @@ too, so a given-up branch the base has not moved past can be resumed once
 more after a restart, for at most another `loop.review_max_rounds` reviews,
 each counted toward the breaker. The reviewer model is not
 deterministic (D3's known gap), so the same diff can be judged differently on
-a second round; the rules are what is guaranteed. The reviewer uses the
-proposer's provider and model.
+a second round; the rules are what is guaranteed. The reviewer uses
+`reviewer.llm_provider` and `reviewer.llm_model` (OMNI-275); unset, it uses
+the proposer's provider, and the proposer's model when the provider is the same.
 
 ## Develop blue/green (OMNI-133)
 
@@ -298,6 +299,11 @@ Every adapter's `merge_feature_pr` checks the rules again
 - the PR changes only the contract's target file;
 - that file at the head commit hashes to what the review approved, and the
   GitHub merge is pinned to that commit.
+
+The driver also refuses a PR whose approving reviewer model wrote any step of
+it (`promotion.self_reviewed`, OMNI-280): that approval is no second opinion.
+So `ai` needs `reviewer.llm_model` set to another model, and a recovered branch
+that lost its step-model record stays with a human.
 
 A refusal or failure leaves the PR open for a human, and the console says
 why. `merge_pr` still raises in every adapter: nothing merges into `main`.

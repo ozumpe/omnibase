@@ -13,6 +13,36 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-309 (L97): `python -m sis.viewer --trace` replays the trace's latest
+  weeks (or `--from`/`--to`) with the predictor of `--contract` (default
+  `contracts.default`), draws only the readings from a little before that
+  window, and refuses a malformed fixture episode by name instead of crashing.
+  STAGED_DELIVERY and ENGINE_RULES now name the reviewer's own model,
+  `self_reviewed`, every config section, PADD 5 utilisation with
+  `sis/events.py`, and `sis/promotion.py`, `sis/futility.py`, `sis/events.py`
+  and `sis/llm.py` as FORBIDDEN.
+- OMNI-306 (L94): a conversation turn or token count without tools sends no
+  tool fields to Anthropic (`tools`, `tool_choice`) or to Gemini's
+  `countTokens` (`tools`), as the OpenAI-compatible adapter and Gemini's
+  turns already did.
+- OMNI-310: the two develop blue/green tests whose verdict rests on live
+  latency (a merge that must switch, a slower merge that must be retired) are
+  marked `timing`, so they run serially after the parallel run instead of on a
+  loaded box.
+- OMNI-313 (Phase C 2): the backtest gate's stochastic comparator. A contract
+  with `determinism: stochastic` is sampled in one worker batch of
+  `sampled_runs` seeds per episode (new contract field, default 32) drawn from
+  the validation's seed; a candidate not reproducible under its seed (including
+  period-N cycling), or one whose held-out samples ignore it, is rejected;
+  held-out episodes (at least 2 when `BacktestSkill` is set) are scored by CRPS
+  and must beat the baseline by the skill's margin and, on a retrain, the
+  merged model, each by a paired t-interval on the margin-adjusted contrast
+  (a tie loses; unmeasurable baselines are harness faults). Also hardens
+  `sis/scoring.py` (OMNI-312): exact non-negative empirical-CDF integral for
+  CRPS (no `inf - inf → 0.0` overflow or large-offset cancellation), exact
+  paired margin contrast `c_i - (1 - m) * r_i`, `t_quantile` bounds validation,
+  and strict `bool` checks on `brier`/`log_score`. Deterministic contracts run
+  a byte-identical script.
 - OMNI-307 (L95): the GitHub adapter's write reads the file first through the
   same check as `_get_file` (a 5xx retried, any failure but a 404 raised), so
   a 403 or an outage on the read no longer turns into a write without the

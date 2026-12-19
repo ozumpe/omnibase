@@ -106,6 +106,68 @@ def test_a_trace_loads_through_the_door_with_its_reconstructed_marks(
     assert [f.predicted for f in timeline.forecasts][:2] == [5.05, 5.18]
 
 
+# OMNI-309: --trace asked only autumn 2022, and drew every reading since 1990.
+def test_a_trace_replays_its_latest_weeks_by_default(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mondays = [datetime.date(2024, 1, 1) + datetime.timedelta(weeks=i) for i in range(120)]
+    lines = _trace({day: 4.0 + i / 100 for i, day in enumerate(mondays)})
+    path = tmp_path / "eia.jsonl"
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    timeline = viewer.load_trace(path, ask=_persistence)
+    assert len(timeline.forecasts) == viewer.DEFAULT_TRACE_WEEKS
+    weeks = [f.week for f in timeline.forecasts if f.week is not None]
+    assert max(weeks).date() == mondays[-1]
+    first_shown = min(r.event_time for r in timeline.readings)
+    assert first_shown >= min(weeks) - prediction_error.DEFAULT_LOOKBACK
+    assert first_shown.date() > mondays[60] and len(timeline.readings) < 2 * len(mondays)
+
+    # OMNI-309 follow-up: ask_after > 0 (e.g. ca_price_wholesale's 1-day wait)
+    # shifts the question timestamp; the latest week must still be included.
+    shifted = viewer.load_trace(path, ask=_persistence, ask_after=datetime.timedelta(days=1))
+    assert len(shifted.forecasts) == viewer.DEFAULT_TRACE_WEEKS
+    shifted_weeks = [f.week for f in shifted.forecasts if f.week is not None]
+    assert max(shifted_weeks).date() == mondays[-1]
+
+
+def test_a_trace_replays_the_window_asked_for(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    mondays = [datetime.date(2024, 1, 1) + datetime.timedelta(weeks=i) for i in range(30)]
+    lines = _trace({day: 4.0 for day in mondays})
+    path = tmp_path / "eia.jsonl"
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    start = datetime.datetime(2024, 3, 1, tzinfo=datetime.UTC)
+    end = datetime.datetime(2024, 4, 1, tzinfo=datetime.UTC)
+    timeline = viewer.load_trace(path, ask=_persistence, start=start, end=end)
+    assert timeline.forecasts and all(start <= f.asked_at < end for f in timeline.forecasts)
+    assert max(r.event_time for r in timeline.readings) < end
+
+
+def test_the_predictor_follows_the_contract_asked_for() -> None:
+    contract = viewer.forecaster("ca_price_persistence")
+    assert contract.name == "ca_price_persistence"
+    assert viewer._fixture_dir(contract) == viewer.FIXTURE
+    source = viewer.predictor_source(contract=contract)
+    assert f"def {contract.entry}" in source
+    with pytest.raises(ValueError, match="no forecasting contract named"):
+        viewer.forecaster("roman")
+
+
+@pytest.mark.parametrize(("name", "episode"), [
+    ("2022-09-05_fixture.json", {"no": "args"}),
+    ("2022-09-05_fixture.json", {"args": []}),
+    ("2022-09-05_fixture.json", {"args": [{"readings": [], "absent": [],
+                                           "as_of": "2022-09-06T00:00:00+00:00"}]}),
+    ("not-a-date_fixture.json", {"args": [{"readings": [], "absent": [],
+                                           "as_of": "2022-09-06T00:00:00+00:00"}]}),
+])
+def test_a_malformed_fixture_is_refused_by_name(
+        tmp_path: pathlib.Path, name: str, episode: dict[str, Any]) -> None:
+    (tmp_path / "backtests").mkdir()
+    (tmp_path / "backtests" / name).write_text(json.dumps(episode), encoding="utf-8")
+    with pytest.raises(ValueError, match=name):
+        viewer.load_fixture(tmp_path, ask=_persistence)
+
+
 def test_a_missing_trace_is_refused(tmp_path: pathlib.Path) -> None:
     with pytest.raises(ValueError, match="capture one first"):
         viewer.load_trace(tmp_path / "none.jsonl")

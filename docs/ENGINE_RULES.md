@@ -102,9 +102,14 @@ touch the code a rule is about. History (what changed when) belongs in
   model-error` line per trigger: the latest window's reason and how far its
   streak got, MAE and skill only (OMNI-286).
   **The real sensor is `EIASensor`** (OMNI-33, `sis/adapters_real.py`): EIA's
-  bulk file `PET.zip` (no key), five weekly series (PADD 5 gasoline stocks;
-  California, Los Angeles, San Francisco and US retail prices) and, since
-  OMNI-163, the daily Los Angeles RBOB spot price. **The spot price is
+  bulk file `PET.zip` (no key), six weekly series (PADD 5 gasoline stocks and
+  refinery utilisation; California, Los Angeles, San Francisco and US retail
+  prices) and, since OMNI-163, the daily Los Angeles RBOB spot price. The
+  utilisation feeds the refinery-outage flag of `sis/events.py` (OMNI-227,
+  POLICY-FORBIDDEN): a week whose utilisation fell by at least
+  `OUTAGE_DROP_POINTS` from the week before, written to
+  `runtime/sensor_traces/events.jsonl`; a training split may show it, no gate
+  reads it. **The spot price is
   Thomson Reuters' data under licence to EIA** ("Protected materials", checked
   by Olaf on 2026-10-30): it may be modelled, never redistributed. It is
   `redistributable=False`, the trace is gitignored, and a public fixture shows
@@ -412,6 +417,26 @@ touch the code a rule is about. History (what changed when) belongs in
     persistence's). Its fixture is private, so the contract is registered only
     once `specs/ca_price_wholesale/private.json` is promoted; a malformed one
     makes only this contract unavailable, with the reason (OMNI-176).
+  - **A stochastic contract changes only the backtest's comparator** (OMNI-313,
+    Phase C 2). With `determinism: stochastic` the gate batches `sampled_runs`
+    calls (a contract field, default 32) per episode in the candidate's worker,
+    each call receiving its own copy of the arguments; the seeds are drawn from
+    the validation's seed (`backtest.sample_seeds`), which a rejection reports.
+    Every sample must be a finite number; re-asking a middle seed and the first
+    seed must give the same samples, or the candidate is rejected as not
+    reproducible; a candidate whose held-out samples never vary is rejected as
+    ignoring its seed. The per-backtest comparator is not used. With a
+    `BacktestSkill` (which requires at least two held-out episodes), each
+    held-out episode is scored by CRPS (the exam's own copy of
+    `sis/scoring.py`) for the candidate and the baseline (a number or a
+    sequence of samples), and `scoring.paired_comparison` must accept the
+    candidate at the skill's margin (unmeasurable baseline comparisons fail as
+    harness faults, not candidate rejections); on a retrain the incumbent is
+    asked with the same seeds and must lose at margin 0, a tie losing. Failures
+    of the incumbent and rejections behave as above. A deterministic contract
+    runs the script it ran before, byte for byte
+    (`tests/test_stochastic_backtest.py`), and the validation is still one
+    holdout judgement however many samples it draws.
   - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`,
     OMNI-207, D5). Every accept or reject tells the loop a little about the
     held-out episodes, so a loop that retries until something clears the skill
@@ -579,17 +604,20 @@ touch the code a rule is about. History (what changed when) belongs in
     canonicaliser (`sis/canonical.py`), the hot-deploy sandbox
     worker (`sis/sandbox_worker.py`, `sis/sandbox_worker_main.py`), what `develop`'s
     blue serves (`sis/develop_platform.py`, OMNI-133), the agent's own review
-    (`sis/review.py`, OMNI-131), the contract layer (`sis/contract.py`, `sis/backtest.py`, `sis/invariant.py`,
+    (`sis/review.py`, OMNI-131), who may merge a verified feature into
+    `develop` (`sis/promotion.py`, OMNI-132), the contract layer (`sis/contract.py`, `sis/backtest.py`, `sis/invariant.py`,
     `sis/slo.py`, `sis/clock.py`), the ports with the `Sensor` and the shape
     of a reading (`sis/ports.py`, OMNI-31), the door sensor data comes in
     through (`sis/sensor_input.py`, OMNI-32), the capture trace
-    (`sis/sensor_trace.py`, OMNI-33), what a replay shows a model and the
+    (`sis/sensor_trace.py`, OMNI-33), the event signal derived from it
+    (`sis/events.py`, OMNI-227), what a replay shows a model and the
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
     OMNI-35), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
     error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
     rules a stochastic forecast is judged by (`sis/scoring.py`, OMNI-312), how judgements of a
-    held-out fixture are counted (`sis/holdout.py`, OMNI-207), what the
+    held-out fixture are counted (`sis/holdout.py`, OMNI-207), when retraining
+    stops as futile (`sis/futility.py`, OMNI-228), what the
     proposer's workbench may reach and spend (`sis/workbench.py`, OMNI-206),
     the contract-author approval gate
     (`sis/contract_author.py`), the door to the public landing page
@@ -601,7 +629,9 @@ touch the code a rule is about. History (what changed when) belongs in
     to the streak, whether an attempt fits the hard cap; the CEO actor that
     holds the state, `sis/roles.py`, stays STRICT, and the thresholds are
     `brakes.*` keys, `forbidden_` in the operator UI, so only a human edits
-    them, by hand, env or CLI), settings/secrets, **the configuration
+    them, by hand, env or CLI), the LLM boundary (`sis/llm.py`, OMNI-275:
+    billing of lost calls, keys, transport, the reviewer's client),
+    settings/secrets, **the configuration
     (`sis/config.py` + `config.yml`, OMNI-27)**, the adapters,
     what a Serve replica runs and with which environment (`sis/serve_cloud.py`,
     `sis/serving.py`, OMNI-243), `Dockerfile.gauntlet` and its
@@ -821,7 +851,9 @@ touch the code a rule is about. History (what changed when) belongs in
   `poetry run pytest -m timing -n 0`, as CI's fast job does after its parallel
   run. That includes a full cycle on a Class 1 contract, whose gauntlet runs
   in a Ray actor. To find them, record where `benchmark_runs_decision` is
-  reached from the gauntlet (28 tests on 2026-12-09).
+  reached from the gauntlet (28 tests on 2026-12-09). A test whose verdict
+  rests on live latency, such as a develop blue/green judgment that must
+  switch or must retire a slower merge, is marked `timing` too (OMNI-310).
 - **Writing a Serve test: `deploy_canary` attaches green at
   `DEFAULT_CANARY_WEIGHT` (5%), not 0.** A test that asserts blue answered
   must `shift_traffic(v, 0.0)` first, or it fails one run in twenty.
@@ -841,7 +873,8 @@ touch the code a rule is about. History (what changed when) belongs in
   installed than on one that does not.
 - Twin viewer (OMNI-40): `poetry run python -m sis.viewer` replays the
   autumn-2022 fixture (`specs/ca_price_next_week`) week by week; `--trace
-  PATH` replays a capture instead, and a second tab drives generated
+  PATH` replays a capture instead (its latest weeks, or `--from`/`--to`),
+  asking the predictor of `--contract` (default: `contracts.default`), and a second tab drives generated
   scenarios (hatched, labelled SIMULATED, D4). It draws the chain as a tank
   and pumps, with refineries and demand drawn empty (no adapter yet), and a
   toggle between what was published by then and everything. What to show is
@@ -860,7 +893,8 @@ touch the code a rule is about. History (what changed when) belongs in
   - Precedence: **CLI flag > env var > `config.yml` > built-in default.** Every
     legacy `SIS_*` var still works — it is the env layer.
   - Sections: `brakes`, `sandbox`, `policy`, `episodic`, `adapters`, `proposer`,
-    `canary`, `loop`, `sensor`, `contracts`. Each key is prefixed `forbidden_` /
+    `reviewer`, `canary`, `loop`, `model_error`, `sensor`, `contracts`,
+    `frontend`. Each key is prefixed `forbidden_` /
     `strict_` / `soft_`.
   - **The prefix gates the human operator UI (OMNI-28), not the loop.** The loop
     is stopped by `config.yml` and `sis/config.py` both being POLICY-FORBIDDEN,

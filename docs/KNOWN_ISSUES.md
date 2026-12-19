@@ -20,13 +20,6 @@ None open.
 
 ## Low
 
-- [OMNI-306] **L94** — `GeminiClient.count_input` and
-  `AnthropicClient.converse` send empty `tools: []` when no tools are supplied
-  *(found 2026-12-17 by the post-v0.11.0 review)*.
-- [OMNI-309] **L97** — `sis/viewer.py` hardcodes `AUTUMN_2022` and
-  `CA_PRICE_PERSISTENCE` in `--trace` mode, and `docs/STAGED_DELIVERY.md` plus
-  `docs/ENGINE_RULES.md` have four doc-drift items *(found 2026-12-17 by the
-  post-v0.11.0 review)*.
 - [OMNI-249] **L57** — The scheduled-run keys can read every run secret
   through the box *(found 2026-10-26 by the weekly code review; narrowed
   2026-12-02)*. The runner policy (`infra/aws/scheduled_runner_policy.template.json`) grants
@@ -102,6 +95,9 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-309] **L97** — the viewer's `--trace` mode asked only autumn 2022 with the persistence predictor and drew every reading since 1990, a malformed fixture episode escaped as a raw `KeyError`; it now replays the trace's latest weeks (or `--from`/`--to`) with `--contract`'s predictor, and STAGED_DELIVERY/ENGINE_RULES caught up with the reviewer model, `self_reviewed`, config sections, PADD 5 utilisation and the FORBIDDEN list
+- [OMNI-306] **L94** — the Anthropic adapter sent `tools: []` and a `tool_choice` on a turn without tools, and its and Gemini's token counts sent `tools: []`; no tool fields go out now when there are no tools, as the contract says
+- [OMNI-310] **L98** — two develop blue/green tests judge live latency and failed under `-n auto` when the loaded box made green look 5x slower; they are now marked `timing` and run serially
 - [OMNI-307] **L95** — `GitHubVersionControl._put_file` took a 403 or 5xx on its read for "file absent" and sent a write without the sha, which failed as a misleading 422; the read now retries a 5xx and raises on any failure but a 404, as `_get_file` does
 - [OMNI-304] **L92** — the review rules missed `locals()`, dunders built from constant pieces, `string.Formatter` and modules reached through two allowlisted modules, and `parse_reply` read braces in prose as part of the answer; all are now findings, and each JSON object is tried in turn
 - [OMNI-305] **L93** — a promotion that replaced a contract's episodes (a rotation) left the superseded episode files under `specs/<name>/`, and staging over a symlink named for the contract failed; superseded episodes are now removed and the symlink is replaced
@@ -491,3 +487,4 @@ None open.
 [OMNI-307]: https://olafzumpe.atlassian.net/browse/OMNI-307
 [OMNI-308]: https://olafzumpe.atlassian.net/browse/OMNI-308
 [OMNI-309]: https://olafzumpe.atlassian.net/browse/OMNI-309
+[OMNI-310]: https://olafzumpe.atlassian.net/browse/OMNI-310
