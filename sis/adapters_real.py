@@ -38,7 +38,7 @@ import re
 import tempfile
 import time
 import zipfile
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
@@ -573,8 +573,9 @@ class GitHubVersionControl:
                 f"{path} is {tier.value}-tier; the loop's writes are limited to the "
                 "SOFT optimisation target(s)"
             )
-        existing = self._http.get(self._api(f"/contents/{path}"), params={"ref": branch})
-        current = existing.json() if existing.status_code == 200 else {}
+        # Only a 404 means a new file: any other failure raises here rather
+        # than send a write without the file's sha (OMNI-307).
+        current = self._read_contents(branch, path) or {}
         sha = current.get("sha")
         if current.get("content") and base64.b64decode(current["content"]).decode() == content:
             # Already there: a feature's last step, written again when its PR
@@ -714,6 +715,16 @@ class GitHubVersionControl:
         5xx is retried; it and any other failure then raise, so the cycle fails
         loudly instead of acting on a file it could not read.
         """
+        found = self._read_contents(ref, path)
+        content = str(found.get("content", "")) if found is not None else ""
+        # GitHub base64-encodes with embedded newlines; b64decode ignores them.
+        return base64.b64decode(content).decode("utf-8") if content else ""
+
+    def _read_contents(self, ref: str, path: str) -> dict[str, Any] | None:
+        """GitHub's record of *path* at *ref*, or ``None`` when it is absent.
+
+        A 5xx is retried; it and any other failure but a 404 then raise.
+        """
         resp = self._http.get(self._api(f"/contents/{path}"), params={"ref": ref})
         for attempt in range(1, self._READ_ATTEMPTS):
             if resp.status_code < 500:
@@ -721,10 +732,8 @@ class GitHubVersionControl:
             time.sleep(attempt)
             resp = self._http.get(self._api(f"/contents/{path}"), params={"ref": ref})
         if resp.status_code == 404:
-            return ""
-        content = str(_json(resp).get("content", ""))
-        # GitHub base64-encodes with embedded newlines; b64decode ignores them.
-        return base64.b64decode(content).decode("utf-8") if content else ""
+            return None
+        return _json(resp)
 
     def merge_pr(self, pr_id: str) -> PullRequest:
         raise RequiresHumanApproval(
@@ -1127,13 +1136,17 @@ def _eia_series(series: str, line: bytes) -> tuple[Fetched, str | None]:
             _instant_or_none(decoded.get("last_updated")))
 
 
-def read_eia_bulk(path: pathlib.Path) -> tuple[list[Fetched], dict[str, str | None]]:
+def read_eia_bulk(
+    path: pathlib.Path, declared: Collection[str] = EIA_SERIES,
+) -> tuple[list[Fetched], dict[str, str | None]]:
     """The declared series in a bulk file, and when the file says each was last updated.
 
     Streamed: only a declared series' line is decoded, and nothing over the
     limits above is read. Values go to the door as sent; only periods are
     placed in time here (:func:`eia_period`). A declared series the file lacks
-    is simply absent from the result, and the capture says so.
+    is simply absent from the result, and the capture says so. *declared* is
+    the sensor's own series unless a reader that never writes the trace names
+    its own (the landing page's price map, ``sis.site_export.MAP_SERIES``).
     """
     found: dict[str, Fetched] = {}
     updated: dict[str, str | None] = {}
@@ -1158,7 +1171,7 @@ def read_eia_bulk(path: pathlib.Path) -> tuple[list[Fetched], dict[str, str | No
                         continue
                     end = line.find(b'"', len(_SERIES_PREFIX))
                     series = line[len(_SERIES_PREFIX):end].decode("ascii", "replace")
-                    if end < 0 or series not in EIA_SERIES:
+                    if end < 0 or series not in declared:
                         continue
                     if not whole:
                         raise EIAFormatError(f"{series}: its line is over {_EIA_MAX_LINE} bytes")

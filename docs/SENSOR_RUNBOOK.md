@@ -159,7 +159,8 @@ When the held-out judgements run out (`python -m sis.admin holdout`), or earlier
    It needs at least `brakes.holdout_rotation_min_weeks` fresh weeks that
    become episodes, and with fewer it names the week that makes enough, or the
    weeks that are no episode (a catch-up release, or a withdrawn value).
-3. Sync `private/` to the bucket (as above) and open a PR with `private.json`,
+3. Sync `private/` to the bucket (as above, with `--delete`: the promotion
+   removed the old held-out files locally) and open a PR with `private.json`,
    `training.json`, `README.md` and the calendar.
 
 The new weeks become the held-out set and the old ones join the training split.

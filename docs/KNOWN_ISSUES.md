@@ -20,25 +20,9 @@ None open.
 
 ## Low
 
-- [OMNI-304] **L92** — `sis/review.py` static AST hygiene rules miss `locals()`
-  with concatenated dunder literals, `string.Formatter().get_field(...)`, and
-  five 2-hop stdlib foreign module re-exports (all contained at runtime by
-  Docker), and `parse_reply` uses a greedy `\{.*\}` regex *(found 2026-12-17 by
-  the post-v0.11.0 review)*.
-- [OMNI-305] **L93** — `contract_author.promote()` leaves superseded
-  `backtests/` episode files behind after `--rotate`, and `stage()` does not
-  unlink a dangling symlink at `runtime/staged_contracts/<name>` *(found
-  2026-12-17 by the post-v0.11.0 review)*.
 - [OMNI-306] **L94** — `GeminiClient.count_input` and
   `AnthropicClient.converse` send empty `tools: []` when no tools are supplied
   *(found 2026-12-17 by the post-v0.11.0 review)*.
-- [OMNI-307] **L95** — `GitHubVersionControl._put_file` swallows non-404
-  `GET /contents/{path}` errors (e.g. 403/5xx) as `{}` instead of raising
-  *(found 2026-12-17 by the post-v0.11.0 review)*.
-- [OMNI-308] **L96** — `install_proxy._end` (`os._exit`) and `_gate_backtest`'s
-  incumbent worker leak `/tmp/sis-worker-*` directories on timeout and orphan
-  subprocess-mode incumbent workers *(found 2026-12-17 by the post-v0.11.0
-  review)*.
 - [OMNI-309] **L97** — `sis/viewer.py` hardcodes `AUTUMN_2022` and
   `CA_PRICE_PERSISTENCE` in `--trace` mode, and `docs/STAGED_DELIVERY.md` plus
   `docs/ENGINE_RULES.md` have four doc-drift items *(found 2026-12-17 by the
@@ -118,6 +102,10 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-307] **L95** — `GitHubVersionControl._put_file` took a 403 or 5xx on its read for "file absent" and sent a write without the sha, which failed as a misleading 422; the read now retries a 5xx and raises on any failure but a 404, as `_get_file` does
+- [OMNI-304] **L92** — the review rules missed `locals()`, dunders built from constant pieces, `string.Formatter` and modules reached through two allowlisted modules, and `parse_reply` read braces in prose as part of the answer; all are now findings, and each JSON object is tried in turn
+- [OMNI-305] **L93** — a promotion that replaced a contract's episodes (a rotation) left the superseded episode files under `specs/<name>/`, and staging over a symlink named for the contract failed; superseded episodes are now removed and the symlink is replaced
+- [OMNI-308] **L96** — a gate's harness that ended on a worker timeout or crash (`os._exit`, which runs no atexit hook) left every worker it had opened, the backtest's incumbent too, and their `/tmp/sis-worker-*` directories behind; `_end` now closes them first
 - [OMNI-286] **L90** — a model-error trigger that did not fire left no reading in the run log; each tick that reads a new window now prints each trigger's reason and how far its streak got (MAE and skill only)
 - [OMNI-87] **L43** — CLAUDE.md called "cost/brakes" FORBIDDEN, but the breaker's decision logic lived in the STRICT `sis/roles.py`; it now lives in `sis/brakes.py`, which is FORBIDDEN, and CLAUDE.md says which part is which
 - [OMNI-276] **L89** — a reply with no usage block, or counts that cannot price it, was charged what its counts said ($0 or less); it is now charged its worst case, with a warning and no usage

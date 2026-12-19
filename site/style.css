@@ -56,8 +56,44 @@ h2 { font-size: 1.4rem; margin: 0 0 .75rem; }
 .doors { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .75rem; }
 .door { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; text-decoration: none; color: var(--fg); display: flex; flex-direction: column; gap: .3rem; }
 .door:hover { border-color: var(--accent); }
+.headline { font-size: 1.1rem; margin: 0 0 1rem; max-width: 46rem; }
+.map-card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 1rem; }
+.map-frame { position: relative; }
+.map-frame svg { width: 100%; height: auto; display: block; }
+.state { stroke: var(--card); stroke-width: 1; stroke-linejoin: round; transition: fill .25s ease; outline: none; }
+.state.hot { stroke: var(--fg); stroke-width: 2; }
+.states .hot { paint-order: stroke; }
+.city { cursor: default; outline: none; }
+.city .halo { fill: var(--card); opacity: .85; }
+.city .dot { stroke: var(--fg); stroke-width: 1.5; transition: fill .25s ease; }
+.city.hot .halo, .city:focus .halo { fill: var(--fg); opacity: 1; }
+.tip { position: absolute; pointer-events: none; background: var(--fg); color: var(--bg); border-radius: 8px; padding: .45rem .65rem; font-size: .85rem; line-height: 1.35; box-shadow: 0 4px 14px rgba(0,0,0,.18); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.map-controls { display: flex; align-items: center; gap: .75rem; margin-top: .75rem; }
+.map-controls button { border: 1px solid var(--line); background: var(--bg); color: var(--fg); border-radius: 999px; width: 2.2rem; height: 2.2rem; cursor: pointer; font-size: .85rem; }
+.map-controls button:hover { border-color: var(--accent); }
+.map-controls input { flex: 1; accent-color: var(--accent); }
+.week-label { font-size: .9rem; color: var(--muted); min-width: 10.5rem; text-align: right; font-variant-numeric: tabular-nums; }
+.map-legend { margin-top: .75rem; }
+.ramp { height: 10px; border-radius: 5px; }
+.ends { display: flex; justify-content: space-between; font-size: .8rem; color: var(--muted); margin-top: .25rem; }
+.ranking { list-style: none; padding: 0; margin: 1rem 0 0; columns: 2 380px; column-gap: 1.5rem; }
+.ranking li { break-inside: avoid; display: grid; grid-template-columns: 11rem 3.6rem 1fr 3.4rem 3.2rem; align-items: center; gap: .5rem; padding: .2rem .4rem; border-radius: 6px; font-size: .88rem; outline: none; }
+.ranking li.hot, .ranking li:focus { background: var(--bg); box-shadow: inset 0 0 0 1px var(--line); }
+.ranking li.national { font-weight: 650; }
+.ranking .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ranking .kind { font-size: .72rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.ranking .bar { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; }
+.ranking .bar i { display: block; height: 100%; border-radius: 4px; transition: width .25s ease; }
+.ranking .price { text-align: right; font-variant-numeric: tabular-nums; font-weight: 600; }
+.ranking .delta { text-align: right; font-size: .78rem; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ranking .delta.up { color: var(--bad); }
+.ranking .delta.down { color: var(--accent); }
 footer { border-top: 1px solid var(--line); padding-top: 1.5rem; padding-bottom: 3rem; }
 .small { font-size: .85rem; color: var(--muted); }
 @media (max-width: 600px) {
+  .ranking { columns: 1; }
+  .ranking li { grid-template-columns: 1fr 4rem 3.4rem 3rem; }
+  .ranking .kind { display: none; }
+  .week-label { min-width: 0; white-space: nowrap; font-size: .8rem; }
   .feed li { grid-template-columns: 1fr; gap: .2rem; }
 }

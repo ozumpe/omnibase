@@ -668,6 +668,49 @@ def test_put_file_refuses_non_target_paths() -> None:
     assert not http.calls
 
 
+class _FailingResp(_Resp):
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}")
+
+
+@pytest.mark.parametrize("status", [403, 500])
+def test_put_file_raises_when_it_cannot_read_the_file_first(
+        status: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-307: a 403 or 5xx on the read was taken for "absent", so the write
+    # went out without the file's sha and failed as a misleading 422.
+    monkeypatch.setattr("sis.adapters_real.time.sleep", lambda s: None)
+    gh, _ = _github()
+    puts: list[str] = []
+    gh._http.get = lambda url, params=None: _FailingResp(  # type: ignore[method-assign]
+        {}, status_code=status)
+    gh._http.put = lambda url, json=None: puts.append(url)  # type: ignore[attr-defined]
+    with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+        gh._put_file("feature/x", "runtime/target.py", "code", "msg")
+    assert not puts
+
+
+def test_put_file_retries_a_transient_read_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("sis.adapters_real.time.sleep", lambda s: None)
+    gh, _ = _github()
+    reads = iter([_FailingResp({}, status_code=502), _FailingResp({"sha": "abc"})])
+    payloads: list[Any] = []
+    gh._http.get = lambda url, params=None: next(reads)  # type: ignore[method-assign]
+    gh._http.put = lambda url, json=None: payloads.append(json) or _Resp({})  # type: ignore[attr-defined]
+    gh._put_file("feature/x", "runtime/target.py", "code", "msg")
+    assert [p["sha"] for p in payloads] == ["abc"]
+
+
+def test_put_file_creates_a_file_the_read_says_is_absent() -> None:
+    gh, _ = _github()
+    payloads: list[Any] = []
+    gh._http.get = lambda url, params=None: _FailingResp(  # type: ignore[method-assign]
+        {}, status_code=404)
+    gh._http.put = lambda url, json=None: payloads.append(json) or _Resp({})  # type: ignore[attr-defined]
+    gh._put_file("feature/x", "runtime/target.py", "code", "msg")
+    assert len(payloads) == 1 and "sha" not in payloads[0]
+
+
 # --- The Cloud port: both adapters must satisfy it, always -----------------
 
 
