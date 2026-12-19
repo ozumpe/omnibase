@@ -247,6 +247,32 @@ poetry run python scripts/phase_b_demo.py --cycle                        # also 
 - Exit 0 when the shock started a cycle and the quiet market none;
   `tests/test_phase_b_demo.py` pins that for the fixed seed.
 
+## The Phase C demo (OMNI-317)
+
+One command shows the stochastic gates at work, with no credentials, network,
+LLM or file in `specs/`:
+
+```bash
+poetry run python scripts/phase_c_demo.py            # the default seed
+poetry run python scripts/phase_c_demo.py --seed 7   # another history and other samples
+```
+
+- It writes a seeded synthetic stochastic contract to a temporary folder: 30
+  held-out questions whose outcome is the week's level plus a standard normal
+  draw, a persistence baseline one week behind, and an invariant on the
+  samples.
+- Three candidates go through `gauntlet.validate` in the subprocess sandbox:
+  a calibrated model is accepted, an always-climatology one is rejected for
+  no skill, an over-confident one is rejected as miscalibrated.
+- The gauntlet asks every question with the same seeds, so the demo's
+  candidates draw from `(seed, question)`; a model that draws from the seed
+  alone gives every question the same 32 draws, and its calibration then
+  rests on that one sample set.
+- Exit 0 when each candidate gets the verdict it demonstrates;
+  `tests/test_phase_c_demo.py` pins that for the default seed. The
+  calibration band is two standard errors, so a rare seed rejects even the
+  calibrated model.
+
 ## Scenarios
 
 Seeded, reproducible stress inputs (OMNI-34). They can reject a candidate,
