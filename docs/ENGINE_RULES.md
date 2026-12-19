@@ -461,6 +461,20 @@ touch the code a rule is about. History (what changed when) belongs in
     `unexplained_shocks` and its reason says "likely missing input", counts only
     (M31). Weight 1 judges exactly as without weighting; calibration is never
     weighted.
+  - **A stochastic contract's laws judge its samples, and its scenarios state
+    bounds** (OMNI-315, Phase C 4). The invariant gate does not branch: for a
+    stochastic contract each law's predicate gets the list of `sampled_runs`
+    samples (seeds from the validation's seed) instead of one output, and every
+    sample must be a finite number. Field `bounds` holds
+    `invariant.ScenarioBound`s: an oracle (or `specs/invariants.py`) function
+    `scenario(seed) -> {case: args}`, drawn `seeds` times (default 5,
+    `invariant.scenario_seeds`), and `scoring.Bound`s on the samples per case
+    (median, mean, central-interval lower/upper/width at a level, compared with
+    another case or a number; a tie never meets a strict bound). A broken bound
+    is an invariant rejection naming the scenario, its scenario seed and the
+    bound; a scenario that raises or lacks a case is a harness fault. Bounds
+    only refute (D4): a contract with them must be stochastic and have a
+    held-out skill check, or it is refused at declaration.
   - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`,
     OMNI-207, D5). Every accept or reject tells the loop a little about the
     held-out episodes, so a loop that retries until something clears the skill

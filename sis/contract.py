@@ -46,7 +46,7 @@ from sis.backtest import (
     load_training,
     private_backtests,
 )
-from sis.invariant import DEFAULT_INVARIANT_EXAMPLES, Invariant
+from sis.invariant import DEFAULT_INVARIANT_EXAMPLES, Invariant, ScenarioBound
 from sis.paths import PROJECT_ROOT
 from sis.scoring import MIN_QUESTIONS as MIN_STOCHASTIC_HOLDOUT
 from sis.scoring import CalibrationCheck
@@ -155,6 +155,27 @@ def check_stochastic(spec: Contract, *, contract: str) -> None:
                          f"{len(held)}; with fewer it would pass by chance")
 
 
+def check_bounds(spec: Contract, *, contract: str) -> None:
+    """Refuse scenario bounds a contract could promote on, at declaration (OMNI-315).
+
+    A bound is about a distribution, so the contract is stochastic. Scenarios
+    can only refute (D4): a contract with bounds must also be judged on held-out
+    history, so passing them never promotes a candidate on its own.
+    """
+    if not spec.bounds:
+        return
+    if spec.determinism is not Determinism.STOCHASTIC:
+        raise ValueError(f"contract {contract!r}: scenario bounds are on a sampled "
+                         "forecast, and this contract is deterministic")
+    if spec.skill is None:
+        raise ValueError(f"contract {contract!r}: scenario bounds can only refute a "
+                         "candidate (D4); a contract with them also needs a held-out "
+                         "skill check")
+    names = [b.name for b in spec.bounds]
+    if len(names) != len(set(names)):
+        raise ValueError(f"contract {contract!r} has duplicate scenario bound names")
+
+
 class Contract(Protocol):
     """What the gauntlet needs from a contract, regardless of its class.
 
@@ -217,6 +238,11 @@ class Contract(Protocol):
     @property
     def invariant_examples(self) -> int:
         """How many generated examples per invariant."""
+        ...
+
+    @property
+    def bounds(self) -> tuple[ScenarioBound, ...]:
+        """Scenarios with expected bounds on a stochastic forecast (OMNI-315)."""
         ...
 
     def gate_profile(self) -> tuple[GateName, ...]:
@@ -382,6 +408,8 @@ class OptimizationContract:
     # Mirrors ``diff_trials``' role: statistical power is a property of the
     # target, not of the engine, so it is a contract field rather than a constant.
     invariant_examples: int = DEFAULT_INVARIANT_EXAMPLES
+    # Scenarios with expected bounds, when stochastic (OMNI-315); refute-only.
+    bounds: tuple[ScenarioBound, ...] = ()
 
     def gate_profile(self) -> tuple[GateName, ...]:
         """The Class-1 profile: agreement with a reference, and faster."""
@@ -439,6 +467,7 @@ class OptimizationContract:
         )
         check_holdout_budget(self.holdout_budget, contract=self.name)
         check_stochastic(self, contract=self.name)
+        check_bounds(self, contract=self.name)
 
     @property
     def slo(self) -> DomainSLO | None:
@@ -564,6 +593,8 @@ class FeatureContract:
     # Mirrors ``diff_trials``' role: statistical power is a property of the
     # target, not of the engine, so it is a contract field rather than a constant.
     invariant_examples: int = DEFAULT_INVARIANT_EXAMPLES
+    # Scenarios with expected bounds, when stochastic (OMNI-315); refute-only.
+    bounds: tuple[ScenarioBound, ...] = ()
     # A latency budget from the spec (OMNI-24). None — the default, and every
     # shipped contract today — skips the gate entirely. A workload-form SLO
     # resolves its function in ``oracle_path``, so it needs one.
@@ -601,6 +632,7 @@ class FeatureContract:
         check_holdout_budget(self.holdout_budget, contract=self.name)
         check_sampled_runs(self.sampled_runs, contract=self.name)
         check_stochastic(self, contract=self.name)
+        check_bounds(self, contract=self.name)
 
     def gate_profile(self) -> tuple[GateName, ...]:
         """The Class-2 profile: the right shape, the spec's cases, and history."""

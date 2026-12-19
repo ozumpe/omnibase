@@ -102,9 +102,12 @@ from sis.contract import (
 )
 from sis.invariant import (
     DEFAULT_SEED,
+    EXIT_BAD_SCENARIO,
+    EXIT_OUT_OF_BOUNDS,
     EXIT_STRATEGY_ERROR,
     EXIT_UNRESOLVED,
     EXIT_VIOLATED,
+    bound_plan_entry,
 )
 from sis.invariant import EXIT_NO_ENTRY as EXIT_NO_ENTRY_INV
 from sis.invariant import build_script as invariant_script
@@ -915,7 +918,7 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
     anything later.
     """
     spec = ctx.contract
-    if not spec.invariants:
+    if not spec.invariants and not spec.bounds:
         return None
 
     shared_src = pathlib.Path(INVARIANTS_PATH)
@@ -934,6 +937,13 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
     seed = ctx.seed
     nonce = secrets.token_hex(8)
     worker = _install_proxy(ctx)
+    # Stochastic (OMNI-315): a law judges the N seeded samples, and scenario
+    # bounds are checked with the exam's copy of sis.scoring. Seeds come from
+    # the validation's seed, which a rejection reports.
+    stochastic = spec.determinism is Determinism.STOCHASTIC
+    scoring_path = (str(ctx.put(f"{_HARNESS}/_sis_scoring.py",
+                                pathlib.Path(scoring.__file__).read_text(encoding="utf-8")))
+                    if stochastic else None)
     script = invariant_script(
         candidate_path=str(ctx.tmp / _HARNESS / "target.py"),
         canonical_path=str(_install_canonical(ctx)),
@@ -945,6 +955,9 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
         examples=spec.invariant_examples,
         seed=seed,
         nonce=nonce,
+        samples=sample_seeds(seed, spec.sampled_runs) if stochastic else None,
+        scoring_path=scoring_path,
+        bounds=[bound_plan_entry(b, seed) for b in spec.bounds],
     )
     result = _run_harness(ctx, ["-c", script], worker)
     if failure := _worker_failure(result, "invariant", spec):
@@ -966,6 +979,21 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
         return _harness("harness: an invariant's strategy raised while generating inputs "
                    f"({detail.removeprefix('STRATEGY').strip()})",
             errors=result.stdout.splitlines(),
+        )
+    if result.returncode == EXIT_BAD_SCENARIO:
+        return _harness("harness: a scenario bound's scenario could not be drawn "
+                   f"({detail.removeprefix('BADSCENARIO').strip()})",
+            errors=result.stdout.splitlines(),
+        )
+    if result.returncode == EXIT_OUT_OF_BOUNDS:
+        broken = _json_after(detail, "OUTOFBOUNDS")
+        return _reject(
+            "invariant",
+            f"invariant violated in sandbox (seed={seed}): scenario bound "
+            f"{broken.get('scenario')} (scenario seed={broken.get('scenario_seed')}): "
+            f"{broken.get('bound')}",
+            errors=result.stdout.splitlines(),
+            seed=seed,
         )
     if result.returncode == EXIT_VIOLATED:
         return _reject(
@@ -991,6 +1019,18 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
             seed=seed,
         )
     return None
+
+
+def _json_after(stdout: str, tag: str) -> dict[str, Any]:
+    """The JSON object a harness printed after *tag* on its last such line, or {}."""
+    for line in reversed(stdout.splitlines()):
+        if line.startswith(tag + " "):
+            try:
+                found = json.loads(line[len(tag) + 1:])
+            except ValueError:
+                return {}
+            return found if isinstance(found, dict) else {}
+    return {}
 
 
 def _gate_backtest(ctx: _GateContext) -> Result | None:

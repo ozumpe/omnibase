@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-315 (Phase C 4): distributional invariants and scenario bounds for
+  stochastic contracts. The invariant gate hands a stochastic contract's laws
+  the N seeded samples (each a finite number), and new contract field `bounds`
+  (`invariant.ScenarioBound` with `scoring.Bound`s) states expected bounds on a
+  seeded scenario's forecast, e.g. after a shock the median rises and the 90%
+  interval widens. Seeds ride in the reject reason; bounds only refute, so a
+  contract with them needs a held-out skill check.
 - OMNI-320 (Phase C 5a): shock-weighted held-out scoring for stochastic
   contracts. New `FeatureContract.shocks` (`ShockWeighting`): a held-out week
   that moved beyond a quantile of the training split's weekly moves is a shock;

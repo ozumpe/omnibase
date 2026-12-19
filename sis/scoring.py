@@ -27,7 +27,7 @@ from __future__ import annotations
 
 import math
 import statistics
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
@@ -491,3 +491,96 @@ def unexplained_shocks(shocks: Sequence[bool], explained: Sequence[bool]) -> int
     if len(shocks) != len(explained):
         raise ValueError("one explained flag per question")
     return sum(1 for s, e in zip(shocks, explained, strict=True) if s and not e)
+
+
+# --- scenario bounds (OMNI-315) ----------------------------------------------
+
+BOUND_STATS = ("median", "mean", "lower", "upper", "width")
+BOUND_OPS = ("<", "<=", ">", ">=")
+DEFAULT_BOUND_LEVEL = 0.9
+
+
+@dataclass(frozen=True)
+class Bound:
+    """An expected *bound* on a scenario's forecast, not an expected value (§3 E2).
+
+    ``stat`` of the samples for ``case`` must stand in relation ``op`` to
+    ``other``: the same statistic of another case (``"before"``), or a number
+    in the target's unit. ``lower``, ``upper`` and ``width`` are of the central
+    ``level`` interval. A tie never satisfies a strict ``op``, so "the median
+    rises" fails for a model that does not move.
+    """
+
+    stat: str
+    case: str
+    op: str
+    other: str | float
+    level: float = DEFAULT_BOUND_LEVEL
+
+    def __post_init__(self) -> None:
+        if self.stat not in BOUND_STATS:
+            raise ValueError(f"a bound's stat is one of {BOUND_STATS}, got {self.stat!r}")
+        if self.op not in BOUND_OPS:
+            raise ValueError(f"a bound's op is one of {BOUND_OPS}, got {self.op!r}")
+        if not isinstance(self.case, str) or not self.case:
+            raise ValueError("a bound names the case it is about")
+        if isinstance(self.other, str):
+            if not self.other or self.other == self.case:
+                raise ValueError("a bound compares a case with another case or a number")
+        else:
+            _finite(self.other, "a bound's number")
+        level = _finite(self.level, "a bound's level")
+        if not 0.0 < level < 1.0:
+            raise ValueError(f"a bound's level must be in (0, 1), got {level!r}")
+
+    def _term(self, case: str) -> str:
+        tag = f"{self.stat}{round(self.level * 100)}" \
+            if self.stat in ("lower", "upper", "width") else self.stat
+        return f"{tag}({case})"
+
+    def describe(self) -> str:
+        """The bound in words a reject reason can carry, e.g. ``median(after) > median(before)``."""
+        right = self._term(self.other) if isinstance(self.other, str) else f"{self.other:g}"
+        return f"{self._term(self.case)} {self.op} {right}"
+
+
+def statistic(samples: Sequence[float], stat: str, level: float = DEFAULT_BOUND_LEVEL) -> float:
+    """One summary of a sampled forecast, as a :class:`Bound` reads it. Pure."""
+    xs = _samples(samples)
+    tail = (1.0 - level) / 2.0
+    if stat == "median":
+        return quantile(xs, 0.5)
+    if stat == "mean":
+        return statistics.fmean(xs)
+    if stat == "lower":
+        return quantile(xs, tail)
+    if stat == "upper":
+        return quantile(xs, 1.0 - tail)
+    if stat == "width":
+        return quantile(xs, 1.0 - tail) - quantile(xs, tail)
+    raise ValueError(f"unknown statistic {stat!r}")
+
+
+def bound_holds(cases: Mapping[str, Sequence[float]], bound: Bound) -> bool:
+    """Whether *bound* holds for the scenario's samples per case. Pure.
+
+    A case the bound names and the scenario did not produce is refused with
+    ``ValueError``: that is the contract's mistake, never the candidate's.
+    """
+    for name in (bound.case, bound.other):
+        if isinstance(name, str) and name not in cases:
+            raise ValueError(f"the scenario has no case {name!r}")
+    left = statistic(cases[bound.case], bound.stat, bound.level)
+    right = (statistic(cases[bound.other], bound.stat, bound.level)
+             if isinstance(bound.other, str) else float(bound.other))
+    return {"<": left < right, "<=": left <= right,
+            ">": left > right, ">=": left >= right}[bound.op]
+
+
+def first_broken(cases: Mapping[str, Sequence[float]],
+                 bounds: Sequence[Bound]) -> Bound | None:
+    """The first of *bounds* that does not hold, or None when all hold. Pure."""
+    for bound in bounds:
+        if not bound_holds(cases, bound):
+            return bound
+    return None
