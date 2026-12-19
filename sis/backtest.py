@@ -86,6 +86,8 @@ EXIT_NO_GAIN = 9        # candidate did not beat the incumbent it would replace 
 EXIT_NO_INCUMBENT = 10  # the incumbent's worker could not be asked (harness fault, OMNI-295)
 EXIT_NOT_REPRODUCIBLE = 11  # a stochastic candidate's sample changed under the same seed
 EXIT_IGNORES_SEED = 12      # a stochastic candidate gave one value whatever its seed
+EXIT_MISCALIBRATED = 13     # its held-out interval coverage is outside the band (OMNI-314)
+EXIT_TOO_FEW_TO_CALIBRATE = 14  # too few held-out questions to judge calibration (harness)
 
 # A stochastic contract's forecast for one question is this many samples, one
 # per seed (OMNI-313). A contract field (``sampled_runs``) like ``diff_trials``:
@@ -520,6 +522,7 @@ def build_script(
     incumbent: Mapping[str, Any] | None = None,
     seeds: Sequence[int] | None = None,
     scoring_path: str | None = None,
+    calibration: Mapping[str, Any] | None = None,
 ) -> str:
     """Build the backtest script, which the gate runs in its harness process.
 
@@ -566,7 +569,9 @@ def build_script(
 
     With *seeds*, the contract is stochastic (OMNI-313) and the script is
     :func:`_stochastic_script`'s: the comparator changes, nothing else. Without
-    them the script is byte for byte what it was before Phase C.
+    them the script is byte for byte what it was before Phase C. *calibration*
+    (``levels``, ``z``, ``min_questions``, a :class:`sis.scoring.CalibrationCheck`
+    as plain values) is used only then.
     """
     if seeds is not None:
         if scoring_path is None:
@@ -575,7 +580,8 @@ def build_script(
         return _stochastic_script(
             candidate_path=candidate_path, canonical_path=canonical_path,
             scoring_path=scoring_path, oracle_path=oracle_path, entry=entry, plan=plan,
-            nonce=nonce, skill=skill, incumbent=incumbent, seeds=list(seeds))
+            nonce=nonce, skill=skill, incumbent=incumbent, seeds=list(seeds),
+            calibration=dict(calibration) if calibration is not None else None)
     verdict = f"OK {nonce}" if nonce else "OK"
     skill_plan = None if skill is None else {"baseline": skill.baseline,
                                              "margin": skill.margin}
@@ -790,6 +796,7 @@ def _stochastic_script(
     skill: BacktestSkill | None,
     incumbent: Mapping[str, Any] | None,
     seeds: list[int],
+    calibration: dict[str, Any] | None = None,
 ) -> str:
     """The backtest script for a stochastic contract (OMNI-313, Phase C 2).
 
@@ -929,7 +936,8 @@ def _stochastic_script(
                 out.append(_check_value(reply.value, shown, split, redact))
             return out
 
-        cand_scores, base_scores, inc_scores = [], [], []
+        cand_scores, base_scores, inc_scores, pits = [], [], [], []
+        calibration = {calibration!r}
         varied = False
         holdout_seen = False
         holdout_varied = False
@@ -991,6 +999,7 @@ def _stochastic_script(
                 sys.exit({EXIT_NO_BASELINE})
             cand_scores.append(cand_score)
             base_scores.append(base_score)
+            pits.append(scoring.pit(samples, expected))
             if inc is not None:
                 inc_samples = None
                 if inc:
@@ -1016,6 +1025,22 @@ def _stochastic_script(
         if not (holdout_varied if holdout_seen else varied):
             print("IGNORESSEED", json.dumps({{"runs": len(seeds)}}))
             sys.exit({EXIT_IGNORES_SEED})
+
+        if calibration is not None and cand_scores:
+            # Calibration before skill (OMNI-314): a sharp but over-confident
+            # forecast fails here with its own reason. Only the level and the
+            # direction are said, never a coverage (M31).
+            judged = scoring.calibration(pits, scoring.CalibrationCheck(
+                levels=tuple(calibration["levels"]), z=calibration["z"],
+                min_questions=calibration["min_questions"]))
+            if judged.verdict is scoring.CalibrationVerdict.TOO_FEW:
+                print("TOOFEWTOCALIBRATE", json.dumps({{"episodes": judged.questions}}))
+                sys.exit({EXIT_TOO_FEW_TO_CALIBRATE})
+            if judged.verdict is not scoring.CalibrationVerdict.CALIBRATED:
+                print("MISCALIBRATED", json.dumps({{"verdict": judged.verdict.value,
+                                                    "level": judged.level,
+                                                    "episodes": judged.questions}}))
+                sys.exit({EXIT_MISCALIBRATED})
 
         if skill is not None and cand_scores:
             # Neither score is said: both are measured on held-out answers (M31).

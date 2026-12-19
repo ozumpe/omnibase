@@ -437,6 +437,17 @@ touch the code a rule is about. History (what changed when) belongs in
     runs the script it ran before, byte for byte
     (`tests/test_stochastic_backtest.py`), and the validation is still one
     holdout judgement however many samples it draws.
+  - **A stochastic forecast must also be calibrated** (OMNI-314, Phase C 3):
+    calibrated without skill is an always-climatology model, skilled without
+    calibration is over-confident, so both are checked, calibration first. For
+    each held-out episode the outcome's rank among the samples gives a PIT
+    (`scoring.pit`); the share inside each central interval (contract field
+    `calibration`, a `scoring.CalibrationCheck`: levels 0.5 and 0.9, band
+    `z * sqrt(level * (1 - level) / n)` with z = 2) must lie in its band, or the
+    candidate is rejected as over- or under-confident, naming the level, never a
+    coverage. A stochastic contract with held-out episodes must name a skill
+    check and hold at least `calibration.min_questions` (default 20, floor 5) of
+    them, or it is refused at declaration: with fewer, a band passes by chance.
   - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`,
     OMNI-207, D5). Every accept or reject tells the loop a little about the
     held-out episodes, so a loop that retries until something clears the skill

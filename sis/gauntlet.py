@@ -69,6 +69,7 @@ from sis import verdict as verdict_mod
 from sis.backtest import (
     EXIT_BAD_FIXTURE,
     EXIT_IGNORES_SEED,
+    EXIT_MISCALIBRATED,
     EXIT_MISMATCH,
     EXIT_NO_BASELINE,
     EXIT_NO_COMPARATOR,
@@ -77,6 +78,7 @@ from sis.backtest import (
     EXIT_NO_INCUMBENT,
     EXIT_NO_SKILL,
     EXIT_NOT_REPRODUCIBLE,
+    EXIT_TOO_FEW_TO_CALIBRATE,
     build_script,
     parse_expectation,
     parse_fixture,
@@ -1094,6 +1096,9 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
         incumbent=incumbent,
         seeds=seeds,
         scoring_path=scoring_path,
+        calibration=({"levels": list(spec.calibration.levels), "z": spec.calibration.z,
+                      "min_questions": spec.calibration.min_questions}
+                     if stochastic else None),
     )
     result = _run_harness(ctx, ["-c", script], worker,
                           timeout=_timeout_seconds() * (2 if incumbent is not None else 1))
@@ -1141,6 +1146,21 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                    f"gave a different sample, seed={ctx.seed}) — {detail}",
             errors=result.stdout.splitlines(), **seen,
         )
+    if result.returncode == EXIT_MISCALIBRATED:
+        detail = result.stdout.strip().rpartition("MISCALIBRATED")[2].strip()
+        wrong = ("over-confident: too few outcomes inside its central intervals"
+                 if '"overconfident"' in detail else
+                 "under-confident: too many outcomes inside its central intervals")
+        return _reject(
+            "backtest",
+            f"backtest failed: candidate's forecast is not calibrated on held-out history "
+                   f"({wrong}) — {detail}",
+            errors=result.stdout.splitlines(), **seen,
+        )
+    if result.returncode == EXIT_TOO_FEW_TO_CALIBRATE:
+        return _harness("harness: too few held-out episodes to judge calibration, so the "
+                        "candidate was not judged (the contract's calibration.min_questions)",
+                        errors=result.stdout.splitlines())
     if result.returncode == EXIT_IGNORES_SEED:
         detail = result.stdout.strip().rpartition("IGNORESSEED")[2].strip()
         return _reject(

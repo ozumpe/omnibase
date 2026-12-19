@@ -286,3 +286,103 @@ def paired_comparison(
         verdict = ComparisonVerdict.INCONCLUSIVE
     return Comparison(verdict, n, cand_mean, ref_mean, 1.0 - cand_mean_s / ref_mean_s,
                       mean_diff, low, high, m, conf)
+
+
+# --- calibration (OMNI-314) -------------------------------------------------
+#
+# Skill alone is not enough: a sharp model can be badly miscalibrated, and an
+# always-climatology model is calibrated and useless (docs/OMNITRACK_VISION.md
+# §3 E2). The backtest's stochastic path checks both: calibration here, skill
+# by paired_comparison against the baseline.
+
+DEFAULT_CALIBRATION_LEVELS = (0.5, 0.9)
+# Two standard errors of a binomial coverage: about 95% of calibrated models
+# pass each level. Conservative in the direction that matters: a wider band
+# passes more, so the floor on questions below is what stops luck.
+DEFAULT_CALIBRATION_Z = 2.0
+# Below this many held-out questions a coverage band is wide enough to pass
+# almost anything, so the contract is refused rather than judged by chance.
+DEFAULT_CALIBRATION_MIN_QUESTIONS = 20
+MIN_CALIBRATION_QUESTIONS = 5
+
+
+class CalibrationVerdict(str, Enum):
+    """What the calibration check found."""
+
+    CALIBRATED = "calibrated"
+    OVERCONFIDENT = "overconfident"     # too few outcomes inside the intervals
+    UNDERCONFIDENT = "underconfident"   # too many: the intervals are too wide
+    TOO_FEW = "too_few"                 # not enough questions to tell
+
+
+@dataclass(frozen=True)
+class CalibrationCheck:
+    """How the held-out coverage of central intervals is judged; human-set, per contract.
+
+    *levels* are central-interval probabilities (0.5: the middle half of the
+    forecast). Each level's observed coverage must lie within
+    ``z * sqrt(level * (1 - level) / n)`` of the level, *n* being the number of
+    held-out questions, and *n* must be at least *min_questions*.
+    """
+
+    levels: tuple[float, ...] = DEFAULT_CALIBRATION_LEVELS
+    z: float = DEFAULT_CALIBRATION_Z
+    min_questions: int = DEFAULT_CALIBRATION_MIN_QUESTIONS
+
+    def __post_init__(self) -> None:
+        if not self.levels or any(not 0.0 < _finite(lv, "a level") < 1.0
+                                  for lv in self.levels):
+            raise ValueError(f"calibration levels must be in (0, 1), got {self.levels!r}")
+        if not 0.0 < _finite(self.z, "z") <= 4.0:
+            raise ValueError(f"calibration z must be in (0, 4], got {self.z!r}")
+        if type(self.min_questions) is not int \
+                or self.min_questions < MIN_CALIBRATION_QUESTIONS:
+            raise ValueError(f"calibration min_questions must be a whole number of at least "
+                             f"{MIN_CALIBRATION_QUESTIONS}, got {self.min_questions!r}")
+
+
+@dataclass(frozen=True)
+class Calibration:
+    """The check's result: the verdict and, when not calibrated, the level that failed."""
+
+    verdict: CalibrationVerdict
+    questions: int
+    level: float | None = None
+
+
+def pit(samples: Sequence[float], outcome: float) -> float:
+    """Where *outcome* falls in the samples' distribution, in (0, 1). Pure.
+
+    The probability integral transform from ranks: with *r* samples below the
+    outcome (ties count half) out of *n*, ``(r + 0.5) / (n + 1)``. For a
+    calibrated forecast it is close to uniform, and the outcome lies inside a
+    central interval of probability *level* when ``|pit - 0.5| <= level / 2``.
+    """
+    xs = _samples(samples)
+    y = _finite(outcome, "the outcome")
+    below = sum(1.0 if x < y else 0.5 if x == y else 0.0 for x in xs)
+    return (below + 0.5) / (len(xs) + 1)
+
+
+def calibration(pits: Sequence[float], check: CalibrationCheck) -> Calibration:
+    """Is the held-out coverage of each central interval within its band? Pure.
+
+    *pits* holds one :func:`pit` per held-out question. Fewer than
+    ``check.min_questions`` gives ``TOO_FEW``, never a pass. Levels are checked
+    in the order given; the first outside its band decides: too little coverage
+    is ``OVERCONFIDENT`` (intervals too narrow), too much ``UNDERCONFIDENT``.
+    """
+    values = [_finite(u, "every pit") for u in pits]
+    if any(not 0.0 < u < 1.0 for u in values):
+        raise ValueError("a pit lies strictly between 0 and 1")
+    n = len(values)
+    if n < check.min_questions:
+        return Calibration(CalibrationVerdict.TOO_FEW, n)
+    for level in check.levels:
+        covered = sum(1 for u in values if abs(u - 0.5) <= level / 2.0) / n
+        band = check.z * math.sqrt(level * (1.0 - level) / n)
+        if covered < level - band:
+            return Calibration(CalibrationVerdict.OVERCONFIDENT, n, level)
+        if covered > level + band:
+            return Calibration(CalibrationVerdict.UNDERCONFIDENT, n, level)
+    return Calibration(CalibrationVerdict.CALIBRATED, n)

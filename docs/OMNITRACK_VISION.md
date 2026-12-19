@@ -16,8 +16,8 @@
   (`sis/futility.py`). Its milestone is `scripts/phase_b_demo.py`.
 - **E2 in progress (Phase C):** the determinism field, the seed requirement at
   the interface gate, proper scoring rules (`sis/scoring.py`) and the backtest
-  gate's stochastic comparator (N seeded samples scored by CRPS) exist. The
-  calibration gate and a stochastic reaction-model contract do not. E3–E5 and
+  gate's stochastic comparator (N seeded samples scored by CRPS) and its
+  calibration check exist. A stochastic reaction-model contract does not. E3–E5 and
   Phase G are not built.
 
 Read [`CLASS2_CONTRACT.md`](CLASS2_CONTRACT.md) first: this is its

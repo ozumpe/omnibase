@@ -41,12 +41,14 @@ from sis.backtest import (
     check_sampled_runs,
     check_skill,
     check_training,
+    holdout,
     load_training,
     private_backtests,
 )
 from sis.invariant import DEFAULT_INVARIANT_EXAMPLES, Invariant
 from sis.paths import PROJECT_ROOT
 from sis.scoring import MIN_QUESTIONS as MIN_STOCHASTIC_HOLDOUT
+from sis.scoring import CalibrationCheck
 from sis.slo import DomainSLO
 
 
@@ -108,6 +110,29 @@ def check_holdout_budget(limit: int | None, *, contract: str) -> None:
                          f"at least 1, or None for brakes.holdout_budget; got {limit!r}")
 
 
+def check_stochastic(spec: Contract, *, contract: str) -> None:
+    """Refuse a stochastic contract its held-out split cannot judge, at declaration.
+
+    With held-out episodes it must name a skill check, because a calibrated
+    model that always forecasts climatology is useless (OMNI-314, §3 E2), and
+    hold at least ``calibration.min_questions`` of them, because with fewer a
+    coverage band passes by chance. A deterministic contract is not touched.
+    """
+    if spec.determinism is not Determinism.STOCHASTIC:
+        return
+    held = holdout(spec.backtests)
+    if not held:
+        return
+    if spec.skill is None:
+        raise ValueError(f"contract {contract!r}: a stochastic contract judged on held-out "
+                         "episodes needs a skill check; calibration alone passes a model "
+                         "that always forecasts climatology")
+    if len(held) < spec.calibration.min_questions:
+        raise ValueError(f"contract {contract!r}: calibration needs at least "
+                         f"{spec.calibration.min_questions} held-out episodes, got "
+                         f"{len(held)}; with fewer it would pass by chance")
+
+
 class Contract(Protocol):
     """What the gauntlet needs from a contract, regardless of its class.
 
@@ -135,6 +160,11 @@ class Contract(Protocol):
     @property
     def sampled_runs(self) -> int:
         """Samples per question for a stochastic contract (OMNI-313); unused otherwise."""
+        ...
+
+    @property
+    def calibration(self) -> CalibrationCheck:
+        """How a stochastic contract's held-out coverage is judged (OMNI-314)."""
         ...
 
     @property
@@ -324,6 +354,8 @@ class OptimizationContract:
     determinism: Determinism = Determinism.DETERMINISTIC
     # Samples per held-out question when stochastic (OMNI-313), one per seed.
     sampled_runs: int = DEFAULT_SAMPLED_RUNS
+    # Coverage of central intervals on the held-out split (OMNI-314), human-set.
+    calibration: CalibrationCheck = CalibrationCheck()
     invariants: tuple[Invariant, ...] = ()
     # Mirrors ``diff_trials``' role: statistical power is a property of the
     # target, not of the engine, so it is a contract field rather than a constant.
@@ -384,6 +416,7 @@ class OptimizationContract:
                          if self.determinism is Determinism.STOCHASTIC else 1),
         )
         check_holdout_budget(self.holdout_budget, contract=self.name)
+        check_stochastic(self, contract=self.name)
 
     @property
     def slo(self) -> DomainSLO | None:
@@ -500,6 +533,8 @@ class FeatureContract:
     determinism: Determinism = Determinism.DETERMINISTIC
     # Samples per held-out question when stochastic (OMNI-313), one per seed.
     sampled_runs: int = DEFAULT_SAMPLED_RUNS
+    # Coverage of central intervals on the held-out split (OMNI-314), human-set.
+    calibration: CalibrationCheck = CalibrationCheck()
     invariants: tuple[Invariant, ...] = ()
     # Mirrors ``diff_trials``' role: statistical power is a property of the
     # target, not of the engine, so it is a contract field rather than a constant.
@@ -539,6 +574,7 @@ class FeatureContract:
         check_training(self.training, self.backtests, contract=self.name)
         check_holdout_budget(self.holdout_budget, contract=self.name)
         check_sampled_runs(self.sampled_runs, contract=self.name)
+        check_stochastic(self, contract=self.name)
 
     def gate_profile(self) -> tuple[GateName, ...]:
         """The Class-2 profile: the right shape, the spec's cases, and history."""

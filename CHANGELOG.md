@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-314 (Phase C 3): a stochastic forecast must be calibrated as well as
+  skilled. The held-out coverage of central intervals (PIT from ranks; levels
+  0.5 and 0.9, band of two binomial standard errors) is checked before skill;
+  an over- or under-confident candidate is rejected with its own reason. New
+  contract field `calibration` (`scoring.CalibrationCheck`). A stochastic
+  contract with held-out episodes must name a skill check and hold at least
+  `calibration.min_questions` (default 20) of them.
 - OMNI-327: the landing page is restyled as a dark dashboard after Olaf's
   OmniTrack mock-up: a sticky header with three views (forecast and
   scoreboard, regional price map, attempts, cost and loop; `#map` and
