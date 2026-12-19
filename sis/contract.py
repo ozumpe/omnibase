@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import math
 import sys
 import types
 from dataclasses import dataclass
@@ -153,6 +154,14 @@ def check_stochastic(spec: Contract, *, contract: str) -> None:
         raise ValueError(f"contract {contract!r}: calibration needs at least "
                          f"{spec.calibration.min_questions} held-out episodes, got "
                          f"{len(held)}; with fewer it would pass by chance")
+    for level in spec.calibration.levels:
+        if abs(0.5 / (spec.sampled_runs + 1) - 0.5) <= level / 2.0:
+            need = math.floor(level / (1.0 - level)) + 1
+            raise ValueError(
+                f"contract {contract!r}: sampled_runs={spec.sampled_runs} cannot resolve "
+                f"calibration level {level:g} (need at least {need} samples so an outcome "
+                "outside all samples falls outside that central interval)"
+            )
 
 
 def check_bounds(spec: Contract, *, contract: str) -> None:

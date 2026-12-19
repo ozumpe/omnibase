@@ -97,7 +97,7 @@ def _ctx(tmp_path: pathlib.Path, spec: OptimizationContract, candidate_source: s
 
 
 def _spec(tmp_path: pathlib.Path, baseline: str | None = "far", margin: float = 0.10,
-          runs: int = 8) -> OptimizationContract:
+          runs: int = 10) -> OptimizationContract:
     skill = None if baseline is None else BacktestSkill(baseline=baseline, margin=margin)
     # Eight episodes: calibration (OMNI-314) is judged with its widest band
     # here; tests/test_calibration_gate.py covers it at its defaults.

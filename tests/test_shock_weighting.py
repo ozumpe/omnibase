@@ -139,7 +139,11 @@ def test_the_threshold_reads_only_the_training_split() -> None:
 @pytest.mark.parametrize("kwargs", [{"context": "", "weight": 2.0},
                                     {"context": "c", "weight": 0.5},
                                     {"context": "c", "weight": 11.0},
+                                    {"context": "c", "weight": True},
+                                    {"context": "c", "weight": float("nan")},
                                     {"context": "c", "weight": 2.0, "quantile": 1.0},
+                                    {"context": "c", "weight": 2.0, "quantile": True},
+                                    {"context": "c", "weight": 2.0, "quantile": float("nan")},
                                     {"context": "c", "weight": 2.0, "quantile": 0.2}])
 def test_an_incoherent_shock_weighting_is_refused(kwargs: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
@@ -285,3 +289,49 @@ def test_a_training_split_too_short_for_a_threshold_is_a_harness_fault(
     )
     result = gauntlet._gate_backtest(ctx)
     assert result is not None and "shock threshold" in result.reason
+
+
+def test_weighted_paired_comparison_handles_extreme_weights() -> None:
+    cand = [0.1, 0.2, 0.15, 0.12, 0.18]
+    ref = [0.5, 0.6, 0.55, 0.52, 0.58]
+    # Huge finite weights scale cleanly without overflowing wi * wi.
+    huge = paired_comparison(cand, ref, margin=0.1,
+                             weights=[1e200, 2e200, 1e200, 1e200, 1e200])
+    scaled = paired_comparison(cand, ref, margin=0.1, weights=[1.0, 2.0, 1.0, 1.0, 1.0])
+    assert huge.verdict is scaled.verdict
+    assert huge.ci_low == pytest.approx(scaled.ci_low)
+    assert huge.ci_high == pytest.approx(scaled.ci_high)
+    # A dominating weight leaves effective sample size ~1: UNMEASURABLE, not ZeroDivisionError.
+    collapsed = paired_comparison(cand, ref, margin=0.1,
+                                  weights=[1e-20, 1e-20, 1e-20, 1e-20, 1.0])
+    assert collapsed.verdict is ComparisonVerdict.UNMEASURABLE
+
+
+def test_target_changes_deduplicates_and_skips_non_finite_and_multi_week_gaps() -> None:
+    readings = [
+        # Duplicate event_time: later known_at (10.5) must win, no spurious 0.0 change.
+        {"event_time": (_T0 + timedelta(weeks=0)).isoformat(),
+         "known_at": (_T0 + timedelta(days=1)).isoformat(),
+         "series": "T", "source": "eia", "unit": "x", "value": 10.0},
+        {"event_time": (_T0 + timedelta(weeks=0)).isoformat(),
+         "known_at": (_T0 + timedelta(days=2)).isoformat(),
+         "series": "T", "source": "eia", "unit": "x", "value": 10.5},
+        {"event_time": (_T0 + timedelta(weeks=1)).isoformat(),
+         "known_at": (_T0 + timedelta(weeks=1, days=2)).isoformat(),
+         "series": "T", "source": "eia", "unit": "x", "value": 11.5},
+        # Non-finite reading must be skipped.
+        {"event_time": (_T0 + timedelta(weeks=2)).isoformat(),
+         "known_at": (_T0 + timedelta(weeks=2, days=2)).isoformat(),
+         "series": "T", "source": "eia", "unit": "x", "value": float("nan")},
+        # Week 2 missing -> 2-week jump from week 1 to week 3 must be skipped.
+        {"event_time": (_T0 + timedelta(weeks=3)).isoformat(),
+         "known_at": (_T0 + timedelta(weeks=3, days=2)).isoformat(),
+         "series": "T", "source": "eia", "unit": "x", "value": 20.0},
+        {"event_time": (_T0 + timedelta(weeks=4)).isoformat(),
+         "known_at": (_T0 + timedelta(weeks=4, days=2)).isoformat(),
+         "series": "T", "source": "eia", "unit": "x", "value": 20.25},
+    ]
+    split = TrainingSplit(path="t.json", target="T", first=_T0.date().isoformat(),
+                          state={"as_of": (_T0 + timedelta(weeks=5)).isoformat(),
+                                 "readings": readings, "absent": []})
+    assert target_changes(split) == pytest.approx([1.0, 0.25])

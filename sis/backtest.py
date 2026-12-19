@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import random
 import re
 import textwrap
@@ -213,9 +214,15 @@ class ShockWeighting:
         if not self.context:
             raise ValueError("shock weighting names the oracle function that gives each "
                              "week's context")
-        if not (isinstance(self.weight, int | float) and 1.0 <= self.weight <= 10.0):
+        if (isinstance(self.weight, bool)
+                or not isinstance(self.weight, int | float)
+                or not math.isfinite(self.weight)
+                or not 1.0 <= self.weight <= 10.0):
             raise ValueError(f"shock weight must be in [1, 10], got {self.weight!r}")
-        if not (isinstance(self.quantile, int | float) and 0.5 <= self.quantile < 1.0):
+        if (isinstance(self.quantile, bool)
+                or not isinstance(self.quantile, int | float)
+                or not math.isfinite(self.quantile)
+                or not 0.5 <= self.quantile < 1.0):
             raise ValueError(f"shock quantile must be in [0.5, 1), got {self.quantile!r}")
 
 
@@ -223,15 +230,43 @@ def target_changes(training: TrainingSplit) -> list[float]:
     """The training split's absolute week-on-week moves of its target series. Pure.
 
     What a shock threshold is fitted on: the training split only, so no held-out
-    answer can move it (OMNI-320). Records are ordered by event time; one that
-    is not a number is skipped.
+    answer can move it (OMNI-320). Records are deduplicated by event time
+    (latest ``known_at`` wins), ordered by event time, and non-finite values or
+    multi-period gaps (more than 1.5x the series's typical step) are skipped.
     """
-    points = sorted(
-        (parse_event_time(str(r["event_time"]), where=training.path), float(r["value"]))
-        for r in training.state["readings"]
-        if r.get("series") == training.target and isinstance(r.get("value"), int | float)
-        and not isinstance(r.get("value"), bool))
-    return [abs(b - a) for (_, a), (_, b) in zip(points, points[1:], strict=False)]
+    by_time: dict[datetime, tuple[datetime | None, float]] = {}
+    for r in training.state["readings"]:
+        if r.get("series") != training.target:
+            continue
+        raw = r.get("value")
+        if isinstance(raw, bool) or not isinstance(raw, int | float):
+            continue
+        try:
+            value = float(raw)
+        except OverflowError:
+            continue
+        if not math.isfinite(value):
+            continue
+        et = parse_event_time(str(r["event_time"]), where=training.path)
+        ka_raw = r.get("known_at")
+        ka = parse_event_time(str(ka_raw), where=training.path) if ka_raw is not None else None
+        prev = by_time.get(et)
+        if prev is None or prev[0] is None or (ka is not None and ka >= prev[0]):
+            by_time[et] = (ka, value)
+    points = sorted((et, val) for et, (_, val) in by_time.items())
+    if len(points) < 2:
+        return []
+    gaps = [t2 - t1 for (t1, _), (t2, _) in zip(points, points[1:], strict=False)]
+    typical = sorted(gaps)[(len(gaps) - 1) // 2]
+    max_gap = typical * 1.5
+    changes: list[float] = []
+    for (t1, a), (t2, b) in zip(points, points[1:], strict=False):
+        if t2 - t1 > max_gap:
+            continue
+        diff = abs(b - a)
+        if math.isfinite(diff):
+            changes.append(diff)
+    return changes
 
 
 def check_skill(
@@ -972,7 +1007,7 @@ def _stochastic_script(
             except cand_sw.WorkerTimeout as exc:
                 if inc:
                     inc.close()
-                cand_sw._end(cand_sw.PROXY_EXIT_TIMEOUT, f"{{{entry!r}}}(): {{exc}}")
+                cand_sw._end(cand_sw.PROXY_EXIT_TIMEOUT, f"{entry}(): {{exc}}")
             except cand_sw.WorkerError as exc:
                 _mismatch(shown, split, "the candidate raised" +
                           (" (held out: no message shown)" if redact else f": {{exc}}"))

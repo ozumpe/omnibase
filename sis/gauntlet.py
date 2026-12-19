@@ -1220,8 +1220,9 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                         errors=result.stdout.splitlines())
     if result.returncode == EXIT_MISCALIBRATED:
         detail = result.stdout.strip().rpartition("MISCALIBRATED")[2].strip()
+        miscal = _json_after(result.stdout, "MISCALIBRATED")
         wrong = ("over-confident: too few outcomes inside its central intervals"
-                 if '"overconfident"' in detail else
+                 if miscal.get("verdict") == "overconfident" else
                  "under-confident: too many outcomes inside its central intervals")
         return _reject(
             "backtest",

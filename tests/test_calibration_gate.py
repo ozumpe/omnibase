@@ -157,6 +157,16 @@ def test_a_deterministic_contract_is_untouched_by_the_calibration_rules(
     assert spec.determinism is Determinism.DETERMINISTIC
 
 
+def test_sampled_runs_too_small_to_resolve_a_calibration_level_is_refused(
+    tmp_path: pathlib.Path,
+) -> None:
+    # With <= 9 samples, even an outcome completely outside all samples has
+    # |pit - 0.5| <= 0.45, so the 90% central interval is always 100% covered.
+    with pytest.raises(ValueError, match="cannot resolve calibration level"):
+        _spec(tmp_path, sampled_runs=9)
+    assert _spec(tmp_path, sampled_runs=10).sampled_runs == 10
+
+
 # --- the gate -------------------------------------------------------------
 
 

@@ -20,8 +20,8 @@ from sis import gauntlet
 from sis.backtest import FIXTURE_SCHEMA, Backtest, BacktestSkill, Split
 from sis.contract import ROMAN, Determinism, OptimizationContract, default_contract
 from sis.episodic import gate_from_reason
-from sis.invariant import Invariant, ScenarioBound, bound_plan_entry, scenario_seeds
-from sis.scoring import Bound, bound_holds, first_broken, statistic
+from sis.invariant import Invariant, ScenarioBound, bound_plan_entry, build_script, scenario_seeds
+from sis.scoring import Bound, bound_holds, first_broken, quantile, statistic
 
 # --- the pure bounds ------------------------------------------------------
 
@@ -273,3 +273,39 @@ def test_an_unknown_scenario_is_a_harness_fault(tmp_path: pathlib.Path) -> None:
 def test_bounds_alone_run_the_gate(tmp_path: pathlib.Path) -> None:
     result = _gate(tmp_path, _FIXED_WIDTH, invariants=())
     assert result is not None and "scenario bound supply_shock" in result.reason
+
+
+def test_extreme_finite_samples_never_overflow_scoring_or_crash_harness(
+    tmp_path: pathlib.Path,
+) -> None:
+    assert statistic([1e308, 1e308], "mean") == pytest.approx(1e308)
+    assert quantile([-1e308, 1e308], 0.0) == -1e308
+    assert quantile([-1e308, 1e308], 0.5) == 0.0
+    # Overflowing width (inf) never satisfies a bound, even >= itself.
+    huge = {"before": [-1e308, 1e308], "after": [-1e308, 1e308]}
+    assert not bound_holds(huge, Bound("width", "after", ">=", "before"))
+    assert not bound_holds(huge, Bound("width", "after", ">", 1.0))
+
+    # Through the gate: huge finite outputs reject as out-of-bounds, never harness:.
+    mean_rises = ScenarioBound("huge_mean", "shock", (Bound("mean", "after", ">", "before"),))
+    huge_cand = "def sum_of_divisors(n, seed=0):\n    return 1e308\n"
+    result = _gate(tmp_path, huge_cand, invariants=(), bounds=(mean_rises,))
+    assert result is not None and not result.passed
+    assert not result.reason.startswith("harness:")
+    assert "mean(after) > mean(before) does not hold" in result.reason
+
+
+def test_build_script_with_bounds_requires_scoring_path_and_samples() -> None:
+    entry = bound_plan_entry(_SHOCK, 11)
+    with pytest.raises(ValueError, match="scoring_path"):
+        build_script(
+            candidate_path="c.py", canonical_path="canon.py", exports=["f"],
+            shared_path="s.py", oracle_path="o.py", entry="f", plan=[],
+            examples=5, seed=1, samples=[1, 2], bounds=[entry],
+        )
+    with pytest.raises(ValueError, match="samples"):
+        build_script(
+            candidate_path="c.py", canonical_path="canon.py", exports=["f"],
+            shared_path="s.py", oracle_path="o.py", entry="f", plan=[],
+            examples=5, seed=1, scoring_path="sc.py", bounds=[entry],
+        )

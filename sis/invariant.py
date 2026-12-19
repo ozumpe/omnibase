@@ -284,6 +284,11 @@ def build_script(
     :func:`bound_plan_entry` dicts, checked after the laws with the exam's copy
     of :mod:`sis.scoring` at *scoring_path*.
     """
+    if bounds:
+        if scoring_path is None:
+            raise ValueError("scenario bounds need scoring_path")
+        if samples is None:
+            raise ValueError("scenario bounds need samples (seeds)")
     verdict = f"OK {nonce}" if nonce else "OK"
     return textwrap.dedent(
         f"""\
@@ -356,7 +361,7 @@ def build_script(
                         kwargs=[{{"seed": s}} for s in sample_seeds],
                     ).results
                 except cand_sw.WorkerTimeout as exc:
-                    cand_sw._end(cand_sw.PROXY_EXIT_TIMEOUT, f"{{{entry!r}}}(): {{exc}}")
+                    cand_sw._end(cand_sw.PROXY_EXIT_TIMEOUT, f"{entry}(): {{exc}}")
                 except cand_sw.WorkerError as exc:
                     raise canon.CandidateRaised(f"the candidate raised: {{exc}}") from None
                 out = []

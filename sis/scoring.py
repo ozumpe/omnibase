@@ -291,15 +291,27 @@ def paired_comparison(
     mean_contrast_s = statistics.fmean(contrast_s)
     half_s = t_quantile(0.5 + conf / 2.0, n - 1) * statistics.stdev(contrast_s) / math.sqrt(n)
     if w is not None:
-        total = math.fsum(w)
-        cand_mean_s = math.fsum(wi * c for wi, c in zip(w, c_scaled, strict=True)) / total
-        ref_mean_s = math.fsum(wi * r for wi, r in zip(w, r_scaled, strict=True)) / total
-        mean_diff_s = cand_mean_s - ref_mean_s
-        mean_contrast_s = math.fsum(wi * x for wi, x in zip(w, contrast_s, strict=True)) / total
-        squares = math.fsum(wi * wi for wi in w)
+        w_scale = max(w)
+        w_scaled = [wi / w_scale for wi in w]
+        total = math.fsum(w_scaled)
+        cand_mean_s = math.fsum(wi * c for wi, c in zip(w_scaled, c_scaled, strict=True)) / total
+        ref_mean_s = math.fsum(wi * r for wi, r in zip(w_scaled, r_scaled, strict=True)) / total
+        mean_diff_s = (
+            math.fsum(wi * (c - r)
+                      for wi, c, r in zip(w_scaled, c_scaled, r_scaled, strict=True)) / total
+        )
+        mean_contrast_s = math.fsum(wi * x
+                                    for wi, x in zip(w_scaled, contrast_s, strict=True)) / total
+        squares = math.fsum(wi * wi for wi in w_scaled)
+        denom = total - squares / total
+        if denom <= 0.0:
+            cand_mean, ref_mean = cand_mean_s * scale, ref_mean_s * scale
+            skill = nan if ref_mean_s == 0.0 else 1.0 - cand_mean_s / ref_mean_s
+            return Comparison(ComparisonVerdict.UNMEASURABLE, n, cand_mean, ref_mean,
+                              skill, mean_diff_s * scale, nan, nan, m, conf)
         spread = math.fsum(wi * (x - mean_contrast_s) ** 2
-                           for wi, x in zip(w, contrast_s, strict=True))
-        variance = spread / (total - squares / total)
+                           for wi, x in zip(w_scaled, contrast_s, strict=True))
+        variance = spread / denom
         effective = total * total / squares
         df = max(1, int(effective) - 1)
         half_s = t_quantile(0.5 + conf / 2.0, df) * math.sqrt(variance * squares) / total
@@ -441,8 +453,11 @@ def quantile(values: Sequence[float], q: float) -> float:
         raise ValueError(f"q must be in [0, 1], got {p!r}")
     position = p * (len(xs) - 1)
     low = math.floor(position)
-    high = min(low + 1, len(xs) - 1)
-    return xs[low] + (xs[high] - xs[low]) * (position - low)
+    high = math.ceil(position)
+    if low == high or xs[low] == xs[high]:
+        return xs[low]
+    frac = position - low
+    return (1.0 - frac) * xs[low] + frac * xs[high]
 
 
 def shock_threshold(changes: Sequence[float], q: float = DEFAULT_SHOCK_QUANTILE) -> float:
@@ -547,11 +562,15 @@ class Bound:
 def statistic(samples: Sequence[float], stat: str, level: float = DEFAULT_BOUND_LEVEL) -> float:
     """One summary of a sampled forecast, as a :class:`Bound` reads it. Pure."""
     xs = _samples(samples)
-    tail = (1.0 - level) / 2.0
+    lv = _finite(level, "level")
+    if not 0.0 < lv < 1.0:
+        raise ValueError(f"level must be in (0, 1), got {lv!r}")
+    tail = (1.0 - lv) / 2.0
     if stat == "median":
         return quantile(xs, 0.5)
     if stat == "mean":
-        return statistics.fmean(xs)
+        scale = max(abs(x) for x in xs)
+        return 0.0 if scale == 0.0 else statistics.fmean(x / scale for x in xs) * scale
     if stat == "lower":
         return quantile(xs, tail)
     if stat == "upper":
@@ -573,6 +592,8 @@ def bound_holds(cases: Mapping[str, Sequence[float]], bound: Bound) -> bool:
     left = statistic(cases[bound.case], bound.stat, bound.level)
     right = (statistic(cases[bound.other], bound.stat, bound.level)
              if isinstance(bound.other, str) else float(bound.other))
+    if not (math.isfinite(left) and math.isfinite(right)):
+        return False
     return {"<": left < right, "<=": left <= right,
             ">": left > right, ">=": left >= right}[bound.op]
 
