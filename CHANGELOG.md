@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-317 (Phase C 6): `scripts/phase_c_demo.py`, a credential-free demo of
+  the stochastic gates on a seeded synthetic contract: a calibrated model is
+  accepted, an always-climatology one rejected for no skill, an over-confident
+  one rejected as miscalibrated, all through `gauntlet.validate` in the
+  subprocess sandbox (SENSOR_RUNBOOK.md).
 - OMNI-315 (Phase C 4): distributional invariants and scenario bounds for
   stochastic contracts. The invariant gate hands a stochastic contract's laws
   the N seeded samples (each a finite number), and new contract field `bounds`
