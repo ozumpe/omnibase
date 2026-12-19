@@ -35,11 +35,22 @@ def test_crps_matches_the_quadratic_energy_form() -> None:
     assert crps(xs, y) == pytest.approx(slow, rel=1e-12)
 
 
-def test_crps_of_a_wide_uniform_sample_approaches_the_normal_closed_form() -> None:
+def test_crps_of_a_normal_sample_approaches_the_closed_form() -> None:
     # CRPS of N(0, 1) at y=0 is (sqrt(2) - 1) / sqrt(pi)
     rng = random.Random(1)
     xs = [rng.gauss(0.0, 1.0) for _ in range(4000)]
     assert crps(xs, 0.0) == pytest.approx((math.sqrt(2) - 1) / math.sqrt(math.pi), abs=0.01)
+
+
+def test_crps_does_not_clamp_overflow_to_zero_or_cancel_large_offsets() -> None:
+    # OMNI-312 follow-up: the energy-form subtraction turned [-1e308, 1e308]
+    # into inf - inf = nan -> max(0.0, nan) = 0.0 (a perfect score).
+    assert crps([-1e308, 1e308], 0.0) == pytest.approx(5e307)
+    assert crps([-1e308, 1e308], 1e308) == math.inf
+    # Large offset with small spread: exact integral avoids energy cancellation.
+    xs = [1e12 + i * 1e-5 for i in range(100)]
+    shifted = [i * 1e-5 for i in range(100)]
+    assert crps(xs, 1e12 + 50 * 1e-5) == pytest.approx(crps(shifted, 50 * 1e-5), rel=0.02)
 
 
 def test_brier_closed_forms() -> None:
@@ -51,10 +62,13 @@ def test_brier_closed_forms() -> None:
 
 
 def test_log_score_closed_forms() -> None:
-    assert log_score(1.0, True) == 0.0
+    assert log_score(1.0, True) == 0.0 and not math.copysign(1.0, log_score(1.0, True)) < 0
+    assert log_score(0.0, False) == 0.0 and not math.copysign(1.0, log_score(0.0, False)) < 0
     assert log_score(0.5, True) == pytest.approx(math.log(2))
     assert log_score(0.8, False) == pytest.approx(-math.log(0.2))
+    assert log_score(1e-17, False) == pytest.approx(1e-17)
     assert log_score(0.0, True) == math.inf
+    assert log_score(1.0, False) == math.inf
 
 
 def test_exceedance_probability_counts_strictly_above() -> None:
@@ -131,6 +145,23 @@ def test_a_bool_sample_is_refused() -> None:
         crps([True, 2.0], 1.0)  # type: ignore[list-item]
 
 
+@pytest.mark.parametrize("bad", [0, 1, "false", None])
+def test_non_bool_occurred_is_refused(bad: object) -> None:
+    with pytest.raises(ValueError):
+        brier(0.5, bad)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        log_score(0.5, bad)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("p,df", [
+    (0.5, 5), (0.4, 5), (1.0, 5), (1.5, 5), (math.nan, 5),
+    (0.95, 0), (0.95, -2), (0.95, True), (0.95, 2.5),
+])
+def test_t_quantile_refuses_out_of_range_inputs(p: float, df: object) -> None:
+    with pytest.raises(ValueError):
+        scoring.t_quantile(p, df)  # type: ignore[arg-type]
+
+
 # -- paired comparison ----------------------------------------------------------
 
 def test_a_clearly_better_candidate_is_accepted() -> None:
@@ -139,7 +170,29 @@ def test_a_clearly_better_candidate_is_accepted() -> None:
     result = scoring.paired_comparison(cand, ref, margin=0.1)
     assert result.verdict is ComparisonVerdict.ACCEPT
     assert result.skill == pytest.approx(0.3)
-    assert result.ci_high < -0.1 * result.reference_mean
+    assert result.ci_high < 0.0
+
+
+def test_paired_comparison_accounts_for_reference_variance_at_positive_margin() -> None:
+    # OMNI-312 follow-up: constant additive drop gives zero stdev(c - r), which
+    # falsely accepted when the big week barely improved (8.4% vs 20% margin).
+    ref_outlier = [0.5, 0.5, 0.5, 2.5]
+    cand_const = [r - 0.21 for r in ref_outlier]
+    assert scoring.paired_comparison(cand_const, ref_outlier, margin=0.20).verdict \
+        is ComparisonVerdict.INCONCLUSIVE
+    # Conversely, a uniform 25% cut on every question clears a 20% margin cleanly.
+    ref_varied = [0.2, 0.3, 0.4, 0.5, 0.6, 1.0]
+    cand_mult = [0.75 * r for r in ref_varied]
+    assert scoring.paired_comparison(cand_mult, ref_varied, margin=0.20).verdict \
+        is ComparisonVerdict.ACCEPT
+
+
+def test_paired_comparison_does_not_overflow_on_huge_finite_scores() -> None:
+    # Scaling by max score avoids OverflowError in fsum/stdev.
+    huge = [5e307] * 8
+    small = [1.0] * 8
+    assert scoring.paired_comparison(huge, small, margin=0.1).verdict is ComparisonVerdict.REJECT
+    assert scoring.paired_comparison(small, huge, margin=0.1).verdict is ComparisonVerdict.ACCEPT
 
 
 def test_a_candidate_that_misses_the_margin_is_rejected() -> None:
