@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-309 (L97): `python -m sis.viewer --trace` replays the trace's latest
+  weeks (or `--from`/`--to`) with the predictor of `--contract` (default
+  `contracts.default`), draws only the readings from a little before that
+  window, and refuses a malformed fixture episode by name instead of crashing.
+  STAGED_DELIVERY and ENGINE_RULES now name the reviewer's own model,
+  `self_reviewed`, every config section, PADD 5 utilisation with
+  `sis/events.py`, and `sis/promotion.py`, `sis/futility.py`, `sis/events.py`
+  and `sis/llm.py` as FORBIDDEN.
 - OMNI-306 (L94): a conversation turn or token count without tools sends no
   tool fields to Anthropic (`tools`, `tool_choice`) or to Gemini's
   `countTokens` (`tools`), as the OpenAI-compatible adapter and Gemini's

@@ -102,9 +102,14 @@ touch the code a rule is about. History (what changed when) belongs in
   model-error` line per trigger: the latest window's reason and how far its
   streak got, MAE and skill only (OMNI-286).
   **The real sensor is `EIASensor`** (OMNI-33, `sis/adapters_real.py`): EIA's
-  bulk file `PET.zip` (no key), five weekly series (PADD 5 gasoline stocks;
-  California, Los Angeles, San Francisco and US retail prices) and, since
-  OMNI-163, the daily Los Angeles RBOB spot price. **The spot price is
+  bulk file `PET.zip` (no key), six weekly series (PADD 5 gasoline stocks and
+  refinery utilisation; California, Los Angeles, San Francisco and US retail
+  prices) and, since OMNI-163, the daily Los Angeles RBOB spot price. The
+  utilisation feeds the refinery-outage flag of `sis/events.py` (OMNI-227,
+  POLICY-FORBIDDEN): a week whose utilisation fell by at least
+  `OUTAGE_DROP_POINTS` from the week before, written to
+  `runtime/sensor_traces/events.jsonl`; a training split may show it, no gate
+  reads it. **The spot price is
   Thomson Reuters' data under licence to EIA** ("Protected materials", checked
   by Olaf on 2026-10-30): it may be modelled, never redistributed. It is
   `redistributable=False`, the trace is gitignored, and a public fixture shows
@@ -579,17 +584,20 @@ touch the code a rule is about. History (what changed when) belongs in
     canonicaliser (`sis/canonical.py`), the hot-deploy sandbox
     worker (`sis/sandbox_worker.py`, `sis/sandbox_worker_main.py`), what `develop`'s
     blue serves (`sis/develop_platform.py`, OMNI-133), the agent's own review
-    (`sis/review.py`, OMNI-131), the contract layer (`sis/contract.py`, `sis/backtest.py`, `sis/invariant.py`,
+    (`sis/review.py`, OMNI-131), who may merge a verified feature into
+    `develop` (`sis/promotion.py`, OMNI-132), the contract layer (`sis/contract.py`, `sis/backtest.py`, `sis/invariant.py`,
     `sis/slo.py`, `sis/clock.py`), the ports with the `Sensor` and the shape
     of a reading (`sis/ports.py`, OMNI-31), the door sensor data comes in
     through (`sis/sensor_input.py`, OMNI-32), the capture trace
-    (`sis/sensor_trace.py`, OMNI-33), what a replay shows a model and the
+    (`sis/sensor_trace.py`, OMNI-33), the event signal derived from it
+    (`sis/events.py`, OMNI-227), what a replay shows a model and the
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
     OMNI-35), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
     error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
     rules a stochastic forecast is judged by (`sis/scoring.py`, OMNI-312), how judgements of a
-    held-out fixture are counted (`sis/holdout.py`, OMNI-207), what the
+    held-out fixture are counted (`sis/holdout.py`, OMNI-207), when retraining
+    stops as futile (`sis/futility.py`, OMNI-228), what the
     proposer's workbench may reach and spend (`sis/workbench.py`, OMNI-206),
     the contract-author approval gate
     (`sis/contract_author.py`), the door to the public landing page
@@ -601,7 +609,9 @@ touch the code a rule is about. History (what changed when) belongs in
     to the streak, whether an attempt fits the hard cap; the CEO actor that
     holds the state, `sis/roles.py`, stays STRICT, and the thresholds are
     `brakes.*` keys, `forbidden_` in the operator UI, so only a human edits
-    them, by hand, env or CLI), settings/secrets, **the configuration
+    them, by hand, env or CLI), the LLM boundary (`sis/llm.py`, OMNI-275:
+    billing of lost calls, keys, transport, the reviewer's client),
+    settings/secrets, **the configuration
     (`sis/config.py` + `config.yml`, OMNI-27)**, the adapters,
     what a Serve replica runs and with which environment (`sis/serve_cloud.py`,
     `sis/serving.py`, OMNI-243), `Dockerfile.gauntlet` and its
@@ -843,7 +853,8 @@ touch the code a rule is about. History (what changed when) belongs in
   installed than on one that does not.
 - Twin viewer (OMNI-40): `poetry run python -m sis.viewer` replays the
   autumn-2022 fixture (`specs/ca_price_next_week`) week by week; `--trace
-  PATH` replays a capture instead, and a second tab drives generated
+  PATH` replays a capture instead (its latest weeks, or `--from`/`--to`),
+  asking the predictor of `--contract` (default: `contracts.default`), and a second tab drives generated
   scenarios (hatched, labelled SIMULATED, D4). It draws the chain as a tank
   and pumps, with refineries and demand drawn empty (no adapter yet), and a
   toggle between what was published by then and everything. What to show is
@@ -862,7 +873,8 @@ touch the code a rule is about. History (what changed when) belongs in
   - Precedence: **CLI flag > env var > `config.yml` > built-in default.** Every
     legacy `SIS_*` var still works — it is the env layer.
   - Sections: `brakes`, `sandbox`, `policy`, `episodic`, `adapters`, `proposer`,
-    `canary`, `loop`, `sensor`, `contracts`. Each key is prefixed `forbidden_` /
+    `reviewer`, `canary`, `loop`, `model_error`, `sensor`, `contracts`,
+    `frontend`. Each key is prefixed `forbidden_` /
     `strict_` / `soft_`.
   - **The prefix gates the human operator UI (OMNI-28), not the loop.** The loop
     is stopped by `config.yml` and `sis/config.py` both being POLICY-FORBIDDEN,
