@@ -171,15 +171,11 @@ def test_a_rebuilt_serve_cloud_serves_the_merged_source_on_blue(monkeypatch) -> 
 
 @pytest.fixture(scope="module")
 def ray_serve():  # type: ignore[no-untyped-def]
-    import logging
+    from tests.conftest import ensure_ray_serve, reset_serve_apps
 
-    ray = pytest.importorskip("ray")
-    serve = pytest.importorskip("ray.serve")
-    ray.init(logging_level=logging.ERROR, ignore_reinit_error=True)
-    serve.start(logging_config={"log_level": "ERROR"})
+    ensure_ray_serve()
     yield
-    serve.shutdown()
-    ray.shutdown()
+    reset_serve_apps()
 
 
 @pytest.fixture(scope="module")
@@ -201,6 +197,7 @@ def _live(ray_serve):  # type: ignore[no-untyped-def]
     """
     c = ServeCloud(InMemoryTelemetry(), SORT, mode=CanaryMode.SPLIT)
     c.serve_blue(version="v1")
+    c._test_blue_state = (None, "v1")  # type: ignore[attr-defined]
     yield c
     c.shutdown()
 
@@ -208,29 +205,31 @@ def _live(ray_serve):  # type: ignore[no-untyped-def]
 def _reset(c, mode, *, blue_source=None) -> None:  # type: ignore[no-untyped-def]
     """Return the shared deployment to a known state.
 
-    ``serve_blue`` re-runs the public application, which Serve applies as an
-    *update* — the cheap operation. What this avoids is ``rollback()``, which
-    deletes the green application; repeatedly deleting applications is the churn
-    that made this module flaky. Detaching green and clearing the window is
-    equivalent here and costs two RPCs.
+    Skips redeploying blue when blue is already serving ``(blue_source, "v1")``
+    — most tests only mutate green or router state, so detaching green and
+    resetting the window costs two RPCs instead of a ~3s ``serve.run``.
 
-    It then waits until blue *answers* with the source it was just given.
-    ``serve.run`` returns once the new replica is up, but the router's handle
-    learns the new replica set asynchronously, so for a moment a request can
-    still reach the outgoing replica — typically the previous test's promoted
-    candidate. That is what made ``test_promotion_makes_the_candidate_the_new_baseline``
-    fail its *first* assertion in CI (``'green-answer' == [1, 2, 3]``) on
-    three unrelated diffs. The version can't tell the two apart: every reset
-    is "v1", including over a previous v1 running ``_IDENTITY_SRC``.
+    When blue *was* changed (e.g. by ``promote`` or a custom ``blue_source``),
+    re-runs blue and waits until blue *answers* with the source it was just
+    given, because the router's handle learns the new replica set asynchronously.
     """
-    c.serve_blue(source=blue_source, version="v1")
+    want = (blue_source, "v1")
+    needs_blue = (
+        c.live_version() != "v1"
+        or c._merged_source is not None
+        or getattr(c, "_test_blue_state", None) != want
+    )
+    if needs_blue:
+        c.serve_blue(source=blue_source, version="v1")
     router = c._require_router()
     router.detach_green.remote().result()
-    # Before the window is cleared, so these probes are not in it.
-    if blue_source is None:
-        _post_until(lambda a: a.get("result") == [1, 2, 3], [[3, 1, 2]])
-    elif blue_source is _IDENTITY_SRC:
-        _post_until(_is_identity_answer, [[1]])
+    if needs_blue:
+        # Before the window is cleared, so these probes are not in it.
+        if blue_source is None:
+            _post_until(lambda a: a.get("result") == [1, 2, 3], [[3, 1, 2]])
+        elif blue_source is _IDENTITY_SRC:
+            _post_until(_is_identity_answer, [[1]])
+        c._test_blue_state = want
     router.reset.remote().result()
     c._green_source = c._green_version = None
     c.set_mode(mode)
@@ -291,6 +290,7 @@ def test_blue_serves_the_merged_base_over_the_local_file(cloud) -> None:  # type
         assert answer["slot"] == "blue"
     finally:
         cloud._merged_source = None
+        cloud._test_blue_state = None
         _reset(cloud, CanaryMode.SPLIT)
 
 

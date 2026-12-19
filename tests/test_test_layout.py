@@ -116,6 +116,24 @@ def test_the_serve_gate_in_ci_is_serial_via_a_flag_xdist_understands() -> None:
     assert "no:xdist" not in serve_line
 
 
+def test_the_serve_shards_form_a_complete_partition() -> None:
+    """Every Serve module runs in exactly one shard, including future ones."""
+    serve_job = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "serve")
+    targets = [
+        line.split("target:", 1)[1].strip()
+        for line in serve_job.splitlines()
+        if "target:" in line
+    ]
+    assert len(targets) == 2
+    included = set(targets[0].split())
+    ignored = {tok.removeprefix("--ignore=") for tok in targets[1].split()
+               if tok.startswith("--ignore=")}
+    assert included and included == ignored, (
+        "the second serve shard must ignore exactly the files the first shard runs, "
+        "so any newly added Serve module automatically runs in the second shard"
+    )
+
+
 def test_the_files_this_module_asserts_about_exist() -> None:
     # Without this, every assertion above could pass vacuously if a path moved.
     assert CI_WORKFLOW.is_file()

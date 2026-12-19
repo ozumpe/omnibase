@@ -94,16 +94,25 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: cycles
+            target: tests/test_live_canary.py tests/test_loop_serve.py
+          - shard: cloud
+            target: --ignore=tests/test_live_canary.py --ignore=tests/test_loop_serve.py
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
 
-      - name: pytest (Ray Serve integration gate)
-        # Serial by design: these bind a fixed port and share one Ray cluster,
-        # so -n auto would have them fight over both. `-n 0` rather than
-        # `-p no:xdist`, which would disable the plugin while addopts still
-        # passes it `-n auto` — an unrecognised-argument error, not a serial run.
-        run: poetry run pytest -q -m serve -n 0
+      - name: pytest (Ray Serve integration gate — ${{ matrix.shard }})
+        # Serial per shard: these bind a fixed port and share one Ray cluster on
+        # a runner, so -n auto would have them fight over both; the two shards
+        # run on separate runners in parallel as a complete partition of the
+        # serve-marked suite. `-n 0` rather than `-p no:xdist`, which would
+        # disable the plugin while addopts still passes `-n auto`.
+        run: poetry run pytest -q -m serve -n 0 ${{ matrix.target }}
 
   # OMNI-247: the gates' real sandbox. Without the sis-gauntlet image every
   # docker-marked test skips, so the fast and serve jobs never exercised the

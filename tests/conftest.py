@@ -272,8 +272,8 @@ _ORG_ACTOR_NAMES = (
 )
 
 
-def ensure_ray_cluster() -> None:
-    """Start this worker's Ray cluster once (no dashboard) if not already up."""
+def ensure_ray_cluster(*, include_dashboard: bool = True) -> None:
+    """Start this worker's Ray cluster once if not already up."""
     import ray
 
     from sis import org
@@ -283,7 +283,7 @@ def ensure_ray_cluster() -> None:
             namespace=org.NAMESPACE,
             ignore_reinit_error=True,
             logging_level=logging.ERROR,
-            include_dashboard=False,
+            include_dashboard=include_dashboard,
         )
 
 
@@ -313,6 +313,30 @@ def reset_org_actors() -> None:
             time.sleep(0.02)
 
 
+def reset_serve_apps() -> None:
+    """Delete any running Ray Serve applications without stopping Serve/Ray."""
+    ray = sys.modules.get("ray")
+    if ray is None or not ray.is_initialized():
+        return
+    serve = sys.modules.get("ray.serve")
+    if serve is None:
+        return
+    try:
+        apps = list(serve.status().applications)
+    except Exception:
+        return
+    for name in apps:
+        with contextlib.suppress(Exception):
+            serve.delete(name, _blocking=True)
+
+
+def ensure_ray_serve() -> None:
+    """Start this worker's Ray + Serve cluster once (dashboard disabled for serve tests)."""
+    serve = pytest.importorskip("ray.serve")
+    ensure_ray_cluster(include_dashboard=False)
+    serve.start(logging_config={"log_level": "ERROR"})
+
+
 @contextlib.contextmanager
 def fresh_org() -> Iterator[dict[str, Any]]:
     """Yield a freshly bootstrapped org on this worker's warm Ray cluster."""
@@ -326,9 +350,28 @@ def fresh_org() -> Iterator[dict[str, Any]]:
         reset_org_actors()
 
 
+@contextlib.contextmanager
+def fresh_serve_org() -> Iterator[dict[str, Any]]:
+    """Yield a freshly bootstrapped org on a shared serve-test Ray cluster (no dashboard)."""
+    from sis import org
+
+    ensure_ray_cluster(include_dashboard=False)
+    reset_serve_apps()
+    reset_org_actors()
+    try:
+        yield org.bootstrap()
+    finally:
+        reset_serve_apps()
+        reset_org_actors()
+
+
 def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
-    """Shut down the worker's shared Ray cluster cleanly at session end."""
+    """Shut down the worker's shared Ray/Serve cluster cleanly at session end."""
     del session, exitstatus
+    serve = sys.modules.get("ray.serve")
+    if serve is not None:
+        with contextlib.suppress(Exception):
+            serve.shutdown()
     ray = sys.modules.get("ray")
     if ray is not None and ray.is_initialized():
         ray.shutdown()

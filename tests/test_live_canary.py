@@ -21,9 +21,10 @@ from sis.roles import LIVE_CANARY_REQUESTS  # noqa: E402
 
 @pytest.fixture(scope="module")
 def handles():  # type: ignore[no-untyped-def]
-    h = org.bootstrap()
-    yield h
-    ray.shutdown()
+    from tests.conftest import fresh_serve_org
+
+    with fresh_serve_org() as h:
+        yield h
 
 
 def _post(args, url="http://127.0.0.1:8000/sort"):  # type: ignore[no-untyped-def]

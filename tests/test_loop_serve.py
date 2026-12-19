@@ -10,9 +10,10 @@ from sis import loop, org  # noqa: E402
 
 @pytest.fixture(scope="module")
 def handles():  # type: ignore[no-untyped-def]
-    h = org.bootstrap()
-    yield h
-    ray.shutdown()
+    from tests.conftest import fresh_serve_org
+
+    with fresh_serve_org() as h:
+        yield h
 
 
 def test_serve_runs_a_bounded_real_cycle(handles) -> None:  # type: ignore[no-untyped-def]
