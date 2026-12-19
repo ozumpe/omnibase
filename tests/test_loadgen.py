@@ -169,22 +169,18 @@ def test_record_into_attributes_errors_to_the_right_requests() -> None:
 
 @pytest.fixture(scope="module")
 def served():  # type: ignore[no-untyped-def]
-    import logging
     import pathlib
 
-    ray = pytest.importorskip("ray")
-    serve = pytest.importorskip("ray.serve")
     from sis import serving
+    from tests.conftest import ensure_ray_serve, reset_serve_apps
 
-    ray.init(logging_level=logging.ERROR, ignore_reinit_error=True)
-    serve.start(logging_config={"log_level": "ERROR"})
+    ensure_ray_serve()
     blue = serving.serve_slot(SORT, version="v1", slot=serving.BLUE)
     green = serving.serve_slot(
         SORT, source=pathlib.Path(str(SORT.stub_candidate_path)).read_text(encoding="utf-8"),
         version="v2", slot=serving.GREEN)
     yield {"blue": blue, "green": green}
-    serve.shutdown()
-    ray.shutdown()
+    reset_serve_apps()
 
 
 def test_drives_a_real_deployment(served) -> None:  # type: ignore[no-untyped-def]
