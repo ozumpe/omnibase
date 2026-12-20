@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-322 (Phase C 7, sensor discovery 1): `python -m sis.discovery worklist
+  --contract <name>` lists the weeks the live predictor missed by more than the
+  training split's shock threshold (or that a futility stop named), tags each
+  explained (refinery-outage flag, or an input past its own training
+  threshold) or unexplained, and appends new ones to
+  `runtime/discovery/worklist.jsonl`. Offline; licensed series are never used
+  or written. Proposed STRICT.
 - OMNI-316 (Phase C 5): the first stochastic contract, `ca_price_wholesale_dist`,
   after Olaf's design: `ca_price_wholesale`'s held-out weeks and training split
   answered with 32 seeded samples, CRPS skill against persistence plus the

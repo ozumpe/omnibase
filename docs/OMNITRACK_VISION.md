@@ -21,7 +21,8 @@
   by `scripts/phase_c_demo.py` on a synthetic contract. The first stochastic
   contract, `ca_price_wholesale_dist` (OMNI-316), forecasts California's price
   as a distribution; no candidate has passed it on the real held-out weeks
-  yet. E3–E5 and
+  yet. Sensor discovery has begun: `python -m sis.discovery worklist` lists
+  the weeks no known input explains (OMNI-322). E3–E5 and
   Phase G are not built.
 
 Read [`CLASS2_CONTRACT.md`](CLASS2_CONTRACT.md) first: this is its

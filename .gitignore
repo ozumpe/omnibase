@@ -47,6 +47,7 @@ runtime/history/
 # Drafted contracts awaiting human approval — local review state, not source.
 runtime/contract_staging/
 runtime/sensor_traces/
+runtime/discovery/
 
 # Editor / tooling
 .idea/
