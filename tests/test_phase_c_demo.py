@@ -13,6 +13,7 @@ import importlib.util
 import pathlib
 import sys
 import types
+from typing import Any
 
 import pytest
 
@@ -30,6 +31,15 @@ def demo() -> types.ModuleType:
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(scope="module")
+def demo_outcomes(
+    demo: types.ModuleType, tmp_path_factory: pytest.TempPathFactory,
+) -> list[Any]:
+    # Run the three full gauntlet validations once per module (kept on one
+    # xdist worker via _OWN_GROUP_MODULES in conftest.py).
+    return list(demo.run(tmp_path_factory.mktemp("phase_c_demo"), seed=demo.DEFAULT_SEED))
 
 
 def test_the_demo_contract_is_stochastic_and_judged_on_held_out_history(
@@ -50,9 +60,9 @@ def test_the_recorded_history_is_reproducible_from_the_seed(
 
 
 def test_each_candidate_gets_the_verdict_it_demonstrates(
-    demo: types.ModuleType, tmp_path: pathlib.Path,
+    demo_outcomes: list[Any],
 ) -> None:
-    outcomes = {o.name: o for o in demo.run(tmp_path, seed=demo.DEFAULT_SEED)}
+    outcomes = {o.name: o for o in demo_outcomes}
     assert set(outcomes) == {"calibrated", "climatology", "over-confident"}
     assert outcomes["calibrated"].result.passed
     clim = outcomes["climatology"].result
@@ -64,9 +74,20 @@ def test_each_candidate_gets_the_verdict_it_demonstrates(
 
 
 def test_main_prints_each_verdict_and_exits_zero(
-    demo: types.ModuleType, capsys: pytest.CaptureFixture[str],
+    demo: types.ModuleType,
+    demo_outcomes: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
+    seen: list[tuple[pathlib.Path, int]] = []
+
+    def _run(workdir: pathlib.Path, *, seed: int) -> list[Any]:
+        seen.append((workdir, seed))
+        return demo_outcomes
+
+    monkeypatch.setattr(demo, "run", _run)
     assert demo.main([]) == 0
+    assert len(seen) == 1 and seen[0][1] == demo.DEFAULT_SEED
     out = capsys.readouterr().out
     for name in ("calibrated", "climatology", "over-confident"):
         assert name in out

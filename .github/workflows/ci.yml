@@ -66,29 +66,54 @@ jobs:
   # explicitly rather than inheriting a narrowed definition of "passing"
   # (OMNI-16). tests/test_test_layout.py pins that this file keeps doing so.
   fast:
+    name: fast (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [actors, unit]
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
 
-      - name: pytest (test gate)
-        run: poetry run pytest -q
+      - name: pytest (test gate — ${{ matrix.shard }})
+        # Partition into two parallel runners: the grouped Ray-actor / heavy
+        # module-fixture suites on one runner, and everything else (via
+        # --ignore, so any newly added module runs automatically) on the other.
+        run: |
+          ACTORS="tests/test_merge_observation.py tests/test_bootstrap_ready.py tests/test_ceo_fail_closed.py tests/test_contract_author_actor.py tests/test_org.py tests/test_org_failures.py tests/test_org_no_change.py tests/test_brake_persistence.py tests/test_cycle_errors.py tests/test_ceo_state.py tests/test_resubmission.py tests/test_cut_off_retry.py tests/test_agent_merge.py tests/test_class2_cycles.py tests/test_holdout_cycles.py tests/test_feature_cycles.py tests/test_invariant.py"
+          if [ "${{ matrix.shard }}" = "actors" ]; then
+            poetry run pytest -q $ACTORS
+          else
+            IGNORES=""
+            for f in $ACTORS; do IGNORES="$IGNORES --ignore=$f"; done
+            poetry run pytest -q $IGNORES
+          fi
 
   timing:
+    name: timing (${{ matrix.shard }})
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard: benchmarks
+            target: tests/test_adversarial.py tests/test_gauntlet.py
+          - shard: cycles
+            target: --ignore=tests/test_adversarial.py --ignore=tests/test_gauntlet.py
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/setup
 
-      - name: pytest (benchmark timing gate)
-        # Serial on its own runner so nothing competes for the CPUs the
-        # benchmark times on (OMNI-141), and in parallel with `fast` so it
-        # doesn't sit on the critical path. Serve-marked ones run in `serve`.
-        run: poetry run pytest -q -m "timing and not serve" -n 0
+      - name: pytest (benchmark timing gate — ${{ matrix.shard }})
+        # Serial per shard on its own runner so nothing competes for the CPUs
+        # the benchmark times on (OMNI-141), sharded into two parallel runners
+        # so timing doesn't sit on the critical path. Serve-marked ones run in `serve`.
+        run: poetry run pytest -q -m "timing and not serve" -n 0 ${{ matrix.target }}
 
   serve:
     needs: changes

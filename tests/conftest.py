@@ -132,7 +132,8 @@ _RAY_GROUP_B = frozenset({
 # Modules whose own scope="module" fixture should stay on one worker (custom
 # Ray env vars or cached module-level gauntlet results).
 _OWN_GROUP_MODULES = frozenset({
-    "test_class2_cycles", "test_holdout_cycles", "test_feature_cycles", "test_invariant",
+    "test_class2_cycles", "test_holdout_cycles", "test_feature_cycles",
+    "test_invariant", "test_phase_c_demo",
 })
 # Longest-processing-time-first ordering for xdist loadgroup: starting the
 # grouped Ray/gauntlet buckets at t=0 avoids a straggler tail at the end.
@@ -143,6 +144,7 @@ _GROUP_PRIORITY = {
     "test_holdout_cycles": 3,
     "test_invariant": 4,
     "test_feature_cycles": 5,
+    "test_phase_c_demo": 6,
 }
 
 
