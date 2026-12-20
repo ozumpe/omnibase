@@ -50,7 +50,7 @@ from sis.backtest import (
 from sis.invariant import DEFAULT_INVARIANT_EXAMPLES, Invariant, ScenarioBound
 from sis.paths import PROJECT_ROOT
 from sis.scoring import MIN_QUESTIONS as MIN_STOCHASTIC_HOLDOUT
-from sis.scoring import CalibrationCheck, attainable_coverage
+from sis.scoring import Bound, CalibrationCheck, attainable_coverage
 from sis.slo import DomainSLO
 
 
@@ -848,16 +848,69 @@ def _promoted_wholesale() -> tuple[FeatureContract | None, str | None]:
 
 CA_PRICE_WHOLESALE, _WHOLESALE_PROBLEM = _promoted_wholesale()
 
+# The first stochastic contract (OMNI-316, Phase C, Olaf's design of
+# 2026-12-19): ca_price_wholesale's question and held-out weeks, answered with
+# seeded samples and scored by CRPS. The deterministic contract stays as the
+# control. Its skill baseline is persistence plus the training split's weekly
+# changes, so noise added to persistence does not beat it. The calibration band
+# is three standard errors, not two: 354 autocorrelated weeks move together.
+# Explained shock weeks (a spot jump, a US retail move, or a stocks drop)
+# weigh 3. Its holdout budget is its own (by contract name).
+
+
+def ca_price_wholesale_dist(index: str = CA_PRICE_WHOLESALE_INDEX) -> FeatureContract:
+    """The ``ca_price_wholesale_dist`` contract, judged on the episodes *index* lists."""
+    return FeatureContract(
+        name="ca_price_wholesale_dist",
+        spec_ref="OMNI-316",
+        entry="predict_next_week",
+        entry_module="runtime/ca_price_wholesale_dist.py",
+        acceptance_tests="specs/ca_price_wholesale_dist/tests.py",
+        public_api=("predict_next_week",),
+        oracle_path="specs/ca_price_wholesale_dist/oracle.py",
+        stub_candidate_path="runtime/candidates/ca_price_wholesale_dist.py",
+        invariants=(Invariant(name="plausible_prices", strategy="fuel_scenario_states",
+                              check="plausible_prices"),),
+        bounds=(ScenarioBound("supply_shock", "supply_shock",
+                              (Bound("median", "after", ">", "before"),)),),
+        backtests=private_backtests(index, tolerance=0.15),
+        skill=BacktestSkill(baseline="persistence_samples", margin=0.10),
+        training=_training(CA_PRICE_WHOLESALE_TRAINING),
+        shocks=ShockWeighting(context="shock_context", weight=3.0, quantile=0.9),
+        ask_after=datetime.timedelta(days=1),
+        holdout_budget=25,
+        determinism=Determinism.STOCHASTIC,
+        sampled_runs=32,
+        calibration=CalibrationCheck(levels=(0.5, 0.9), z=3.0),
+    )
+
+
+def _promoted_dist() -> tuple[FeatureContract | None, str | None]:
+    """The distribution contract when the wholesale index is promoted and sound, else why not."""
+    if not (PROJECT_ROOT / CA_PRICE_WHOLESALE_INDEX).exists():
+        return None, None
+    try:
+        return ca_price_wholesale_dist(), None
+    except ValueError as exc:
+        print(f"[sis] contract 'ca_price_wholesale_dist' is unavailable: {exc}", file=sys.stderr)
+        return None, str(exc)
+
+
+CA_PRICE_WHOLESALE_DIST, _DIST_PROBLEM = _promoted_dist()
+
 # Contracts that are declared but cannot be judged now, with the reason: named
 # in the refusal when one is chosen, so it never reads as a typo.
-UNAVAILABLE: dict[str, str] = (
-    {"ca_price_wholesale": _WHOLESALE_PROBLEM} if _WHOLESALE_PROBLEM else {})
+UNAVAILABLE: dict[str, str] = {
+    name: problem for name, problem in (("ca_price_wholesale", _WHOLESALE_PROBLEM),
+                                        ("ca_price_wholesale_dist", _DIST_PROBLEM))
+    if problem}
 
 # Kept apart from DEFAULT_CONTRACTS, which are the served (Class-1) targets:
 # the Serve canary, the load generator and ``serve_cloud`` need a reference
 # oracle and a benchmark, and a feature has neither.
 FEATURE_CONTRACTS: tuple[FeatureContract, ...] = (
-    ROMAN, CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()))
+    ROMAN, CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()),
+    *((CA_PRICE_WHOLESALE_DIST,) if CA_PRICE_WHOLESALE_DIST else ()))
 
 # Every contract the loop can run (OMNI-147): what ``bootstrap`` registers and
 # ``--contract`` selects from. The SWE builds a feature where it optimises a

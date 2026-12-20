@@ -272,6 +272,26 @@ poetry run python scripts/phase_c_demo.py --seed 7   # another history and other
   calibration band is two standard errors, so a rare seed rejects even the
   calibrated model.
 
+## Weeks the twin can't explain (OMNI-322)
+
+The first step of sensor discovery: a list of the weeks the live predictor
+missed badly, and whether a known input moved with them. Offline: it reads the
+episodic store, the earlier runs' logs and the two traces, and calls nothing.
+
+```bash
+poetry run python -m sis.discovery worklist --contract ca_price_wholesale
+```
+
+- A week is listed when its absolute error is above the contract's shock
+  threshold, fitted on the training split only, or when the futility stop has
+  fired and it is one of the stop's worst weeks.
+- It is *explained* when the refinery-outage flag is set in the week forecast
+  or an input series moved past its own training-split threshold; otherwise
+  it is *unexplained*, the input still to find. The LA and San Francisco
+  retail prices are parts of the California average and never explain it.
+- New weeks are appended to `runtime/discovery/worklist.jsonl` (gitignored);
+  re-running adds nothing. No licensed series is used or written.
+
 ## Scenarios
 
 Seeded, reproducible stress inputs (OMNI-34). They can reject a candidate,

@@ -191,6 +191,8 @@ DEFAULT_TARGET_PATHS: tuple[str, ...] = (
     # The wholesale-price predictor (OMNI-163), Class 2: absent until built
     # from specs/ca_price_wholesale/.
     "runtime/ca_price_wholesale.py",
+    # Its probabilistic sibling (OMNI-316, Phase C), likewise.
+    "runtime/ca_price_wholesale_dist.py",
 )
 
 SCHEMA: tuple[Key, ...] = (
