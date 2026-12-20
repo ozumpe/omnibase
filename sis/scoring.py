@@ -65,6 +65,14 @@ def _occurred(occurred: bool) -> bool:
     return occurred
 
 
+def _weighted_span(weight: float, low: float, high: float) -> float:
+    """``weight * (high - low)`` without intermediate overflow when representable."""
+    span = high - low
+    if math.isfinite(span):
+        return weight * span
+    return weight * high - weight * low
+
+
 def crps(samples: Sequence[float], outcome: float) -> float:
     """CRPS of the samples' empirical distribution at *outcome*. Pure.
 
@@ -85,11 +93,12 @@ def crps(samples: Sequence[float], outcome: float) -> float:
         prev, cur = xs[i - 1], xs[i]
         f = i / n
         if prev < y < cur:
-            total += (f * f) * (y - prev) + ((1.0 - f) ** 2) * (cur - y)
+            total += (_weighted_span(f * f, prev, y)
+                      + _weighted_span((1.0 - f) ** 2, y, cur))
         elif cur <= y:
-            total += (f * f) * (cur - prev)
+            total += _weighted_span(f * f, prev, cur)
         else:
-            total += ((1.0 - f) ** 2) * (cur - prev)
+            total += _weighted_span((1.0 - f) ** 2, prev, cur)
     if y > xs[-1]:
         total += y - xs[-1]
     return total
@@ -394,12 +403,57 @@ class Calibration:
     level: float | None = None
 
 
+def _in_central_interval(u: float, level: float) -> bool:
+    # Allow one unit in the last place at the midpoint for rounding the PIT
+    # and half-width, so both ends of the closed interval are included.
+    return abs(u - 0.5) <= level / 2.0 + math.ulp(0.5)
+
+
+def attainable_coverage(samples: int, level: float) -> float:
+    """Expected central-interval coverage of uniform discrete PIT ranks. Pure.
+
+    With *samples* distinct draws from a calibrated continuous forecast, the
+    outcome's rank ``r`` is uniform on ``{0, ..., samples}`` and
+    ``pit = (r + 0.5) / (samples + 1)``. At finite sample counts the fraction
+    of ranks inside ``|pit - 0.5| <= level / 2`` can differ materially from the
+    nominal *level* (e.g. 9/11 at ``samples=10, level=0.9``).
+    """
+    if type(samples) is not int or samples < 1:
+        raise ValueError(f"samples must be a positive whole number, got {samples!r}")
+    lv = _finite(level, "a level")
+    if not 0.0 < lv < 1.0:
+        raise ValueError(f"calibration level must be in (0, 1), got {lv!r}")
+    if samples >= 1 << 53:
+        return lv
+    denom = samples + 1
+    left_end = samples // 2 + 1
+    right_start = (samples + 1) // 2
+    lo, lo_r = 0, left_end
+    while lo < lo_r:
+        m = (lo + lo_r) // 2
+        if _in_central_interval((m + 0.5) / denom, lv):
+            lo_r = m
+        else:
+            lo = m + 1
+    hi_excl, hi_r = right_start, denom
+    while hi_excl < hi_r:
+        m = (hi_excl + hi_r) // 2
+        if _in_central_interval((m + 0.5) / denom, lv):
+            hi_excl = m + 1
+        else:
+            hi_r = m
+    return (hi_excl - lo) / denom
+
+
 def pit(samples: Sequence[float], outcome: float) -> float:
     """Where *outcome* falls in the samples' distribution, in (0, 1). Pure.
 
     The probability integral transform from ranks: with *r* samples below the
-    outcome (ties count half) out of *n*, ``(r + 0.5) / (n + 1)``. For a
-    calibrated forecast it is close to uniform, and the outcome lies inside a
+    outcome (ties count half, deterministically, with no RNG so replay is exact)
+    out of *n*, ``(r + 0.5) / (n + 1)``. For a calibrated continuous forecast
+    ties have probability zero and the ranks are uniform on ``{0, ..., n}``;
+    repeated ties pull PITs toward ``0.5`` and surface as ``UNDERCONFIDENT``
+    rather than being hidden by random tie-breaking. The outcome lies inside a
     central interval of probability *level* when ``|pit - 0.5| <= level / 2``.
     """
     xs = _samples(samples)
@@ -408,26 +462,50 @@ def pit(samples: Sequence[float], outcome: float) -> float:
     return (below + 0.5) / (len(xs) + 1)
 
 
-def calibration(pits: Sequence[float], check: CalibrationCheck) -> Calibration:
+def calibration(
+    pits: Sequence[float],
+    check: CalibrationCheck,
+    *,
+    samples: int | None = None,
+) -> Calibration:
     """Is the held-out coverage of each central interval within its band? Pure.
 
-    *pits* holds one :func:`pit` per held-out question. Fewer than
-    ``check.min_questions`` gives ``TOO_FEW``, never a pass. Levels are checked
-    in the order given; the first outside its band decides: too little coverage
-    is ``OVERCONFIDENT`` (intervals too narrow), too much ``UNDERCONFIDENT``.
+    *pits* holds one :func:`pit` per held-out question. When *samples* is given
+    (the per-question sample count used to compute each PIT), each level's
+    expected coverage and binomial standard error use
+    :func:`attainable_coverage` for the discrete rank grid instead of the
+    continuous nominal *level*; an unresolvable level (attainable coverage 0 or
+    1) raises ``ValueError``. Fewer than ``check.min_questions`` gives
+    ``TOO_FEW``, never a pass. Levels are checked in the order given; the first
+    outside its band decides: too little coverage is ``OVERCONFIDENT``
+    (intervals too narrow), too much ``UNDERCONFIDENT``.
     """
     values = [_finite(u, "every pit") for u in pits]
     if any(not 0.0 < u < 1.0 for u in values):
         raise ValueError("a pit lies strictly between 0 and 1")
+    targets: list[tuple[float, float]] = []
+    if samples is not None:
+        if type(samples) is not int or samples < 1:
+            raise ValueError(f"samples must be a positive whole number, got {samples!r}")
+        for level in check.levels:
+            expected = attainable_coverage(samples, level)
+            if not 0.0 < expected < 1.0:
+                raise ValueError(
+                    f"samples={samples} cannot resolve calibration level {level:g} "
+                    f"(attainable coverage is {expected:g})"
+                )
+            targets.append((level, expected))
+    else:
+        targets = [(level, level) for level in check.levels]
     n = len(values)
     if n < check.min_questions:
         return Calibration(CalibrationVerdict.TOO_FEW, n)
-    for level in check.levels:
-        covered = sum(1 for u in values if abs(u - 0.5) <= level / 2.0) / n
-        band = check.z * math.sqrt(level * (1.0 - level) / n)
-        if covered < level - band:
+    for level, expected in targets:
+        covered = sum(1 for u in values if _in_central_interval(u, level)) / n
+        band = check.z * math.sqrt(expected * (1.0 - expected) / n)
+        if covered < expected - band:
             return Calibration(CalibrationVerdict.OVERCONFIDENT, n, level)
-        if covered > level + band:
+        if covered > expected + band:
             return Calibration(CalibrationVerdict.UNDERCONFIDENT, n, level)
     return Calibration(CalibrationVerdict.CALIBRATED, n)
 

@@ -45,9 +45,18 @@ def test_crps_of_a_normal_sample_approaches_the_closed_form() -> None:
 def test_crps_does_not_clamp_overflow_to_zero_or_cancel_large_offsets() -> None:
     # OMNI-312 follow-up: the energy-form subtraction turned [-1e308, 1e308]
     # into inf - inf = nan -> max(0.0, nan) = 0.0 (a perfect score).
+    # OMNI-336 (L99): adjacent spans whose unweighted difference overflows still
+    # produce the finite weighted score when representable.
     assert crps([-1e308, 1e308], 0.0) == pytest.approx(5e307)
-    assert crps([-1e308, 1e308], 1e308) == math.inf
-    # Large offset with small spread: exact integral avoids energy cancellation.
+    assert crps([-1e308, 1e308], 1e308) == pytest.approx(5e307)
+    assert crps([-1e308, 1e308], -1e308) == pytest.approx(5e307)
+    assert crps([-1e308, 1e308], 0.9e308) == pytest.approx(5e307)
+    assert crps([-1e308, 1e308], 1.5e308) == pytest.approx(1e308)
+    # Truly non-representable score still returns inf (never clamped to 0).
+    assert crps([-1e308], 1e308) == math.inf
+    # Large offset with small spread: exact integral avoids energy cancellation
+    # and preserves precision for nearby large values.
+    assert crps([1e15, 1e15 + 1.0], 1e15 + 0.5) == pytest.approx(0.25)
     xs = [1e12 + i * 1e-5 for i in range(100)]
     shifted = [i * 1e-5 for i in range(100)]
     assert crps(xs, 1e12 + 50 * 1e-5) == pytest.approx(crps(shifted, 50 * 1e-5), rel=0.02)

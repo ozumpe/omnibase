@@ -26,6 +26,7 @@ from sis.scoring import (
     MIN_CALIBRATION_QUESTIONS,
     CalibrationCheck,
     CalibrationVerdict,
+    attainable_coverage,
     calibration,
     pit,
 )
@@ -83,6 +84,87 @@ def test_defaults_are_conservative() -> None:
     check = CalibrationCheck()
     assert check.levels == DEFAULT_CALIBRATION_LEVELS == (0.5, 0.9)
     assert check.min_questions >= 20
+
+
+def test_attainable_coverage_matches_discrete_rank_count() -> None:
+    for samples in (1, 5, 9, 10, 11, 15, 19, 32, 64):
+        for percent in (5, 10, 25, 50, 80, 85, 90, 95):
+            # Count ranks exactly, independent of floating-point PIT rounding.
+            expected = sum(
+                1 for r in range(samples + 1)
+                if 100 * abs(2 * r - samples) <= percent * (samples + 1)
+            ) / (samples + 1)
+            assert attainable_coverage(samples, percent / 100) == expected
+    assert attainable_coverage(10, 0.9) == pytest.approx(9 / 11)
+    assert attainable_coverage(32, 0.9) == pytest.approx(29 / 33)
+    assert attainable_coverage(9, 0.9) == 1.0
+    assert attainable_coverage(11, 0.05) == 0.0
+    assert attainable_coverage(1 << 60, 0.9) == 0.9
+    assert attainable_coverage(10**309, 0.9) == 0.9
+    for bad in (0, -3, True, 10.0):
+        with pytest.raises(ValueError, match="samples"):
+            attainable_coverage(bad, 0.9)  # type: ignore[arg-type]
+
+
+def test_mirrored_ranks_on_interval_boundaries_get_the_same_verdict() -> None:
+    # The 85% interval includes both 0.075 and 0.925 (18 of 20 ranks).
+    check = CalibrationCheck(levels=(0.85,))
+    draws = list(range(19))
+    ranks = [1] * 15 + [9] * 70 + [0] * 15
+    for side in (ranks, [19 - r for r in ranks]):
+        pits = [pit(draws, r - 0.5) for r in side]
+        assert calibration(pits, check, samples=19).verdict is CalibrationVerdict.CALIBRATED
+    assert attainable_coverage(19, 0.85) == 18 / 20
+
+
+def test_uniform_discrete_ranks_at_finite_sample_counts_are_calibrated() -> None:
+    # OMNI-335 (H21): with 10 samples only 9 of 11 ranks lie inside the 90%
+    # central interval (54/66); attainable coverage accounts for the grid.
+    pits_10 = [pit(list(range(10)), i - 0.5) for i in range(11)] * 6
+    assert calibration(pits_10, CalibrationCheck(), samples=10).verdict \
+        is CalibrationVerdict.CALIBRATED
+    # Materially deficient or excessive coverage at level=0.9 (while matching
+    # attainable 5/11 at level=0.5) is still rejected at samples=10.
+    inner = pit(list(range(10)), 4.5)   # rank 5: inside 0.5 and 0.9
+    mid = pit(list(range(10)), 0.5)     # rank 1: outside 0.5, inside 0.9
+    tail = pit(list(range(10)), -1.0)   # rank 0: outside 0.5 and 0.9
+    deficient_10 = [inner] * 30 + [mid] * 16 + [tail] * 20
+    low = calibration(deficient_10, CalibrationCheck(), samples=10)
+    assert low.verdict is CalibrationVerdict.OVERCONFIDENT and low.level == 0.9
+    excessive_10 = [inner] * 30 + [mid] * 36
+    high = calibration(excessive_10, CalibrationCheck(), samples=10)
+    assert high.verdict is CalibrationVerdict.UNDERCONFIDENT and high.level == 0.9
+    # Same across other sample counts, including the default 32.
+    for samples in (11, 15, 20, 32):
+        pits = [pit(list(range(samples)), i - 0.5) for i in range(samples + 1)] * 3
+        assert calibration(pits, CalibrationCheck(), samples=samples).verdict \
+            is CalibrationVerdict.CALIBRATED
+
+
+def test_calibration_refuses_unresolvable_or_invalid_sample_counts() -> None:
+    pits = _uniform(30)
+    with pytest.raises(ValueError, match="cannot resolve calibration level"):
+        calibration(pits, CalibrationCheck(), samples=9)
+    with pytest.raises(ValueError, match="cannot resolve calibration level"):
+        calibration(pits, CalibrationCheck(levels=(0.05,)), samples=11)
+    for bad in (0, -1, True, 32.0):
+        with pytest.raises(ValueError, match="samples"):
+            calibration(pits, CalibrationCheck(), samples=bad)  # type: ignore[arg-type]
+    # Minimum question floor still holds when samples is passed.
+    few = [pit(list(range(10)), i - 0.5) for i in range(11)]
+    assert calibration(few, CalibrationCheck(), samples=10).verdict \
+        is CalibrationVerdict.TOO_FEW
+
+
+def test_tie_handling_is_deterministic_and_surfaces_degenerate_forecasts() -> None:
+    # Ties count half deterministically with no RNG; repeated calls match bit-for-bit.
+    tied = [1.0, 2.0, 2.0, 2.0, 3.0]
+    first = pit(tied, 2.0)
+    assert first == pit(tied, 2.0) == pytest.approx(3.0 / 6)
+    # A constant forecast that ties every outcome sits at pit=0.5 and is rejected.
+    constant_pits = [pit([5.0] * 10, 5.0) for _ in range(30)]
+    assert calibration(constant_pits, CalibrationCheck(), samples=10).verdict \
+        is CalibrationVerdict.UNDERCONFIDENT
 
 
 # --- the contract ---------------------------------------------------------
@@ -165,6 +247,15 @@ def test_sampled_runs_too_small_to_resolve_a_calibration_level_is_refused(
     with pytest.raises(ValueError, match="cannot resolve calibration level"):
         _spec(tmp_path, sampled_runs=9)
     assert _spec(tmp_path, sampled_runs=10).sampled_runs == 10
+    # Opposite extreme: an odd sample count with a very narrow interval has 0
+    # ranks inside it, so attainable coverage is 0.0 and must also be refused.
+    with pytest.raises(ValueError, match="cannot resolve calibration level"):
+        _spec(tmp_path, sampled_runs=11, calibration=CalibrationCheck(levels=(0.05,)))
+    assert _spec(tmp_path, sampled_runs=10, calibration=CalibrationCheck(levels=(0.05,)))
+    # IEEE 754 rounding of 0.95 / (1 - 0.95) is 18.9999..., so need must report 20, not 19.
+    with pytest.raises(ValueError, match="need at least 20 samples"):
+        _spec(tmp_path, sampled_runs=19, calibration=CalibrationCheck(levels=(0.95,)))
+    assert _spec(tmp_path, sampled_runs=20, calibration=CalibrationCheck(levels=(0.95,)))
 
 
 # --- the gate -------------------------------------------------------------
@@ -193,6 +284,49 @@ def _no_held_out_values(reason: str) -> None:
 
 def test_a_calibrated_model_with_skill_passes(tmp_path: pathlib.Path) -> None:
     assert _gate(tmp_path, _CALIBRATED) is None
+
+
+@pytest.mark.parametrize("runs", [10, 32])
+def test_backtest_calibration_passes_uniform_discrete_ranks_across_sample_counts(
+    tmp_path: pathlib.Path, runs: int,
+) -> None:
+    # End-to-end backtest gate check across sample counts (OMNI-335, H21):
+    # every discrete rank appears equally often over 66 held-out questions.
+    # Before H21, runs=10 failed here as OVERCONFIDENT at level=0.9 (54/66).
+    from sis.backtest import sample_seeds
+
+    seeds = sample_seeds(11, runs)
+    count = 66
+    episodes = []
+    for i in range(count):
+        rank = i % (runs + 1)
+        outcome = float(i * 100) + (rank - 0.5)
+        fixture = _write(tmp_path / f"f{i}.json", {"args": [i]})
+        expect = _write(tmp_path / f"e{i}.json", {"value": outcome})
+        episodes.append(Backtest(name=f"ep-{i:02d}", fixture=fixture, expect=expect,
+                                 split=Split.HOLDOUT))
+    # Candidate places its `runs` samples at n*100 + 0, 1, ..., runs-1 so each
+    # outcome lands in its exact target rank slot and beats the point baseline
+    # (which predicts n, far from n*100).
+    rank_map = {s: idx for idx, s in enumerate(seeds)}
+    uniform_candidate = (
+        f"_RANK = {rank_map!r}\n\n"
+        "def sum_of_divisors(n, seed=0):\n"
+        "    return float(n * 100 + _RANK[seed])\n"
+    )
+    overconfident_candidate = (
+        f"_RANK = {rank_map!r}\n\n"
+        "def sum_of_divisors(n, seed=0):\n"
+        f"    return float(n * 100 + {(runs - 1) / 2.0!r}) + _RANK[seed] * 1e-4\n"
+    )
+    good_dir = tmp_path / f"good_{runs}"
+    bad_dir = tmp_path / f"bad_{runs}"
+    good_dir.mkdir()
+    bad_dir.mkdir()
+    assert _gate(good_dir, uniform_candidate, sampled_runs=runs, backtests=tuple(episodes)) is None
+    rejected = _gate(bad_dir, overconfident_candidate, sampled_runs=runs, backtests=tuple(episodes))
+    assert rejected is not None and not rejected.passed
+    assert "not calibrated" in rejected.reason and "over-confident" in rejected.reason
 
 
 def test_an_overconfident_model_fails_as_miscalibrated(tmp_path: pathlib.Path) -> None:
