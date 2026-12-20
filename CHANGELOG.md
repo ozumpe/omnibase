@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-335 (H21): `scoring.calibration` accounts for discrete rank-grid
+  `attainable_coverage(samples, level)` in both the expected coverage and
+  binomial band when `samples` is given (passed by the stochastic backtest from
+  `sampled_runs`), preserving deterministic mid-rank tie handling and refusing
+  sample counts whose attainable coverage is 0 or 1 at declaration.
+- OMNI-336 (L99): `scoring.crps` avoids intermediate overflow in weighted
+  adjacent-sample spans (e.g. `crps([-1e308, 1e308], 1e308) == 5e307`) while
+  keeping full precision for nearby large values.
 - OMNI-317 (Phase C 6): `scripts/phase_c_demo.py`, a credential-free demo of
   the stochastic gates on a seeded synthetic contract: a calibrated model is
   accepted, an always-climatology one rejected for no skill, an over-confident

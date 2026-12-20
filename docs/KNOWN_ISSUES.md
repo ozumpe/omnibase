@@ -43,6 +43,11 @@ None open.
   and runs serially, which should remove that cause if it is the one.
   Next time it fails, keep the assertion's `reason` before changing anything.
 
+- [OMNI-337] **L100** — `reset_serve_apps` in `tests/conftest.py` silently
+  ignores failures to list or delete Serve applications. A stale application
+  could affect the next module on the shared cluster. Fail setup if cleanup
+  cannot establish isolation. Found by inspection in `1254f21`.
+
 ## Won't fix
 
 - [OMNI-88] **M7 — The benchmark's false-accept rate at the margin is a few times the
@@ -95,6 +100,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-336] **L99** — `sis/scoring.py`'s `crps` subtracted adjacent samples before multiplying by the interval weight, overflowing to infinity on finite spans with a representable score (e.g. `[-1e308, 1e308]` at `1e308`); weighted spans now fall back to `weight * high - weight * low` only on overflow, preserving precision for nearby large values
 - [OMNI-309] **L97** — the viewer's `--trace` mode asked only autumn 2022 with the persistence predictor and drew every reading since 1990, a malformed fixture episode escaped as a raw `KeyError`; it now replays the trace's latest weeks (or `--from`/`--to`) with `--contract`'s predictor, and STAGED_DELIVERY/ENGINE_RULES caught up with the reviewer model, `self_reviewed`, config sections, PADD 5 utilisation and the FORBIDDEN list
 - [OMNI-306] **L94** — the Anthropic adapter sent `tools: []` and a `tool_choice` on a turn without tools, and its and Gemini's token counts sent `tools: []`; no tool fields go out now when there are no tools, as the contract says
 - [OMNI-310] **L98** — two develop blue/green tests judge live latency and failed under `-n auto` when the loaded box made green look 5x slower; they are now marked `timing` and run serially
@@ -161,6 +167,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-335] **H21 — `scoring.calibration` now centers each central-interval check and its binomial band on `attainable_coverage(samples, level)` for finite discrete PIT rank grids (threaded from `backtest._stochastic_script` via `samples=len(seeds)`), and `check_stochastic` refuses both degenerate extremes (`attainable_coverage` 0 or 1)**
 - [OMNI-292] **H20 — Spend reservation & workbench retry gaps: cross-model `retry_estimate_usd` priced the review at the proposer's model, `_workbench_complete` skipped the `spend_usd` bound on the closed final turn and charged raw JSON bytes on pre-counted turns, and a cut-off retry above `workbench_spend_usd` crashed into a cycle `"error"`**
 - [OMNI-291] **H19 — `promotion.self_reviewed` failed open on resumed or multi-step features across models, and a multi-step Class-1 feature ending on `"no further gain"` stamped the rejected candidate's `candidate_sha` onto the PR**
 - [OMNI-290] **H18 — `_gate_slo` mounted `ctx.tmpdir` (with held-out and licensed backtest fixtures) into an in-process candidate script with no verdict nonce, and `_gate_backtest` could run `TRAIN` episodes after `HOLDOUT` in one worker**
@@ -488,3 +495,6 @@ None open.
 [OMNI-308]: https://olafzumpe.atlassian.net/browse/OMNI-308
 [OMNI-309]: https://olafzumpe.atlassian.net/browse/OMNI-309
 [OMNI-310]: https://olafzumpe.atlassian.net/browse/OMNI-310
+[OMNI-335]: https://olafzumpe.atlassian.net/browse/OMNI-335
+[OMNI-336]: https://olafzumpe.atlassian.net/browse/OMNI-336
+[OMNI-337]: https://olafzumpe.atlassian.net/browse/OMNI-337
