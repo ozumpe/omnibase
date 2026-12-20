@@ -116,6 +116,40 @@ def test_the_serve_gate_in_ci_is_serial_via_a_flag_xdist_understands() -> None:
     assert "no:xdist" not in serve_line
 
 
+def test_the_fast_shards_form_a_complete_partition() -> None:
+    """Every fast module runs in exactly one shard, including future ones."""
+    fast_job = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "fast")
+    assert "shard: [actors, unit]" in fast_job
+    actors_line = next(line for line in fast_job.splitlines() if "ACTORS=" in line)
+    actors = actors_line.split('ACTORS="', 1)[1].rstrip('"').split()
+    assert actors, "actors shard must name at least one test module"
+    for rel in actors:
+        assert (PROJECT_ROOT / rel).is_file(), f"fast actors shard names missing file {rel}"
+    assert "--ignore=$f" in fast_job, (
+        "the unit shard must ignore the exact ACTORS list so any new test module runs there"
+    )
+
+
+def test_the_timing_shards_form_a_complete_partition() -> None:
+    """Every timing module runs in exactly one shard, including future ones."""
+    timing_job = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "timing")
+    targets = [
+        line.split("target:", 1)[1].strip()
+        for line in timing_job.splitlines()
+        if "target:" in line
+    ]
+    assert len(targets) == 2
+    included = set(targets[0].split())
+    ignored = {tok.removeprefix("--ignore=") for tok in targets[1].split()
+               if tok.startswith("--ignore=")}
+    assert included and included == ignored, (
+        "the second timing shard must ignore exactly the files the first shard runs, "
+        "so any newly added timing module automatically runs in the second shard"
+    )
+    for rel in included:
+        assert (PROJECT_ROOT / rel).is_file(), f"timing shard names missing file {rel}"
+
+
 def test_the_serve_shards_form_a_complete_partition() -> None:
     """Every Serve module runs in exactly one shard, including future ones."""
     serve_job = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "serve")
