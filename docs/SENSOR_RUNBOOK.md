@@ -264,10 +264,9 @@ poetry run python scripts/phase_c_demo.py --seed 7   # another history and other
 - Three candidates go through `gauntlet.validate` in the subprocess sandbox:
   a calibrated model is accepted, an always-climatology one is rejected for
   no skill, an over-confident one is rejected as miscalibrated.
-- The gauntlet asks every question with the same seeds, so the demo's
-  candidates draw from `(seed, question)`; a model that draws from the seed
-  alone gives every question the same 32 draws, and its calibration then
-  rests on that one sample set.
+- The candidates draw from their seed alone: the gauntlet gives every
+  question its own seeds (`backtest.episode_seeds`), so the draws are
+  independent across questions.
 - Exit 0 when each candidate gets the verdict it demonstrates;
   `tests/test_phase_c_demo.py` pins that for the default seed. The
   calibration band is two standard errors, so a rare seed rejects even the

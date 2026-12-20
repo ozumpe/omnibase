@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-334 (H22): a stochastic backtest samples each episode with its own
+  seeds, hashed from the run's seeds and the episode
+  (`backtest.episode_seeds`); the incumbent gets the same set. Before, every
+  question got the same seeds, so a model drawing from its seed alone showed
+  the same noise on every week, and an exact model failed calibration on some
+  runs. The Phase C demo's candidates now draw from their seed alone.
 - OMNI-317 (Phase C 6): `scripts/phase_c_demo.py`, a credential-free demo of
   the stochastic gates on a seeded synthetic contract: a calibrated model is
   accepted, an always-climatology one rejected for no skill, an over-confident

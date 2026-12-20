@@ -885,7 +885,9 @@ def _stochastic_script(
     """The backtest script for a stochastic contract (OMNI-313, Phase C 2).
 
     The candidate is called once per seed on every episode, each call with
-    its own copy of the arguments; the samples are its forecast. Every sample
+    its own copy of the arguments; the samples are its forecast. Each episode
+    gets its own seeds (:func:`episode_seeds`), so a model that draws from its
+    seed alone is not handed the same noise every week. Every sample
     must be a finite number, and the first seed asked again must give the
     same sample (``NOTREPRODUCIBLE``); a candidate whose samples never vary
     ignores its seed (``IGNORESSEED``). The per-backtest comparator is not
@@ -901,6 +903,7 @@ def _stochastic_script(
     asked judges nothing, as in :func:`build_script`. A rejection says
     neither score, and nothing the candidate wrote on a held-out input.
     """
+    plan = [{**bt, "seeds": episode_seeds(seeds, bt["name"], bt["split"])} for bt in plan]
     verdict = f"OK {nonce}" if nonce else "OK"
     skill_plan = None if skill is None else {"baseline": skill.baseline,
                                              "margin": skill.margin}
@@ -1032,8 +1035,6 @@ def _stochastic_script(
         varied = False
         holdout_seen = False
         holdout_varied = False
-        check_idx = len(seeds) // 2
-        batch_seeds = [*seeds, seeds[check_idx], seeds[0]]
         # TRAIN episodes before HOLDOUT ones, as in the deterministic script (OMNI-290).
         ordered_plan = sorted({plan!r}, key=lambda item: item.get("split") == "holdout")
         touched_holdout = False
@@ -1057,9 +1058,12 @@ def _stochastic_script(
             base_args = copy.deepcopy(args) if scoring_here else None
             inc_args = args if scoring_here and inc is not None else None
 
+            ep_seeds = bt["seeds"]
+            check_idx = len(ep_seeds) // 2
+            batch_seeds = [*ep_seeds, ep_seeds[check_idx], ep_seeds[0]]
             drawn = _sample_batch(args, batch_seeds, shown, bt["split"], redact)
-            samples = drawn[:len(seeds)]
-            if drawn[len(seeds)] != samples[check_idx] or drawn[len(seeds) + 1] != samples[0]:
+            samples = drawn[:len(ep_seeds)]
+            if drawn[len(ep_seeds)] != samples[check_idx] or drawn[len(ep_seeds) + 1] != samples[0]:
                 print("NOTREPRODUCIBLE", json.dumps({{"backtest": shown,
                                                       "split": bt["split"]}}))
                 sys.exit({EXIT_NOT_REPRODUCIBLE})
@@ -1108,8 +1112,8 @@ def _stochastic_script(
                         _no_incumbent("it ran out of time")
                     _inc_t0 = _time.monotonic()
                     try:
-                        replies = inc.call([inc_args for _ in seeds],
-                                           kwargs=[{{"seed": s}} for s in seeds],
+                        replies = inc.call([inc_args for _ in ep_seeds],
+                                           kwargs=[{{"seed": s}} for s in ep_seeds],
                                            timeout_s=inc_remaining).results
                     except Exception as exc:
                         _no_incumbent(f"a call failed ({{type(exc).__name__}})")
@@ -1200,6 +1204,26 @@ def sample_seeds(seed: int, runs: int) -> list[int]:
     if runs < MIN_SAMPLED_RUNS:
         raise ValueError(f"a sampled forecast needs at least {MIN_SAMPLED_RUNS} runs, got {runs}")
     return random.Random(seed).sample(range(2**31), runs)
+
+
+def episode_seeds(seeds: Sequence[int], name: str, split: str) -> list[int]:
+    """The seeds episode *name* of *split* is sampled with, one per seed in *seeds*. Pure.
+
+    Each is a hash of the run's seed and the episode, so every episode gets its
+    own distinct, reproducible set, and a model that draws from its seed alone
+    shows independent noise on every question. The incumbent gets the same set.
+    """
+    out: list[int] = []
+    for seed in seeds:
+        bump = 0
+        while True:
+            key = f"{seed}\0{split}\0{name}\0{bump}".encode()
+            derived = int.from_bytes(hashlib.sha256(key).digest()[:4], "big") & 0x7FFFFFFF
+            if derived not in out:
+                break
+            bump += 1
+        out.append(derived)
+    return out
 
 
 def plan_entry(backtest: Backtest, *, fixture_path: Path, expect_path: Path) -> dict[str, Any]:

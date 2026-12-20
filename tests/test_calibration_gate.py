@@ -170,7 +170,8 @@ def test_sampled_runs_too_small_to_resolve_a_calibration_level_is_refused(
 # --- the gate -------------------------------------------------------------
 
 
-def _gate(tmp_path: pathlib.Path, candidate: str, **changes: Any) -> gauntlet.Result | None:
+def _gate(tmp_path: pathlib.Path, candidate: str, *, seed: int = 11,
+          **changes: Any) -> gauntlet.Result | None:
     spec = _spec(tmp_path, **changes)
     target = tmp_path / "target.py"
     target.write_text(candidate, encoding="utf-8")
@@ -180,7 +181,7 @@ def _gate(tmp_path: pathlib.Path, candidate: str, **changes: Any) -> gauntlet.Re
     ctx = gauntlet._GateContext(
         contract=spec, code_str=candidate, tmp=tmp_path, tmpdir=str(tmp_path),
         env=gauntlet._sandbox_env(home=str(tmp_path), pythonpath=str(tmp_path)),
-        candidate=target, oracle=oracle, seed=11,
+        candidate=target, oracle=oracle, seed=seed,
     )
     return gauntlet._gate_backtest(ctx)
 
@@ -193,6 +194,17 @@ def _no_held_out_values(reason: str) -> None:
 
 def test_a_calibrated_model_with_skill_passes(tmp_path: pathlib.Path) -> None:
     assert _gate(tmp_path, _CALIBRATED) is None
+
+
+# OMNI-334: with the run's seeds reused on every episode, this exact model
+# drew the same 32 noise values for every week and failed 4 of these 12
+# runs, 3 of them on calibration. Margin 0 keeps the skill check lenient.
+@pytest.mark.parametrize("seed", range(1, 13))
+def test_an_exact_model_drawing_from_its_seed_alone_passes_at_every_run_seed(
+    tmp_path: pathlib.Path, seed: int,
+) -> None:
+    assert _gate(tmp_path, _CALIBRATED, seed=seed,
+                 skill=BacktestSkill(baseline="point", margin=0.0)) is None
 
 
 def test_an_overconfident_model_fails_as_miscalibrated(tmp_path: pathlib.Path) -> None:

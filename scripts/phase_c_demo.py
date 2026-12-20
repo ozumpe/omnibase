@@ -84,8 +84,7 @@ import random
 
 
 def forecast(n: int, seed: int = 0) -> float:
-    # Its own draw for every question: the gauntlet asks each with the same seeds.
-    return n + random.Random(f"{seed}/{n}").gauss(0.0, 1.0)
+    return n + random.Random(seed).gauss(0.0, 1.0)
 '''
 
 CLIMATOLOGY = f'''\
@@ -93,7 +92,7 @@ import random
 
 
 def forecast(n: int, seed: int = 0) -> float:
-    r = random.Random(f"{{seed}}/{{n}}")
+    r = random.Random(seed)
     return r.uniform(0.5, {QUESTIONS}.5) + r.gauss(0.0, 1.0)
 '''
 
