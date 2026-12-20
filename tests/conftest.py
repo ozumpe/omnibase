@@ -16,7 +16,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, MutableMapping
+from collections.abc import Iterator, Mapping, MutableMapping
 from typing import Any
 
 import pytest
@@ -315,21 +315,46 @@ def reset_org_actors() -> None:
             time.sleep(0.02)
 
 
-def reset_serve_apps() -> None:
-    """Delete any running Ray Serve applications without stopping Serve/Ray."""
-    ray = sys.modules.get("ray")
+class ServeResetError(RuntimeError):
+    """The shared Serve cluster could not be emptied before the next test."""
+
+
+def reset_serve_apps(*, modules: Mapping[str, Any] = sys.modules) -> None:
+    """Delete every Ray Serve application, leaving Serve and Ray running.
+
+    Nothing to do if Ray or Serve was never started (an unstarted Serve reports
+    no applications). Otherwise a status or delete failure, or an application
+    still listed after its delete, raises :class:`ServeResetError` with the
+    application's name and the original cause: the cluster is shared, so a
+    stale application would leak into the next module. Every application is
+    still tried before raising. Session-exit cleanup stays best-effort.
+    """
+    ray = modules.get("ray")
     if ray is None or not ray.is_initialized():
         return
-    serve = sys.modules.get("ray.serve")
+    serve = modules.get("ray.serve")
     if serve is None:
         return
     try:
         apps = list(serve.status().applications)
-    except Exception:
-        return
+    except Exception as exc:
+        raise ServeResetError(f"Serve status failed before reuse: {exc!r}") from exc
+    failed: tuple[str, Exception] | None = None
     for name in apps:
-        with contextlib.suppress(Exception):
+        try:
             serve.delete(name, _blocking=True)
+        except Exception as exc:
+            failed = failed or (name, exc)
+    if failed is not None:
+        name, exc = failed
+        raise ServeResetError(f"could not delete Serve application {name!r}: {exc!r}") from exc
+    try:
+        left = sorted(serve.status().applications)
+    except Exception as exc:
+        raise ServeResetError(f"Serve status failed after the reset: {exc!r}") from exc
+    if left:
+        raise ServeResetError("Serve applications still running after the reset: "
+                              + ", ".join(repr(n) for n in left))
 
 
 def ensure_ray_serve() -> None:

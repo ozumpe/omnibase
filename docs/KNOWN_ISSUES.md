@@ -43,11 +43,6 @@ None open.
   and runs serially, which should remove that cause if it is the one.
   Next time it fails, keep the assertion's `reason` before changing anything.
 
-- [OMNI-337] **L100** — `reset_serve_apps` in `tests/conftest.py` silently
-  ignores failures to list or delete Serve applications. A stale application
-  could affect the next module on the shared cluster. Fail setup if cleanup
-  cannot establish isolation. Found by inspection in `1254f21`.
-
 ## Won't fix
 
 - [OMNI-88] **M7 — The benchmark's false-accept rate at the margin is a few times the
@@ -100,6 +95,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-337] **L100** — `reset_serve_apps` in `tests/conftest.py` ignored failures to list or delete Serve applications, so a stale application could leak into the next module on the shared cluster; setup now fails with the application's name and the cause, and checks the cluster is empty before reuse
 - [OMNI-336] **L99** — `sis/scoring.py`'s `crps` subtracted adjacent samples before multiplying by the interval weight, overflowing to infinity on finite spans with a representable score (e.g. `[-1e308, 1e308]` at `1e308`); weighted spans now fall back to `weight * high - weight * low` only on overflow, preserving precision for nearby large values
 - [OMNI-309] **L97** — the viewer's `--trace` mode asked only autumn 2022 with the persistence predictor and drew every reading since 1990, a malformed fixture episode escaped as a raw `KeyError`; it now replays the trace's latest weeks (or `--from`/`--to`) with `--contract`'s predictor, and STAGED_DELIVERY/ENGINE_RULES caught up with the reviewer model, `self_reviewed`, config sections, PADD 5 utilisation and the FORBIDDEN list
 - [OMNI-306] **L94** — the Anthropic adapter sent `tools: []` and a `tool_choice` on a turn without tools, and its and Gemini's token counts sent `tools: []`; no tool fields go out now when there are no tools, as the contract says
