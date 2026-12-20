@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-316 (Phase C 5): the first stochastic contract, `ca_price_wholesale_dist`,
+  after Olaf's design: `ca_price_wholesale`'s held-out weeks and training split
+  answered with 32 seeded samples, CRPS skill against persistence plus the
+  training split's weekly changes (margin 10%), calibration within z = 3,
+  explained shocks weighted 3, a plausible-prices invariant, a supply-shock
+  bound (the median rises), its own holdout budget of 25 and a calibrated
+  stub. `runtime/ca_price_wholesale_dist.py` joins the SOFT targets.
 - OMNI-334 (H22): a stochastic backtest samples each episode with its own
   seeds, hashed from the run's seeds and the episode
   (`backtest.episode_seeds`); the incumbent gets the same set. Before, every

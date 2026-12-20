@@ -18,8 +18,10 @@
   the interface gate, proper scoring rules (`sis/scoring.py`) and the backtest
   gate's stochastic comparator (N seeded samples scored by CRPS) and its
   calibration check, distributional invariants and scenario bounds exist, shown
-  by `scripts/phase_c_demo.py` on a synthetic contract. A stochastic
-  reaction-model contract does not. E3–E5 and
+  by `scripts/phase_c_demo.py` on a synthetic contract. The first stochastic
+  contract, `ca_price_wholesale_dist` (OMNI-316), forecasts California's price
+  as a distribution; no candidate has passed it on the real held-out weeks
+  yet. E3–E5 and
   Phase G are not built.
 
 Read [`CLASS2_CONTRACT.md`](CLASS2_CONTRACT.md) first: this is its
@@ -243,7 +245,8 @@ Phase B's milestone runs with no credentials: `poetry run python scripts/phase_b
 (OMNI-199, [SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#the-phase-b-demo-omni-199)).
 Phase C's gates have a demo too, on a synthetic contract: `poetry run python
 scripts/phase_c_demo.py` (OMNI-317, [SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#the-phase-c-demo-omni-317));
-the milestone itself still needs a real reaction-model contract (OMNI-316).
+the milestone itself is `ca_price_wholesale_dist` (OMNI-316) passing or failing on its
+real held-out weeks.
 
 Rationale for the order: **sense → notice you're wrong → verify a fix → parallelise →
 swap live → integrate.** A and B are cheap and unlock the honest version of every later

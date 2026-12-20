@@ -689,6 +689,7 @@ touch the code a rule is about. History (what changed when) belongs in
     (the scenario generator's working copy, OMNI-34, D7),
     `runtime/ca_price_persistence.py` (OMNI-36's predictor, Class 2, absent
     until built), `runtime/ca_price_wholesale.py` (OMNI-163's, likewise),
+    `runtime/ca_price_wholesale_dist.py` (OMNI-316's, likewise),
     extendable via
     `policy.target_paths` / `SIS_TARGET_PATHS`. **Guardrail classification always
     wins** — and that ordering is now load-bearing rather than tidy, because the
