@@ -854,8 +854,8 @@ CA_PRICE_WHOLESALE, _WHOLESALE_PROBLEM = _promoted_wholesale()
 # control. Its skill baseline is persistence plus the training split's weekly
 # changes, so noise added to persistence does not beat it. The calibration band
 # is three standard errors, not two: 354 autocorrelated weeks move together.
-# Explained shock weeks (a spot jump, a US retail move, a stocks drop or a
-# refinery outage) weigh 3. Its holdout budget is its own (by contract name).
+# Explained shock weeks (a spot jump, a US retail move, or a stocks drop)
+# weigh 3. Its holdout budget is its own (by contract name).
 
 
 def ca_price_wholesale_dist(index: str = CA_PRICE_WHOLESALE_INDEX) -> FeatureContract:

@@ -129,7 +129,7 @@ def explaining_inputs(contract: str, training: TrainingSplit, *,
 
     Every series it shows, less the target, the target's parts and *licensed*.
     """
-    shown = {str(r.get("series")) for r in training.state.get("readings", [])}
+    shown = {str(r["series"]) for r in training.state.get("readings", []) if r.get("series")}
     left_out = {training.target, *PARTS.get(training.target, ()), *licensed}
     return tuple(sorted(shown - left_out))
 
@@ -162,14 +162,19 @@ def jumped(values: Values, thresholds: Mapping[str, float], week: datetime.datet
     """The inputs that moved past their threshold over the week forecast. Pure.
 
     The move is from the input's last value at or before *week* to its last
-    value after *week* and at or before *next_week*.
+    value after *week* and at or before *next_week*. A stale baseline more than
+    1.5 forecast periods earlier than *after* is skipped so multi-week drift is
+    never compared against a weekly shock threshold.
     """
     out = []
+    max_gap = (next_week - week) * 1.5
     for series, bar in sorted(thresholds.items()):
         points = values.get(series, {})
         before = _at_or_before(points, week)
         after = _at_or_before(points, next_week)
         if before is None or after is None or after[0] <= week:
+            continue
+        if max_gap > datetime.timedelta(0) and after[0] - before[0] > max_gap:
             continue
         if abs(after[1] - before[1]) > bar:
             out.append(series)
@@ -186,7 +191,7 @@ def futility_stopped(events: Iterable[EpisodicEvent], contract: str) -> bool:
     """Whether the futility stop has fired for *contract* since its last reset. Pure."""
     own = sorted((e for e in events if e.contract == contract
                   and e.outcome in (futility.FUTILE_STOPPED, futility.FUTILITY_RESET)),
-                 key=lambda e: e.ts)
+                 key=lambda e: datetime.datetime.fromisoformat(e.ts))
     return bool(own) and own[-1].outcome == futility.FUTILE_STOPPED
 
 
@@ -251,7 +256,12 @@ def write(path: pathlib.Path, entries: Iterable[Entry], *,
         if named:
             raise ValueError(f"{', '.join(named)}: licensed, never written to the worklist")
     held = {(e.contract, e.week) for e in read(path)}
-    new = [e for e in sorted(entries, key=lambda e: e.week) if (e.contract, e.week) not in held]
+    new: list[Entry] = []
+    for entry in sorted(entries, key=lambda e: e.week):
+        key = (entry.contract, entry.week)
+        if key not in held:
+            held.add(key)
+            new.append(entry)
     if new:
         path.parent.mkdir(parents=True, exist_ok=True)
         with path.open("a", encoding="utf-8") as fh:
@@ -320,8 +330,9 @@ def run(contract: str, training: TrainingSplit, *, store: EpisodicStore,
     entries = worklist(store.scored(), recorded_events(store, history_dir), contract=contract,
                        training=training, inputs=chosen, values=values, flags=flags,
                        licensed=licensed, q=q)
-    new = write(path, entries, licensed=licensed)
-    return Summary(contract, tuple(entries), new, public=training.target not in licensed)
+    public = training.target not in licensed
+    new = write(path, entries, licensed=licensed) if public else 0
+    return Summary(contract, tuple(entries), new, public=public)
 
 
 def describe(summary: Summary) -> str:

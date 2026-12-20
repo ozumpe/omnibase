@@ -23,12 +23,14 @@ from target import predict_next_week
 CA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
 US = "PET.EMM_EPMRR_PTE_NUS_DPG.W"
 SPOT = "PET.EER_EPMRR_PF4_Y05LA_DPG.D"
+STOCKS = "PET.WGTSTP51.W"
 MONDAY = datetime.date(2022, 9, 26)
 SEEDS = range(32)
 
 
-def _reading(series: str, day: datetime.date, value: float) -> dict:
-    return {"source": "eia", "series": series, "value": value, "unit": "Dollars per Gallon",
+def _reading(series: str, day: datetime.date, value: float,
+             unit: str = "Dollars per Gallon") -> dict:
+    return {"source": "eia", "series": series, "value": value, "unit": unit,
             "event_time": f"{day.isoformat()}T00:00:00-04:00",
             "known_at": f"{day.isoformat()}T23:00:00-04:00"}
 
@@ -40,6 +42,7 @@ def _state(*, retail: float = 4.50, spot: float = 2.70, jump: float = 0.0,
     days = [MONDAY - datetime.timedelta(days=n) for n in range(371)]
     readings = [_reading(CA, week, retail) for week in weeks]
     readings += [_reading(US, week, retail - 1.0) for week in weeks]
+    readings += [_reading(STOCKS, week, 30000.0, unit="Thousand Barrels") for week in weeks]
     if with_spot:
         recent = [day for day in days if day.weekday() < 5][:5]
         readings += [_reading(SPOT, day, spot + (jump if day in recent else 0.0))

@@ -16,16 +16,19 @@ deterministic contract stays as the control.
   errors (z = 3): the weeks are autocorrelated.
 - **Shocks:** a held-out week that moved more than the training split's 90th
   percentile weekly move ($0.121) is a shock; it weighs 3 when `shock_context`
-  says a known input moved (LA spot five-day mean by more than $0.15, US retail
-  by more than $0.08, PADD 5 stocks down more than 3%, or a refinery-outage
-  flag), otherwise 1 and counted as likely missing input (OMNI-320).
+  says a known input moved strictly past its cutoff (LA spot five-day mean by
+  more than $0.15, US retail by more than $0.08, or PADD 5 stocks down more
+  than 3%), otherwise 1 and counted as likely missing input (OMNI-320). The
+  OMNI-227 refinery-outage flag is training-only context and is not read by
+  this gate.
 - **Refute-only checks (D4):** `plausible_prices` (every sample in $0.50 to
   $15.00), and the `supply_shock` scenario bound: after the LA spot price
   jumps, the median forecast must rise. A wider interval after a shock is left
   for a second version.
 - **Holdout budget:** 25 judgements, its own (the budget is per contract).
 - **Stub:** `runtime/candidates/ca_price_wholesale_dist.py`, the
-  `ca_price_wholesale` stub's forecast plus Student-t noise.
+  `ca_price_wholesale` stub's forecast plus Student-t noise scaled from the
+  public training split's weekly persistence errors (`training.json`).
 
 To see the contract judge the stub on the real held-out weeks (needs the
 private fixtures; it spends no holdout budget, which only the loop counts):

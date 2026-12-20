@@ -22,23 +22,22 @@ Scenarios and invariants only refute (D4).
 """
 
 import datetime
+import math
 import random
+from decimal import Decimal
 from typing import Any
 
 CALIFORNIA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
 US = "PET.EMM_EPMRR_PTE_NUS_DPG.W"
 SPOT = "PET.EER_EPMRR_PF4_Y05LA_DPG.D"
 PADD5_STOCKS = "PET.WGTSTP51.W"
-REFINERY_OUTAGE = "events.padd5_refinery_outage.W"
 # California's plausible range as the EIA sensor declares it ($/gal).
 LOW, HIGH = 0.5, 15.0
-# What explains a shock (Olaf, 2026-12-19): the LA spot price's five-day mean
-# moved by more than this ($/gal), the US retail price by more than this in a
-# week ($/gal), PADD 5 stocks fell by more than this share in a week, or a
-# refinery-outage flag (OMNI-227) is up.
-SPOT_JUMP = 0.15
-US_MOVE = 0.08
-STOCKS_DROP = 0.03
+# Compare published decimal prices exactly at the strict cutoffs. The
+# wholesale fixture has no event trace; OMNI-227 outage flags are training-only.
+SPOT_JUMP = Decimal("0.15")
+US_MOVE = Decimal("0.08")
+STOCKS_DROP = Decimal("0.03")
 DAYS = 5
 
 # California's week-on-week changes in the training split
@@ -59,11 +58,29 @@ def _day(record: dict[str, Any]) -> datetime.date:
     return datetime.datetime.fromisoformat(str(record["event_time"])).date()
 
 
+def _known(record: dict[str, Any]) -> datetime.datetime | None:
+    raw = record.get("known_at")
+    return datetime.datetime.fromisoformat(str(raw)) if raw is not None else None
+
+
 def _series(state: dict[str, Any], series: str) -> list[float]:
-    """*series*' values in *state*, oldest first."""
-    rows = sorted((_day(r), float(r["value"])) for r in state["readings"]
-                  if r["series"] == series)
-    return [value for _, value in rows]
+    """*series*' latest vintage per day in *state*, oldest first."""
+    by_day: dict[datetime.date, tuple[datetime.datetime | None, float]] = {}
+    for r in state["readings"]:
+        if r.get("series") != series:
+            continue
+        raw = r.get("value")
+        if isinstance(raw, bool) or not isinstance(raw, int | float):
+            continue
+        value = float(raw)
+        if not math.isfinite(value):
+            continue
+        day = _day(r)
+        known = _known(r)
+        prev = by_day.get(day)
+        if prev is None or prev[0] is None or (known is not None and known >= prev[0]):
+            by_day[day] = (known, value)
+    return [value for _, (_, value) in sorted(by_day.items())]
 
 
 def _latest(state: dict[str, Any]) -> float:
@@ -83,44 +100,44 @@ def _spot_jump(state: dict[str, Any]) -> bool:
     spot = _series(state, SPOT)
     if len(spot) < 2 * DAYS:
         return False
-    now = sum(spot[-DAYS:]) / DAYS
-    before = sum(spot[-2 * DAYS:-DAYS]) / DAYS
-    return abs(now - before) > SPOT_JUMP
+    recent = [Decimal(str(price)) for price in spot[-2 * DAYS:]]
+    change = sum(recent[DAYS:], Decimal(0)) - sum(recent[:DAYS], Decimal(0))
+    return abs(change) > DAYS * SPOT_JUMP
 
 
 def _us_move(state: dict[str, Any]) -> bool:
     us = _series(state, US)
-    return len(us) >= 2 and abs(us[-1] - us[-2]) > US_MOVE
+    return len(us) >= 2 and abs(Decimal(str(us[-1])) - Decimal(str(us[-2]))) > US_MOVE
 
 
 def _stocks_drop(state: dict[str, Any]) -> bool:
     stocks = _series(state, PADD5_STOCKS)
     if len(stocks) < 2 or stocks[-2] <= 0:
         return False
-    return (stocks[-1] - stocks[-2]) / stocks[-2] < -STOCKS_DROP
-
-
-def _outage(state: dict[str, Any]) -> bool:
-    flags = _series(state, REFINERY_OUTAGE)
-    return bool(flags) and flags[-1] >= 1.0
+    previous, current = (Decimal(str(value)) for value in stocks[-2:])
+    return previous - current > previous * STOCKS_DROP
 
 
 def shock_context(state: dict[str, Any]) -> dict[str, Any]:
     """The week's previous price and whether a known input moved with it (OMNI-320)."""
     return {"previous": _latest(state),
-            "explained": _spot_jump(state) or _us_move(state) or _stocks_drop(state)
-            or _outage(state)}
+            "explained": _spot_jump(state) or _us_move(state) or _stocks_drop(state)}
 
 
 def plausible_prices(args: tuple[Any, ...], samples: list[float]) -> bool:
-    """Every sampled forecast is a price in California's plausible range."""
+    """Every sampled forecast is a finite price in California's plausible range."""
     del args
-    return all(LOW <= float(s) <= HIGH for s in samples)
+    return bool(samples) and all(
+        isinstance(s, int | float) and not isinstance(s, bool)
+        and math.isfinite(float(s)) and LOW <= float(s) <= HIGH
+        for s in samples
+    )
 
 
-def _reading(series: str, day: datetime.date, value: float) -> dict[str, Any]:
+def _reading(series: str, day: datetime.date, value: float,
+             unit: str = "Dollars per Gallon") -> dict[str, Any]:
     return {"source": "eia", "series": series, "value": round(value, 3),
-            "unit": "Dollars per Gallon", "event_time": f"{day.isoformat()}T00:00:00-04:00",
+            "unit": unit, "event_time": f"{day.isoformat()}T00:00:00-04:00",
             "known_at": f"{day.isoformat()}T23:00:00-04:00"}
 
 
@@ -132,6 +149,8 @@ def _market(retail: float, spot: float, jump: float) -> dict[str, Any]:
     recent = [day for day in days if day.weekday() < 5][:DAYS]
     readings = [_reading(CALIFORNIA, week, retail) for week in weeks]
     readings += [_reading(US, week, retail - 1.0) for week in weeks]
+    readings += [_reading(PADD5_STOCKS, week, 30000.0, unit="Thousand Barrels")
+                 for week in weeks]
     readings += [_reading(SPOT, day, spot + (jump if day in recent else 0.0))
                  for day in days if day.weekday() < 5]
     return {"as_of": "2022-09-29T17:00:00-04:00", "readings": readings, "absent": []}

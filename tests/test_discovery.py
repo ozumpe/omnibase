@@ -10,7 +10,7 @@ import pathlib
 
 import pytest
 
-from sis import discovery, futility
+from sis import discovery, futility, policy
 from sis.adapters_real import EIA_RULES
 from sis.backtest import TrainingSplit
 from sis.episodic import EpisodicEvent, JsonlEpisodicStore, ScoredWeek
@@ -107,6 +107,12 @@ def test_an_ordinary_input_move_explains_nothing() -> None:
     assert not entries[W2.isoformat()].explained
 
 
+def test_a_stale_input_baseline_does_not_explain_a_miss() -> None:
+    values = {STOCKS: {W2 - 4 * WEEK: 20000.0, W2 + WEEK: 25000.0}}
+    entries = {e.week: e for e in _build(_three_rows(), values=values)}
+    assert not entries[W2.isoformat()].explained
+
+
 def test_a_flag_outside_the_forecast_week_explains_nothing() -> None:
     entries = {e.week: e for e in _build(_three_rows(), flags={W1 - WEEK: 1.0, W2 + WEEK: 0.0})}
     assert not entries[W1.isoformat()].explained
@@ -172,6 +178,14 @@ def test_a_reset_or_another_contracts_stop_adds_nothing() -> None:
     assert _build(rows, flags={}, events=[_stopped("other")]) == []
 
 
+def test_futility_stopped_orders_mixed_timezone_offsets_chronologically() -> None:
+    # 10:00+02:00 is 08:00 UTC, earlier than 09:00+00:00 even though "10" > "09".
+    stop = _stopped(ts="2026-12-02T10:00:00+02:00")
+    reset = EpisodicEvent(cycle_id="reset", ts="2026-12-02T09:00:00+00:00",
+                          outcome=futility.FUTILITY_RESET, contract=CONTRACT)
+    assert not discovery.futility_stopped([stop, reset], CONTRACT)
+
+
 def test_a_licensed_series_never_explains_nor_reaches_the_file(tmp_path: pathlib.Path) -> None:
     licensed = sorted(EIA_RULES.licensed)
     assert licensed, "EIA_RULES declares the LA spot price licensed"
@@ -200,6 +214,46 @@ def test_write_is_idempotent(tmp_path: pathlib.Path) -> None:
     assert set(rows[0]) == {"contract", "week", "next_week", "error", "threshold",
                             "explained", "explained_by", "sources"}
     assert discovery.read(path) == sorted(entries, key=lambda e: e.week)
+
+
+def test_write_deduplicates_duplicate_entries_in_the_same_batch(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "worklist.jsonl"
+    entry = _build(_three_rows())[0]
+    assert discovery.write(path, [entry, entry]) == 1
+    assert len(discovery.read(path)) == 1
+
+
+def test_run_does_not_write_worklist_for_a_licensed_target(tmp_path: pathlib.Path) -> None:
+    licensed = sorted(EIA_RULES.licensed)
+    assert licensed
+    spot = licensed[0]
+    training = dataclasses.replace(
+        _training(),
+        target=spot,
+        state={
+            **_training().state,
+            "readings": [
+                {**r, "series": spot} if r["series"] == TARGET else r
+                for r in _training().state["readings"]
+            ],
+        },
+    )
+    store = JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    store.append_scored([dataclasses.replace(r, target=spot) for r in _three_rows()])
+    path = tmp_path / "worklist.jsonl"
+    summary = discovery.run(CONTRACT, training, store=store, history_dir=tmp_path / "h",
+                            eia_trace=tmp_path / "missing.jsonl",
+                            events_trace=tmp_path / "missing_events.jsonl", path=path,
+                            inputs=(STOCKS,))
+    assert summary.listed == 2
+    assert not summary.public
+    assert summary.new == 0
+    assert not path.exists()
+    assert W2.date().isoformat() not in discovery.describe(summary)
+
+
+def test_discovery_module_is_strict_tier() -> None:
+    assert policy.classify("sis/discovery.py") is policy.ChangeTier.STRICT
 
 
 def test_the_module_reads_local_files_only() -> None:

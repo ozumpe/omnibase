@@ -18,6 +18,7 @@ import json
 import math
 import pathlib
 import random
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -135,9 +136,12 @@ def _steady(monday: datetime.date = datetime.date(2022, 9, 26), *, spot_jump: fl
 @pytest.mark.parametrize(("changes", "explained"), [
     ({}, False),
     ({"spot_jump": 0.20}, True), ({"spot_jump": -0.20}, True), ({"spot_jump": 0.10}, False),
+    ({"spot_jump": 0.15}, False), ({"spot_jump": 0.151}, True), ({"spot_jump": -0.151}, True),
     ({"us_move": 0.10}, True), ({"us_move": 0.05}, False),
+    ({"us_move": 0.08}, False), ({"us_move": 0.081}, True), ({"us_move": -0.081}, True),
     ({"stocks_drop": 0.05}, True), ({"stocks_drop": 0.02}, False),
-    ({"outage": True}, True),
+    ({"stocks_drop": 0.03}, False), ({"stocks_drop": 0.031}, True),
+    ({"outage": True}, False),
 ])
 def test_shock_context_names_the_inputs_that_explain_a_shock(
     changes: dict[str, Any], explained: bool,
@@ -145,6 +149,44 @@ def test_shock_context_names_the_inputs_that_explain_a_shock(
     oracle = _load(ORACLE, "dist_oracle")
     context = oracle.shock_context(_steady(**changes))
     assert context == {"previous": 4.5, "explained": explained}
+
+
+def test_shock_context_and_stub_deduplicate_revisions_by_event_time() -> None:
+    oracle = _load(ORACLE, "dist_oracle")
+    stub = _load(STUB, "dist_stub")
+    monday = datetime.date(2022, 9, 26)
+    state = _steady(monday)
+    # An older vintage for the same day must not displace the latest vintage or look like a move.
+    stale_us = {**_reading(US, monday, 5.0), "known_at": f"{monday.isoformat()}T10:00:00-04:00"}
+    stale_ca = {**_reading(CA, monday, 9.0), "known_at": f"{monday.isoformat()}T10:00:00-04:00"}
+    state["readings"] = [stale_us, stale_ca, *state["readings"]]
+    assert oracle.shock_context(state) == {"previous": 4.5, "explained": False}
+    assert stub._point(state) == pytest.approx(4.5)
+    # A newer vintage for the same day overrides the older one.
+    revised_us = {**_reading(US, monday, 3.70), "known_at": "2022-09-27T12:00:00-04:00"}
+    state["readings"] = [*state["readings"], revised_us]
+    assert oracle.shock_context(state) == {"previous": 4.5, "explained": True}
+
+
+def test_stub_spread_uses_only_training_persistence_errors() -> None:
+    oracle = _load(ORACLE, "dist_oracle")
+    stub = _load(STUB, "dist_stub")
+    expected_mae = sum(abs(c) for c in oracle.TRAINING_CHANGES) / len(oracle.TRAINING_CHANGES)
+    assert stub.TRAINING_MAE == pytest.approx(expected_mae)
+    assert stub.SCALE == pytest.approx(expected_mae / (2 * math.sqrt(3) / math.pi))
+
+
+def test_stub_clamps_extreme_student_t_tails_to_plausible_range(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    oracle = _load(ORACLE, "dist_oracle")
+    stub = _load(STUB, "dist_stub")
+    state = _steady()
+    for extreme in (-1_000.0, 1_000.0):
+        monkeypatch.setattr(stub, "_student_t", lambda rng, df=3, x=extreme: x)
+        sample = stub.predict_next_week(state, seed=1)
+        assert oracle.plausible_prices((), [sample])
+        assert sample == (stub.LOW if extreme < 0 else stub.HIGH)
 
 
 def test_the_baseline_is_persistence_plus_the_training_changes() -> None:
@@ -158,11 +200,18 @@ def test_plausible_prices_and_the_supply_shock_scenario() -> None:
     oracle = _load(ORACLE, "dist_oracle")
     assert oracle.plausible_prices((), [0.5, 4.0, 15.0])
     assert not oracle.plausible_prices((), [4.0, 16.0])
+    assert not oracle.plausible_prices((), [])
+    assert not oracle.plausible_prices((), [float("nan")])
+    assert not oracle.plausible_prices((), [float("inf")])
+    assert not oracle.plausible_prices((), [True])
     assert oracle.supply_shock(3) == oracle.supply_shock(3)
     cases = oracle.supply_shock(3)
     spot = [[r["value"] for r in cases[k][0]["readings"] if r["series"] == SPOT]
             for k in ("before", "after")]
     assert max(spot[1]) > max(spot[0])
+    for key in ("before", "after"):
+        series_present = {r["series"] for r in cases[key][0]["readings"]}
+        assert {CA, US, SPOT, STOCKS} <= series_present
 
 
 # --- the gauntlet on a synthetic private fixture ------------------------------
@@ -188,14 +237,20 @@ def _market(monday: datetime.date) -> dict[str, Any]:
 @pytest.fixture(scope="module")
 def index(tmp_path_factory: pytest.TempPathFactory) -> str:
     """30 private weeks whose outcome is the stub's point forecast plus its own noise."""
-    root = tmp_path_factory.mktemp("dist")
     stub = _load(STUB, "dist_stub")
+    return _write_index(tmp_path_factory.mktemp("dist"),
+                        lambda state, rng: stub._point(state) + stub.SCALE * stub._student_t(rng))
+
+
+def _write_index(
+    root: pathlib.Path, outcome: Callable[[dict[str, Any], random.Random], float],
+) -> str:
     rng = random.Random(316)
     episodes = []
     for n in range(_QUESTIONS):
         monday = datetime.date(2022, 1, 3) + datetime.timedelta(weeks=n)
         state = _market(monday)
-        answer = stub._point(state) + stub.SCALE * stub._student_t(rng)
+        answer = outcome(state, rng)
         name = monday.isoformat()
         files = {"fixture": json.dumps({"schema": FIXTURE_SCHEMA, "event_time": state["as_of"],
                                         "args": [state]}),
@@ -240,6 +295,19 @@ def test_a_copy_of_the_baseline_is_refuted_and_never_passes(index: str) -> None:
 
 def test_a_narrow_stub_fails_on_calibration(index: str) -> None:
     narrow = STUB.read_text(encoding="utf-8").replace(
-        "SCALE = 0.051 /", "SCALE = 0.051 / 20 /")
+        "SCALE = TRAINING_MAE /", "SCALE = TRAINING_MAE / 20 /")
     result = gauntlet.validate(narrow, contract=ca_price_wholesale_dist(index), seed=316)
     assert not result.passed and "not calibrated" in result.reason, result.reason
+
+
+def test_stub_passes_on_an_independent_synthetic_market(tmp_path: pathlib.Path) -> None:
+    """Retail closes a quarter of the gap to spot + fixed margin each week; Gaussian noise."""
+    def outcome(state: dict[str, Any], rng: random.Random) -> float:
+        readings = state["readings"]  # _market emits newest first for each series
+        price = next(r["value"] for r in readings if r["series"] == CA)
+        spot = next(r["value"] for r in readings if r["series"] == SPOT)
+        return float(price + 0.25 * (spot + 1.9 - price) + rng.gauss(0, 0.06))
+
+    spec = ca_price_wholesale_dist(_write_index(tmp_path, outcome))
+    result = gauntlet.validate(STUB.read_text(encoding="utf-8"), contract=spec, seed=316)
+    assert result.passed, result.reason
