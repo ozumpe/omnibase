@@ -423,21 +423,26 @@ def attainable_coverage(samples: int, level: float) -> float:
     lv = _finite(level, "a level")
     if not 0.0 < lv < 1.0:
         raise ValueError(f"calibration level must be in (0, 1), got {lv!r}")
-    mid = samples / 2.0
-    span = (lv / 2.0) * (samples + 1)
-    lo = max(0, min(samples + 1, math.floor(mid - span) - 1))
-    while lo <= samples and not _in_central_interval((lo + 0.5) / (samples + 1), lv):
-        lo += 1
-    while lo > 0 and _in_central_interval((lo - 0.5) / (samples + 1), lv):
-        lo -= 1
-    hi = max(-1, min(samples, math.ceil(mid + span) + 1))
-    while hi >= 0 and not _in_central_interval((hi + 0.5) / (samples + 1), lv):
-        hi -= 1
-    while hi < samples and _in_central_interval((hi + 1.5) / (samples + 1), lv):
-        hi += 1
-    if lo > hi:
-        return 0.0
-    return (hi - lo + 1) / (samples + 1)
+    if samples >= 1 << 53:
+        return lv
+    denom = samples + 1
+    left_end = samples // 2 + 1
+    right_start = (samples + 1) // 2
+    lo, lo_r = 0, left_end
+    while lo < lo_r:
+        m = (lo + lo_r) // 2
+        if _in_central_interval((m + 0.5) / denom, lv):
+            lo_r = m
+        else:
+            lo = m + 1
+    hi_excl, hi_r = right_start, denom
+    while hi_excl < hi_r:
+        m = (hi_excl + hi_r) // 2
+        if _in_central_interval((m + 0.5) / denom, lv):
+            hi_excl = m + 1
+        else:
+            hi_r = m
+    return (hi_excl - lo) / denom
 
 
 def pit(samples: Sequence[float], outcome: float) -> float:

@@ -157,7 +157,9 @@ def check_stochastic(spec: Contract, *, contract: str) -> None:
     for level in spec.calibration.levels:
         coverage = attainable_coverage(spec.sampled_runs, level)
         if coverage >= 1.0:
-            need = math.floor(level / (1.0 - level)) + 1
+            need = max(1, math.floor(level / (1.0 - level)))
+            while attainable_coverage(need, level) >= 1.0:
+                need += 1
             raise ValueError(
                 f"contract {contract!r}: sampled_runs={spec.sampled_runs} cannot resolve "
                 f"calibration level {level:g} (need at least {need} samples so an outcome "

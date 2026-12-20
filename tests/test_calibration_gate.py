@@ -99,6 +99,8 @@ def test_attainable_coverage_matches_discrete_rank_count() -> None:
     assert attainable_coverage(32, 0.9) == pytest.approx(29 / 33)
     assert attainable_coverage(9, 0.9) == 1.0
     assert attainable_coverage(11, 0.05) == 0.0
+    assert attainable_coverage(1 << 60, 0.9) == 0.9
+    assert attainable_coverage(10**309, 0.9) == 0.9
     for bad in (0, -3, True, 10.0):
         with pytest.raises(ValueError, match="samples"):
             attainable_coverage(bad, 0.9)  # type: ignore[arg-type]
@@ -250,6 +252,10 @@ def test_sampled_runs_too_small_to_resolve_a_calibration_level_is_refused(
     with pytest.raises(ValueError, match="cannot resolve calibration level"):
         _spec(tmp_path, sampled_runs=11, calibration=CalibrationCheck(levels=(0.05,)))
     assert _spec(tmp_path, sampled_runs=10, calibration=CalibrationCheck(levels=(0.05,)))
+    # IEEE 754 rounding of 0.95 / (1 - 0.95) is 18.9999..., so need must report 20, not 19.
+    with pytest.raises(ValueError, match="need at least 20 samples"):
+        _spec(tmp_path, sampled_runs=19, calibration=CalibrationCheck(levels=(0.95,)))
+    assert _spec(tmp_path, sampled_runs=20, calibration=CalibrationCheck(levels=(0.95,)))
 
 
 # --- the gate -------------------------------------------------------------
