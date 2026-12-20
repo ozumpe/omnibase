@@ -1145,7 +1145,8 @@ def _stochastic_script(
             # direction are said, never a coverage (M31).
             judged = scoring.calibration(pits, scoring.CalibrationCheck(
                 levels=tuple(calibration["levels"]), z=calibration["z"],
-                min_questions=calibration["min_questions"]))
+                min_questions=calibration["min_questions"]),
+                samples=len(seeds))
             if judged.verdict is scoring.CalibrationVerdict.TOO_FEW:
                 print("TOOFEWTOCALIBRATE", json.dumps({{"episodes": judged.questions}}))
                 sys.exit({EXIT_TOO_FEW_TO_CALIBRATE})

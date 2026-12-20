@@ -50,7 +50,7 @@ from sis.backtest import (
 from sis.invariant import DEFAULT_INVARIANT_EXAMPLES, Invariant, ScenarioBound
 from sis.paths import PROJECT_ROOT
 from sis.scoring import MIN_QUESTIONS as MIN_STOCHASTIC_HOLDOUT
-from sis.scoring import CalibrationCheck
+from sis.scoring import CalibrationCheck, attainable_coverage
 from sis.slo import DomainSLO
 
 
@@ -155,12 +155,20 @@ def check_stochastic(spec: Contract, *, contract: str) -> None:
                          f"{spec.calibration.min_questions} held-out episodes, got "
                          f"{len(held)}; with fewer it would pass by chance")
     for level in spec.calibration.levels:
-        if abs(0.5 / (spec.sampled_runs + 1) - 0.5) <= level / 2.0:
-            need = math.floor(level / (1.0 - level)) + 1
+        coverage = attainable_coverage(spec.sampled_runs, level)
+        if coverage >= 1.0:
+            need = max(1, math.floor(level / (1.0 - level)))
+            while attainable_coverage(need, level) >= 1.0:
+                need += 1
             raise ValueError(
                 f"contract {contract!r}: sampled_runs={spec.sampled_runs} cannot resolve "
                 f"calibration level {level:g} (need at least {need} samples so an outcome "
                 "outside all samples falls outside that central interval)"
+            )
+        if coverage <= 0.0:
+            raise ValueError(
+                f"contract {contract!r}: sampled_runs={spec.sampled_runs} cannot resolve "
+                f"calibration level {level:g} (no rank falls inside that central interval)"
             )
 
 

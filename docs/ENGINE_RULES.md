@@ -444,13 +444,16 @@ touch the code a rule is about. History (what changed when) belongs in
     calibrated without skill is an always-climatology model, skilled without
     calibration is over-confident, so both are checked, calibration first. For
     each held-out episode the outcome's rank among the samples gives a PIT
-    (`scoring.pit`); the share inside each central interval (contract field
-    `calibration`, a `scoring.CalibrationCheck`: levels 0.5 and 0.9, band
-    `z * sqrt(level * (1 - level) / n)` with z = 2) must lie in its band, or the
-    candidate is rejected as over- or under-confident, naming the level, never a
-    coverage. A stochastic contract with held-out episodes must name a skill
-    check and hold at least `calibration.min_questions` (default 20, floor 5) of
-    them, or it is refused at declaration: with fewer, a band passes by chance.
+    (`scoring.pit`, deterministic mid-rank on ties); the share inside each
+    central interval (contract field `calibration`, a `scoring.CalibrationCheck`:
+    levels 0.5 and 0.9, band `z * sqrt(p * (1 - p) / n)` with z = 2 around the
+    discrete rank grid's `scoring.attainable_coverage(sampled_runs, level)` —
+    OMNI-335) must lie in its band, or the candidate is rejected as over- or
+    under-confident, naming the level, never a coverage. A stochastic contract
+    with held-out episodes must name a skill check, hold at least
+    `calibration.min_questions` (default 20, floor 5) of them, and use a
+    `sampled_runs` whose attainable coverage lies strictly in `(0, 1)` for every
+    declared level, or it is refused at declaration.
   - **Shock weeks a known input explains count more** (OMNI-320, Phase C 5a;
     Olaf's decision of 2026-12-19). A stochastic `FeatureContract` may set
     `shocks` (`backtest.ShockWeighting`: an oracle `context` function, a
