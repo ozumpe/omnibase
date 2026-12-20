@@ -88,12 +88,13 @@ def test_defaults_are_conservative() -> None:
 
 def test_attainable_coverage_matches_discrete_rank_count() -> None:
     for samples in (1, 5, 9, 10, 11, 15, 19, 32, 64):
-        for level in (0.05, 0.25, 0.5, 0.8, 0.9, 0.95):
+        for percent in (5, 10, 25, 50, 80, 85, 90, 95):
+            # Count ranks exactly, independent of floating-point PIT rounding.
             expected = sum(
                 1 for r in range(samples + 1)
-                if abs((r + 0.5) / (samples + 1) - 0.5) <= level / 2.0
+                if 100 * abs(2 * r - samples) <= percent * (samples + 1)
             ) / (samples + 1)
-            assert attainable_coverage(samples, level) == expected
+            assert attainable_coverage(samples, percent / 100) == expected
     assert attainable_coverage(10, 0.9) == pytest.approx(9 / 11)
     assert attainable_coverage(32, 0.9) == pytest.approx(29 / 33)
     assert attainable_coverage(9, 0.9) == 1.0
@@ -101,6 +102,17 @@ def test_attainable_coverage_matches_discrete_rank_count() -> None:
     for bad in (0, -3, True, 10.0):
         with pytest.raises(ValueError, match="samples"):
             attainable_coverage(bad, 0.9)  # type: ignore[arg-type]
+
+
+def test_mirrored_ranks_on_interval_boundaries_get_the_same_verdict() -> None:
+    # The 85% interval includes both 0.075 and 0.925 (18 of 20 ranks).
+    check = CalibrationCheck(levels=(0.85,))
+    draws = list(range(19))
+    ranks = [1] * 15 + [9] * 70 + [0] * 15
+    for side in (ranks, [19 - r for r in ranks]):
+        pits = [pit(draws, r - 0.5) for r in side]
+        assert calibration(pits, check, samples=19).verdict is CalibrationVerdict.CALIBRATED
+    assert attainable_coverage(19, 0.85) == 18 / 20
 
 
 def test_uniform_discrete_ranks_at_finite_sample_counts_are_calibrated() -> None:

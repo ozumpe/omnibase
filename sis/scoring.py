@@ -404,7 +404,9 @@ class Calibration:
 
 
 def _in_central_interval(u: float, level: float) -> bool:
-    return abs(u - 0.5) <= level / 2.0
+    # Allow one unit in the last place at the midpoint for rounding the PIT
+    # and half-width, so both ends of the closed interval are included.
+    return abs(u - 0.5) <= level / 2.0 + math.ulp(0.5)
 
 
 def attainable_coverage(samples: int, level: float) -> float:
