@@ -114,10 +114,10 @@ main { max-width: 80rem; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1
 .city.hot .halo, .city:focus .halo { fill: var(--sky); opacity: 1; }
 .tip { position: absolute; pointer-events: none; background: #0f172a; color: var(--fg); border: 1px solid var(--line-2); border-radius: .5rem; padding: .45rem .65rem; font-size: .8rem; line-height: 1.35; box-shadow: 0 8px 20px rgba(0, 0, 0, .45); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .tip b { color: #fff; }
-.map-controls { display: flex; align-items: center; gap: .75rem; flex: 1 1 22rem; }
+.map-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .75rem; flex: 1 1 22rem; min-width: 0; }
 .map-controls button { border: 1px solid rgba(14, 165, 233, .4); background: rgba(14, 165, 233, .2); color: #bae6fd; border-radius: .5rem; width: 2.5rem; height: 2.5rem; cursor: pointer; font-size: .85rem; }
 .map-controls button:hover { border-color: var(--sky); }
-.map-controls input { flex: 1; accent-color: #0ea5e9; }
+.map-controls input { flex: 1 1 8rem; min-width: 0; accent-color: #0ea5e9; }
 .week-label { font-size: .75rem; color: var(--sky); white-space: nowrap; border: 1px solid var(--line-2); background: #1e293b; padding: .3rem .55rem; border-radius: .4rem; }
 .map-legend { margin-top: .6rem; border-top: 1px solid rgba(30, 41, 59, .8); padding-top: .6rem; }
 .ramp { height: 10px; border-radius: 5px; }

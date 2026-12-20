@@ -50,6 +50,10 @@ jobs:
         run: |
           poetry install --no-interaction --with real
           poetry run python scripts/export_price_map.py --max-age-days 15
+      # OMNI-333: Pages caches CSS/JS for ten minutes; a content-hash stamp on
+      # each reference stops new HTML pairing with an old stylesheet.
+      - name: Stamp CSS and JS with their content hashes
+        run: poetry run python scripts/stamp_assets.py site
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v4
         with:
