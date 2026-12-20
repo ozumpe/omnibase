@@ -421,7 +421,10 @@ touch the code a rule is about. History (what changed when) belongs in
     Phase C 2). With `determinism: stochastic` the gate batches `sampled_runs`
     calls (a contract field, default 32) per episode in the candidate's worker,
     each call receiving its own copy of the arguments; the seeds are drawn from
-    the validation's seed (`backtest.sample_seeds`), which a rejection reports.
+    the validation's seed (`backtest.sample_seeds`), which a rejection reports,
+    and each episode gets its own set hashed from them and the episode
+    (`backtest.episode_seeds`, OMNI-334), so a model drawing from its seed
+    alone shows independent noise on every question.
     Every sample must be a finite number; re-asking a middle seed and the first
     seed must give the same samples, or the candidate is rejected as not
     reproducible; a candidate whose held-out samples never vary is rejected as
@@ -432,7 +435,7 @@ touch the code a rule is about. History (what changed when) belongs in
     sequence of samples), and `scoring.paired_comparison` must accept the
     candidate at the skill's margin (unmeasurable baseline comparisons fail as
     harness faults, not candidate rejections); on a retrain the incumbent is
-    asked with the same seeds and must lose at margin 0, a tie losing. Failures
+    asked with the episode's same seeds and must lose at margin 0, a tie losing. Failures
     of the incumbent and rejections behave as above. A deterministic contract
     runs the script it ran before, byte for byte
     (`tests/test_stochastic_backtest.py`), and the validation is still one

@@ -26,6 +26,7 @@ from sis.backtest import (
     BacktestSkill,
     Split,
     build_script,
+    episode_seeds,
     sample_seeds,
 )
 from sis.contract import ROMAN, Determinism, OptimizationContract, default_contract
@@ -155,6 +156,23 @@ def test_seeds_are_distinct_and_reproducible_from_the_runs_seed() -> None:
 def test_seeds_refuse_too_few_runs() -> None:
     with pytest.raises(ValueError):
         sample_seeds(7, MIN_SAMPLED_RUNS - 1)
+
+
+# OMNI-334: every episode was sampled with the run's same seeds, so a model
+# drawing from its seed alone showed the same noise on every question.
+def test_each_episode_gets_its_own_reproducible_seeds() -> None:
+    seeds = sample_seeds(7, 32)
+    weeks = [episode_seeds(seeds, f"2022-08-0{n}", "holdout") for n in range(2, 10)]
+    assert all(len(w) == len(set(w)) == 32 for w in weeks)
+    assert all(type(s) is int and 0 <= s < 2**31 for w in weeks for s in w)
+    assert len({s for w in weeks for s in w}) == 8 * 32
+    assert episode_seeds(seeds, "2022-08-02", "holdout") == weeks[0]
+    assert episode_seeds(seeds, "2022-08-02", "train") != weeks[0]
+    assert episode_seeds(sample_seeds(8, 32), "2022-08-02", "holdout") != weeks[0]
+
+
+def test_an_episode_seed_collision_is_stepped_past() -> None:
+    assert len(set(episode_seeds([5, 5, 5], "week", "holdout"))) == 3
 
 
 # --- deterministic contracts take exactly the old path -------------------

@@ -261,7 +261,8 @@ def test_sampled_runs_too_small_to_resolve_a_calibration_level_is_refused(
 # --- the gate -------------------------------------------------------------
 
 
-def _gate(tmp_path: pathlib.Path, candidate: str, **changes: Any) -> gauntlet.Result | None:
+def _gate(tmp_path: pathlib.Path, candidate: str, *, seed: int = 11,
+          **changes: Any) -> gauntlet.Result | None:
     spec = _spec(tmp_path, **changes)
     target = tmp_path / "target.py"
     target.write_text(candidate, encoding="utf-8")
@@ -271,7 +272,7 @@ def _gate(tmp_path: pathlib.Path, candidate: str, **changes: Any) -> gauntlet.Re
     ctx = gauntlet._GateContext(
         contract=spec, code_str=candidate, tmp=tmp_path, tmpdir=str(tmp_path),
         env=gauntlet._sandbox_env(home=str(tmp_path), pythonpath=str(tmp_path)),
-        candidate=target, oracle=oracle, seed=11,
+        candidate=target, oracle=oracle, seed=seed,
     )
     return gauntlet._gate_backtest(ctx)
 
@@ -286,6 +287,17 @@ def test_a_calibrated_model_with_skill_passes(tmp_path: pathlib.Path) -> None:
     assert _gate(tmp_path, _CALIBRATED) is None
 
 
+# OMNI-334: with the run's seeds reused on every episode, this exact model
+# drew the same 32 noise values for every week and failed 4 of these 12
+# runs, 3 of them on calibration. Margin 0 keeps the skill check lenient.
+@pytest.mark.parametrize("seed", range(1, 13))
+def test_an_exact_model_drawing_from_its_seed_alone_passes_at_every_run_seed(
+    tmp_path: pathlib.Path, seed: int,
+) -> None:
+    assert _gate(tmp_path, _CALIBRATED, seed=seed,
+                 skill=BacktestSkill(baseline="point", margin=0.0)) is None
+
+
 @pytest.mark.parametrize("runs", [10, 32])
 def test_backtest_calibration_passes_uniform_discrete_ranks_across_sample_counts(
     tmp_path: pathlib.Path, runs: int,
@@ -293,31 +305,34 @@ def test_backtest_calibration_passes_uniform_discrete_ranks_across_sample_counts
     # End-to-end backtest gate check across sample counts (OMNI-335, H21):
     # every discrete rank appears equally often over 66 held-out questions.
     # Before H21, runs=10 failed here as OVERCONFIDENT at level=0.9 (54/66).
-    from sis.backtest import sample_seeds
+    from sis.backtest import episode_seeds, sample_seeds
 
     seeds = sample_seeds(11, runs)
     count = 66
     episodes = []
+    rank_map: dict[int, dict[int, int]] = {}
     for i in range(count):
         rank = i % (runs + 1)
         outcome = float(i * 100) + (rank - 0.5)
         fixture = _write(tmp_path / f"f{i}.json", {"args": [i]})
         expect = _write(tmp_path / f"e{i}.json", {"value": outcome})
-        episodes.append(Backtest(name=f"ep-{i:02d}", fixture=fixture, expect=expect,
+        name = f"ep-{i:02d}"
+        episodes.append(Backtest(name=name, fixture=fixture, expect=expect,
                                  split=Split.HOLDOUT))
+        ep_seeds = episode_seeds(seeds, name, Split.HOLDOUT.value)
+        rank_map[i] = {s: idx for idx, s in enumerate(ep_seeds)}
     # Candidate places its `runs` samples at n*100 + 0, 1, ..., runs-1 so each
     # outcome lands in its exact target rank slot and beats the point baseline
     # (which predicts n, far from n*100).
-    rank_map = {s: idx for idx, s in enumerate(seeds)}
     uniform_candidate = (
         f"_RANK = {rank_map!r}\n\n"
         "def sum_of_divisors(n, seed=0):\n"
-        "    return float(n * 100 + _RANK[seed])\n"
+        "    return float(n * 100 + _RANK[n][seed])\n"
     )
     overconfident_candidate = (
         f"_RANK = {rank_map!r}\n\n"
         "def sum_of_divisors(n, seed=0):\n"
-        f"    return float(n * 100 + {(runs - 1) / 2.0!r}) + _RANK[seed] * 1e-4\n"
+        f"    return float(n * 100 + {(runs - 1) / 2.0!r}) + _RANK[n][seed] * 1e-4\n"
     )
     good_dir = tmp_path / f"good_{runs}"
     bad_dir = tmp_path / f"bad_{runs}"

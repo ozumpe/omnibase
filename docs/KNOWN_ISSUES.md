@@ -167,6 +167,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-334] **H22 — the stochastic backtest sampled every episode with the run's same seeds, so a model drawing from its seed alone showed identical noise on every question and an exact model failed calibration on some runs; each episode now gets its own seeds (`backtest.episode_seeds`).**
 - [OMNI-335] **H21 — `scoring.calibration` now centers each central-interval check and its binomial band on `attainable_coverage(samples, level)` for finite discrete PIT rank grids (threaded from `backtest._stochastic_script` via `samples=len(seeds)`), and `check_stochastic` refuses both degenerate extremes (`attainable_coverage` 0 or 1)**
 - [OMNI-292] **H20 — Spend reservation & workbench retry gaps: cross-model `retry_estimate_usd` priced the review at the proposer's model, `_workbench_complete` skipped the `spend_usd` bound on the closed final turn and charged raw JSON bytes on pre-counted turns, and a cut-off retry above `workbench_spend_usd` crashed into a cycle `"error"`**
 - [OMNI-291] **H19 — `promotion.self_reviewed` failed open on resumed or multi-step features across models, and a multi-step Class-1 feature ending on `"no further gain"` stamped the rejected candidate's `candidate_sha` onto the PR**
@@ -495,6 +496,7 @@ None open.
 [OMNI-308]: https://olafzumpe.atlassian.net/browse/OMNI-308
 [OMNI-309]: https://olafzumpe.atlassian.net/browse/OMNI-309
 [OMNI-310]: https://olafzumpe.atlassian.net/browse/OMNI-310
+[OMNI-334]: https://olafzumpe.atlassian.net/browse/OMNI-334
 [OMNI-335]: https://olafzumpe.atlassian.net/browse/OMNI-335
 [OMNI-336]: https://olafzumpe.atlassian.net/browse/OMNI-336
 [OMNI-337]: https://olafzumpe.atlassian.net/browse/OMNI-337
