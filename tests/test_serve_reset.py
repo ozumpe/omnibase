@@ -82,3 +82,54 @@ def test_an_application_still_listed_after_its_delete_fails_setup() -> None:
     serve = _Serve(["canary"], sticky=frozenset({"canary"}))
     with pytest.raises(ServeResetError, match="'canary'"):
         reset_serve_apps(modules=_modules(serve))
+
+
+def test_multiple_delete_failures_name_every_failed_application() -> None:
+    first = TimeoutError("canary stuck")
+    second = RuntimeError("develop stuck")
+    serve = _Serve(["canary", "develop"], delete_error={"canary": first, "develop": second})
+    with pytest.raises(ServeResetError) as caught:
+        reset_serve_apps(modules=_modules(serve))
+    assert "'canary'" in str(caught.value) and "'develop'" in str(caught.value)
+    assert caught.value.__cause__ is first
+
+
+def test_fresh_serve_org_still_resets_org_actors_when_serve_teardown_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tests.conftest as conftest
+    from sis import org
+
+    calls: list[str] = []
+    reset_calls = 0
+
+    def fake_reset_serve() -> None:
+        nonlocal reset_calls
+        reset_calls += 1
+        calls.append(f"serve:{reset_calls}")
+        if reset_calls == 2:
+            raise ServeResetError("teardown failed")
+
+    monkeypatch.setattr(conftest, "ensure_ray_cluster", lambda **_: calls.append("cluster"))
+    monkeypatch.setattr(conftest, "reset_serve_apps", fake_reset_serve)
+    monkeypatch.setattr(conftest, "reset_org_actors", lambda: calls.append("org"))
+    monkeypatch.setattr(org, "bootstrap", lambda: {"ok": True})
+
+    with pytest.raises(ServeResetError, match="teardown failed"), conftest.fresh_serve_org():
+        pass
+    assert calls == ["cluster", "serve:1", "org", "serve:2", "org"]
+
+
+def test_ensure_ray_serve_resets_stale_apps_after_starting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import tests.conftest as conftest
+
+    events: list[str] = []
+    fake_serve = SimpleNamespace(start=lambda **_: events.append("start"))
+    monkeypatch.setattr(pytest, "importorskip", lambda name: fake_serve)
+    monkeypatch.setattr(conftest, "ensure_ray_cluster", lambda **_: events.append("cluster"))
+    monkeypatch.setattr(conftest, "reset_serve_apps", lambda: events.append("reset"))
+
+    conftest.ensure_ray_serve()
+    assert events == ["cluster", "start", "reset"]
