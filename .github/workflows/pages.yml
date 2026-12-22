@@ -20,6 +20,7 @@ on:
     paths:
       - site/**
       - scripts/export_price_map.py
+      - scripts/stamp_assets.py
       - sis/site_export.py
       - .github/workflows/pages.yml
   schedule:

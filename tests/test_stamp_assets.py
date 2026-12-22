@@ -87,9 +87,11 @@ def test_the_committed_page_is_unstamped() -> None:
 
 def test_the_pages_workflow_stamps_before_it_uploads() -> None:
     workflow = (PROJECT_ROOT / ".github" / "workflows" / "pages.yml").read_text(encoding="utf-8")
-    stamp = workflow.index("scripts/stamp_assets.py")
-    assert stamp < workflow.index("upload-pages-artifact")
-    assert workflow.index("export_price_map.py") < stamp
+    triggers, steps = workflow.split("steps:", 1)
+    assert "- scripts/stamp_assets.py" in triggers
+    stamp = steps.index("scripts/stamp_assets.py")
+    assert stamp < steps.index("upload-pages-artifact")
+    assert steps.index("export_price_map.py") < stamp
 
 
 def _rule(css: str, selector: str) -> str:

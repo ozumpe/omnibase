@@ -339,15 +339,15 @@ def reset_serve_apps(*, modules: Mapping[str, Any] = sys.modules) -> None:
         apps = list(serve.status().applications)
     except Exception as exc:
         raise ServeResetError(f"Serve status failed before reuse: {exc!r}") from exc
-    failed: tuple[str, Exception] | None = None
+    failed: list[tuple[str, Exception]] = []
     for name in apps:
         try:
             serve.delete(name, _blocking=True)
         except Exception as exc:
-            failed = failed or (name, exc)
-    if failed is not None:
-        name, exc = failed
-        raise ServeResetError(f"could not delete Serve application {name!r}: {exc!r}") from exc
+            failed.append((name, exc))
+    if failed:
+        details = "; ".join(f"{name!r}: {exc!r}" for name, exc in failed)
+        raise ServeResetError(f"could not delete Serve application(s): {details}") from failed[0][1]
     try:
         left = sorted(serve.status().applications)
     except Exception as exc:
@@ -362,6 +362,7 @@ def ensure_ray_serve() -> None:
     serve = pytest.importorskip("ray.serve")
     ensure_ray_cluster(include_dashboard=False)
     serve.start(logging_config={"log_level": "ERROR"})
+    reset_serve_apps()
 
 
 @contextlib.contextmanager
@@ -388,8 +389,10 @@ def fresh_serve_org() -> Iterator[dict[str, Any]]:
     try:
         yield org.bootstrap()
     finally:
-        reset_serve_apps()
-        reset_org_actors()
+        try:
+            reset_serve_apps()
+        finally:
+            reset_org_actors()
 
 
 def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
