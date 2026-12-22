@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-338 (L101, Olaf's option A): every loop validation runs with a fresh
+  seed from `secrets` (`gauntlet.validation_seed`), every gauntlet `Result`
+  carries it, and the cycle's episodic record keeps it as `gauntlet_seed`
+  (private log only), so a stochastic candidate is never judged twice on the
+  same noise draws and any verdict can be rerun. An unchanged resubmission is
+  still not judged again.
 - OMNI-333: the landing page's map tab no longer overflows a 390px screen
   (`.map-controls` wraps and may shrink), and each deploy stamps `style.css`
   and the scripts with their content hash (`scripts/stamp_assets.py`, run by

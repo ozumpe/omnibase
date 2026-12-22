@@ -159,6 +159,10 @@ class EpisodicEvent:
     # futility stop judges a retrain that changed no predictor as no cut in
     # error, whatever the market did. None for every other record.
     trigger_predictor: str | None = None
+    # The seed the cycle's gauntlet validation ran with, fresh for each one
+    # (OMNI-338). Kept here, in the private log, so a verdict can be rerun.
+    # None when no validation ran (a resubmission, a pause) and on older rows.
+    gauntlet_seed: int | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -438,6 +442,7 @@ _DUCK_TYPES: dict[str, str] = {
     "baseline_sha": "VARCHAR",
     "trigger": "VARCHAR", "trigger_mae": "DOUBLE", "trigger_basis": "VARCHAR",
     "resubmitted": "BOOLEAN", "trigger_firings": "VARCHAR", "trigger_predictor": "VARCHAR",
+    "gauntlet_seed": "BIGINT",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 
@@ -710,6 +715,7 @@ def event_from_cycle_result(
         holdout_digest=_opt_str(result.get("holdout_digest")),
         baseline_sha=_opt_str(result.get("baseline_sha")),
         resubmitted=result.get("resubmitted") is True,
+        gauntlet_seed=_opt_count(result.get("gauntlet_seed")),
     )
 
 

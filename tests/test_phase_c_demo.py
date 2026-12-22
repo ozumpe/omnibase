@@ -60,11 +60,12 @@ def test_the_recorded_history_is_reproducible_from_the_seed(
 
 
 def test_each_candidate_gets_the_verdict_it_demonstrates(
-    demo_outcomes: list[Any],
+    demo: types.ModuleType, demo_outcomes: list[Any],
 ) -> None:
     outcomes = {o.name: o for o in demo_outcomes}
     assert set(outcomes) == {"calibrated", "climatology", "over-confident"}
     assert outcomes["calibrated"].result.passed
+    assert outcomes["calibrated"].result.seed == demo.DEFAULT_SEED, "a pass carries its seed"
     clim = outcomes["climatology"].result
     assert not clim.passed and "did not beat the baseline" in clim.reason
     assert "not calibrated" not in clim.reason

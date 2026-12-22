@@ -1217,7 +1217,7 @@ def run_cycle(
     # it on every result, so the episodic log says which target a cycle was
     # about — the first AWS run's log could not.
     known_contract: dict[str, str | None] = {"name": contract_name}
-    called: dict[str, Any] = {"model": None, "usage": None}
+    called: dict[str, Any] = {"model": None, "usage": None, "gauntlet_seed": None}
     # What this cycle has cost and produced so far, for the error path below:
     # whether the CEO has been told of the cost, and a canary to retire.
     # "precharged" is the part of cost_usd the CEO has already counted: the
@@ -1285,6 +1285,9 @@ def run_cycle(
         # The call's token counts and limit, so a cut-off shows in the log and on
         # the console line (OMNI-220). None when no call was made.
         res.setdefault("usage", called["usage"])
+        # The seed the SWE's gauntlet ran with, for the private log only
+        # (OMNI-338): a verdict can be rerun from it. None when none ran.
+        res.setdefault("gauntlet_seed", called["gauntlet_seed"])
         # Whether a proposal came back: the futility stop counts only retrains
         # that got one (OMNI-237, OMNI-254).
         res.setdefault("proposed", bool(seen.get("proposed")))
@@ -1452,6 +1455,7 @@ def run_cycle(
         known_contract["name"] = impl.get("contract", contract_name)
         called["model"] = impl.get("model")
         called["usage"] = impl.get("usage")
+        called["gauntlet_seed"] = impl.get("gauntlet_seed")
         seen.update(cost_usd=cost_usd, pr_id=impl.get("pr_id"),
                     candidate_sha=impl.get("candidate_sha"), proposed=bool(impl.get("proposed")))
 
@@ -1509,6 +1513,7 @@ def run_cycle(
                     cost_usd += float(impl.get("cost_usd", 0.0))
                     called["model"] = impl.get("model") or called["model"]
                     called["usage"] = impl.get("usage")
+                    called["gauntlet_seed"] = impl.get("gauntlet_seed")
                     seen.update(cost_usd=cost_usd, pr_id=impl.get("pr_id"),
                                 candidate_sha=impl.get("candidate_sha"))
                     # The reason stays the retry's own, which the gate and the
