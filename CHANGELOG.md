@@ -13,6 +13,17 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-333: the landing page's map tab no longer overflows a 390px screen
+  (`.map-controls` wraps and may shrink), and each deploy stamps `style.css`
+  and the scripts with their content hash (`scripts/stamp_assets.py`, run by
+  the Pages workflow), so a returning visitor never pairs new HTML with a
+  cached old stylesheet.
+- OMNI-337 (L100): Serve test setup (`tests/conftest.py`'s
+  `reset_serve_apps`) fails with the application's name and the original
+  cause when Serve's status or a delete fails, or an application is still
+  listed afterwards, instead of reusing a cluster that may hold a stale
+  application. An unstarted Serve still has nothing to reset; session-exit
+  cleanup stays best-effort.
 - OMNI-322 (Phase C 7, sensor discovery 1): `python -m sis.discovery worklist
   --contract <name>` lists the weeks the live predictor missed by more than the
   training split's shock threshold (or that a futility stop named), tags each
