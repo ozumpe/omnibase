@@ -95,6 +95,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-338] **L101** — the loop's validations drew their seed from the process's `random`, and `backtest.sample_seeds` promised fresh seeds without a test pinning it; `gauntlet.validation_seed` now draws each from `secrets`, every `Result` carries it, and the episodic log records it as `gauntlet_seed`
 - [OMNI-337] **L100** — `reset_serve_apps` in `tests/conftest.py` ignored failures to list or delete Serve applications, so a stale application could leak into the next module on the shared cluster; setup now fails with the application's name and the cause, and checks the cluster is empty before reuse
 - [OMNI-336] **L99** — `sis/scoring.py`'s `crps` subtracted adjacent samples before multiplying by the interval weight, overflowing to infinity on finite spans with a representable score (e.g. `[-1e308, 1e308]` at `1e308`); weighted spans now fall back to `weight * high - weight * low` only on overflow, preserving precision for nearby large values
 - [OMNI-309] **L97** — the viewer's `--trace` mode asked only autumn 2022 with the persistence predictor and drew every reading since 1990, a malformed fixture episode escaped as a raw `KeyError`; it now replays the trace's latest weeks (or `--from`/`--to`) with `--contract`'s predictor, and STAGED_DELIVERY/ENGINE_RULES caught up with the reviewer model, `self_reviewed`, config sections, PADD 5 utilisation and the FORBIDDEN list
@@ -496,3 +497,4 @@ None open.
 [OMNI-335]: https://olafzumpe.atlassian.net/browse/OMNI-335
 [OMNI-336]: https://olafzumpe.atlassian.net/browse/OMNI-336
 [OMNI-337]: https://olafzumpe.atlassian.net/browse/OMNI-337
+[OMNI-338]: https://olafzumpe.atlassian.net/browse/OMNI-338

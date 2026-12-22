@@ -516,10 +516,9 @@ class Result:
     reason: str
     latency_seconds: float | None = None
     errors: list[str] = field(default_factory=list)
-    # The invariant gate's generation seed, on a violation — and the benchmark
-    # gate's input seed on a reject or inconclusive (OMNI-41). Also carried in the
-    # reason string so it survives into the episodic log's reject_reason without
-    # every caller having to plumb a new field.
+    # The validation's seed, on every result validate() returns (OMNI-338): the
+    # loop records it in the private episodic log, so a verdict can be rerun.
+    # The invariant and benchmark gates also put it in their reason (OMNI-41).
     seed: int | None = None
     # Held-out shock weeks no known input explains (OMNI-320), when the
     # contract weighs shocks: a count, never which weeks. Above 0 it means a
@@ -2656,6 +2655,24 @@ _REJECT_GATE = {GateName.DIFFERENTIAL_BENCHMARK: "benchmark"}
 _NEEDS_BASELINE = frozenset({GateName.NOOP, GateName.DIFFERENTIAL_BENCHMARK})
 
 
+def validation_seed(seed: int | None = None) -> int:
+    """The seed one validation runs with: *seed* when the caller pins one, else fresh.
+
+    Fresh for every validation, from :mod:`secrets` (OMNI-338, Olaf's choice
+    2026-12-22): a fixed seed is a fixed input set and, for a stochastic
+    contract, fixed noise draws on every held-out week, which a candidate
+    resubmitted with small changes could be tuned to; and no seeding of the
+    process's ``random`` can make it predictable. Pinnable, because
+    reproducing a recorded verdict is the point of logging the seed.
+    """
+    return secrets.randbits(31) if seed is None else seed
+
+
+def _seeded(result: Result, seed: int) -> Result:
+    """*result* carrying the validation's seed, unless a gate already set one."""
+    return result if result.seed is not None else dataclasses.replace(result, seed=seed)
+
+
 def validate(
     code_str: str,
     baseline_latency: float = 0.0,
@@ -2692,11 +2709,7 @@ def validate(
     """
     spec: Contract = contract if contract is not None else default_contract()
     profile = spec.gate_profile()
-    # A fresh seed per validation unless the caller pins one. Fresh because a
-    # fixed seed means a fixed input set, and an input set a candidate could
-    # learn is exactly the hole the invariant gate exists to close; pinnable
-    # because reproducing a recorded violation is the point of logging the seed.
-    run_seed = random.randrange(2**31) if seed is None else seed
+    run_seed = validation_seed(seed)
 
     # Backstop: never execute untrusted proposer code in a soft sandbox (M1).
     ensure_sandbox_ready()
@@ -2759,28 +2772,31 @@ def validate(
                 # the candidate. Returned rather than raised, so the cycle keeps
                 # its episodic record, its spend and its breaker count (OMNI-64).
                 detail = " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
-                return _at_gate(_harness(f"harness: the {gate_name.value} gate raised ({detail})",
-                                         errors=traceback.format_exc().splitlines()), gate_name)
+                return _seeded(_at_gate(_harness(
+                    f"harness: the {gate_name.value} gate raised ({detail})",
+                    errors=traceback.format_exc().splitlines()), gate_name), run_seed)
             # Before anything is concluded from the gate: a gate that ran beside
             # a candidate which rewrote the exam has not judged it. Checked when
             # the gate passed too, since a pass is exactly what tampering buys.
             if changed := ctx.tampering():
-                return _at_gate(_reject(
+                return _seeded(_at_gate(_reject(
                     "tampering",
                     f"tampered: the candidate changed the exam files while the "
                            f"{gate_name.value} gate ran ({changed})",
-                ), gate_name)
+                ), gate_name), run_seed)
             if failure:
                 if failure.verdict is None:
                     # Every failure site sets its verdict; this only keeps a
                     # future one that forgets from reaching the org untyped.
                     failure = dataclasses.replace(failure, verdict=Verdict.of(
                         _REJECT_GATE.get(gate_name, gate_name.value), failure.reason))
-                return _at_gate(_attribute(failure, gate_name, ctx), gate_name)
+                return _seeded(_at_gate(_attribute(failure, gate_name, ctx), gate_name),
+                               run_seed)
 
         return Result(
             passed=True, reason="all gates passed" + _missing_input_note(ctx.unexplained_shocks),
             latency_seconds=ctx.candidate_latency, unexplained_shocks=ctx.unexplained_shocks,
+            seed=run_seed,
         )
 
 

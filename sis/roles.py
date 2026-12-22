@@ -696,6 +696,7 @@ class SWE(Role):
         # (a 429, a 5xx, a dropped connection) retrained nothing, so it is no
         # futility strike and acts on no firing (OMNI-254).
         result.setdefault("proposed", bool(paid.get("proposed")))
+        result.setdefault("gauntlet_seed", paid.get("gauntlet_seed"))
         # A revision of a retrain is a retrain though the driver did not say
         # so (OMNI-295): QA must judge it against the merged model too.
         result.setdefault("retrain", bool(paid.get("retrain")))
@@ -922,6 +923,8 @@ class SWE(Role):
             report = gauntlet.validate(
                 candidate, baseline, baseline_source=judged_against or None, contract=spec,
                 incumbent_source=replaces)
+            # The fresh seed it ran with, for the private episodic log (OMNI-338).
+            paid["gauntlet_seed"] = report.seed
 
         if not report.passed:
             judged = verdict_mod.failure_of(report)

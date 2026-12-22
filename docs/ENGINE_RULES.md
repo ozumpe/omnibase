@@ -422,7 +422,9 @@ touch the code a rule is about. History (what changed when) belongs in
     calls (a contract field, default 32) per episode in the candidate's worker,
     each call receiving its own copy of the arguments; the seeds are drawn from
     the validation's seed (`backtest.sample_seeds`), which a rejection reports,
-    and each episode gets its own set hashed from them and the episode
+    fresh for every validation from `secrets` (`gauntlet.validation_seed`,
+    OMNI-338) and kept in the private episodic log (`gauntlet_seed`), so no
+    two judgements share noise draws; and each episode gets its own set hashed from them and the episode
     (`backtest.episode_seeds`, OMNI-334), so a model drawing from its seed
     alone shows independent noise on every question.
     Every sample must be a finite number; re-asking a middle seed and the first
