@@ -16,7 +16,8 @@ is built, because it changes what may write the exam.
    no new weeks, no contract rule. **Decided (you, 2026-12-24): one new input
    column, as proposed; it may later depend on the use case and sensor.**
 2. **After a failed judgement**, should the loop remove the column again
-   itself, or leave that to you?
+   itself, or leave that to you? **Decided (you, 2026-12-24): the loop removes
+   it.**
 3. **Holdout budget:** may a column change keep the fixture's remaining
    judgements (proposed below), rather than start a fresh budget? Today
    `sis/holdout.py` keys the budget by the fixture's file digest, so as built
