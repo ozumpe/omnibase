@@ -276,6 +276,18 @@ exam, with a plan a human approves first, is designed in
 Phases A–C are the minimum that proves the thesis on one modelled actor. That is the
 milestone worth aiming at before scoping the rest.
 
+### A second use: acquisition target finder (idea, not planned)
+
+Recorded as backlog epic [OMNI-340](https://olafzumpe.atlassian.net/browse/OMNI-340);
+nothing is built. A buyer sets criteria (value, size, what a company works on, even
+unannounced work) and omnitrack ranks companies that match. The criteria are the
+contract. Patents, bills of lading, job postings and news are text sources that an LLM
+reduces to dated signals, as in OMNI-326, read only from licence-approved sources
+(OMNI-323), with `known_at` at publication so a backtest can ask whether the ranking,
+using only what was public then, would have found the companies later acquired. Hiring,
+shipping and patent filings often show a change of direction before any announcement,
+which is where this pays off.
+
 ---
 
 ## 5. The verification model, in one picture
