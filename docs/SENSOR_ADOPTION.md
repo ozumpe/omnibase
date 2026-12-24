@@ -13,12 +13,14 @@ is built, because it changes what may write the exam.
    `specs/sensor_sources.json`, to the training split and the held-out
    fixture, with the held-out weeks and every existing column byte-identical
    (checked by FORBIDDEN code). Nothing else: no change to an existing input,
-   no new weeks, no contract rule. Is that boundary right, or should it also
-   require the new series to be public?
+   no new weeks, no contract rule. **Decided (you, 2026-12-24): one new input
+   column, as proposed; it may later depend on the use case and sensor.**
 2. **After a failed judgement**, should the loop remove the column again
    itself, or leave that to you?
 3. **Holdout budget:** may a column change keep the fixture's remaining
-   judgements (proposed below), rather than start a fresh budget?
+   judgements (proposed below), rather than start a fresh budget? Today
+   `sis/holdout.py` keys the budget by the fixture's file digest, so as built
+   a column change would start a fresh one.
 
 ## The problem
 
