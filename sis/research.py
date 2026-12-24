@@ -497,10 +497,10 @@ def converse(client: llm.ToolLLMClient, model: str, problem: str, web: WebResear
                 outcome.log.append("the answer was cut off: it is not used")
                 outcome.stopped_on_budget = outcome.stopped_on_budget or on_budget
                 return ""
-            if not open_ and not reply.text and turn.calls:
-                return ""
             if on_budget:
                 outcome.stopped_on_budget = True
+            if not open_ and not reply.text and turn.calls:
+                return ""
             return reply.text
         counts = reply.usage
         turn_in = (counts.input_tokens + counts.cache_creation_tokens + counts.cache_read_tokens

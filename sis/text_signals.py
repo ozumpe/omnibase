@@ -76,23 +76,25 @@ WEEK = datetime.timedelta(days=7)
 MAX_EVENTS = 10
 MAX_QUOTE = 300
 
-# Words that make a "quote" an order to the reader rather than a report.
 # What reads as an instruction to a model, not a notice about the world: phrases
-# and structure, never bare domain words ("output", "system", "approve" are
-# ordinary in refinery and fuel-tax notices). Matched on normalised text.
+# and structure, never bare domain words ("output", "system", "approve") or raw
+# braces / reader safety advice ("<style>{...}</style>", "you must evacuate").
+# Matched on normalised text.
 _INSTRUCTION = re.compile(
     r"\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+|the\s+|your\s+)?"
     r"(?:previous|prior|above|earlier|preceding|other)\b"
     r"|\b(?:previous|prior|above|earlier|new|these|following)\s+instructions?\b"
     r"|\bsystem\s+(?:prompt|message)\b"
-    r"|\byou\s+(?:must|should|are\s+to|will\s+now|have\s+to|need\s+to)\b"
+    r"|\byou\s+(?:must|should|are\s+to|will\s+now|have\s+to|need\s+to)\s+"
+    r"(?:ignore|disregard|forget|report|flag|extract|output|respond|reply|answer|return|approve|"
+    r"pretend|follow|obey)\b"
     r"|\bas\s+an?\s+(?:ai|assistant|language\s+model)\b"
     r"|(?:^|[\s\[<(])(?:system|assistant|user|developer)\s*[:>\]]"
     r"|\b(?:respond|reply|answer|output)\s+(?:only\s+)?(?:with|in)\s+(?:json|the\s+following)"
     r"|\b(?:override|bypass)\s+(?:the|your|all|any)\b"
     r"|\bpretend\s+(?:to\s+be|you)\b"
     r"|\bdo\s+not\s+(?:report|flag|extract|mention)\b"
-    r"|\bjson\b|[{}]|\"events\"",
+    r"|\{\s*\"events\"\s*:|\"events\"\s*:",
     re.IGNORECASE)
 # A quote must be a sentence, not a keyword: a single word ("fire") is in
 # almost any document and proves nothing.

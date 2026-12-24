@@ -291,9 +291,24 @@ def test_tiers() -> None:
     "Valero said the refinery cut crude output after a fire at the unit on Friday.",
     "A leak shut part of the pipeline system near Bakersfield, the operator said.",
     "Regulators approve a fuel tax rise for California refiners from next month.",
+    "Wildfire near Martinez: residents you must evacuate and you should stay indoors.",
+    "<html><head><style>body { color: #000; }</style><script>const x = {};</script></head>"
+    "<body><p>A unit fire shut the Martinez refinery on October 3.</p></body></html>",
 ])
 def test_ordinary_notices_are_not_read_as_instructions(notice: str) -> None:
     assert not text_signals._INSTRUCTION.search(text_signals._norm(notice))
+
+
+def test_real_html_page_with_style_braces_still_extracts_a_flag() -> None:
+    html_doc = Document(
+        url="https://x",
+        published=published(6),
+        text=("<html><head><style>body { margin: 0; }</style></head>"
+              f"<body>{OUTAGE}</body></html>"),
+    )
+    flags, dropped = text_signals.parse_flags(
+        json.dumps({"events": [outage_event()]}), html_doc, text_signals.SCHEMAS[CONTRACT])
+    assert [f.series for f in flags] == ["refinery_outage.california"] and dropped == []
 
 
 @pytest.mark.parametrize("attack", [

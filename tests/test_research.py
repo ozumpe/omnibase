@@ -711,6 +711,15 @@ def test_no_answer_from_memory_when_not_one_search_fits() -> None:
     assert client.requests == [] and outcome.candidates == ()
 
 
+def test_budget_closed_turn_returning_tool_calls_still_marks_stopped_on_budget() -> None:
+    # Turn 1 spends enough that Turn 2 closes on budget; Turn 2 still tries to call a tool.
+    turn1 = _call("web_search", {"query": "PADD 5 refinery utilisation weekly"}, "s1", cost=0.80)
+    turn2 = _call("web_search", {"query": "another search"}, "s2", cost=0.05)
+    client = _Fake(turn1, turn2)
+    outcome, _ = _research(client, limits=_limits(spend_usd=1.0))
+    assert outcome.stopped_on_budget and outcome.candidates == ()
+
+
 def test_no_candidates_asks_the_tracker_nothing() -> None:
     class Silent(InMemoryProposalTracker):
         def proposals(self, project: str, label: str) -> Any:

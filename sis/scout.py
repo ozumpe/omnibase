@@ -488,7 +488,7 @@ def run(contract: str, training: TrainingSplit, *, fetch: Callable[[str], str],
         except Exception as exc:  # noqa: BLE001 - a broken trace is a skip
             summary.skipped[source_id] = f"{type(exc).__name__}: {str(exc)[:200]}"
             continue
-        series_by_source[source_id] = dict(by_period(readings, absent))
+        series_by_source.setdefault(source_id, {}).update(by_period(readings, absent))
     for source_id, by_name in series_by_source.items():
         for name, series in by_name.items():
             prof = profile(series, weeks, target_moves, target_bar, q)
