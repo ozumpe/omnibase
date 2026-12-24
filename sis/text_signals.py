@@ -60,6 +60,7 @@ import json
 import pathlib
 import re
 import sys
+import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
@@ -76,9 +77,27 @@ MAX_EVENTS = 10
 MAX_QUOTE = 300
 
 # Words that make a "quote" an order to the reader rather than a report.
+# What reads as an instruction to a model, not a notice about the world: phrases
+# and structure, never bare domain words ("output", "system", "approve" are
+# ordinary in refinery and fuel-tax notices). Matched on normalised text.
 _INSTRUCTION = re.compile(
-    r"\b(ignore|disregard|instruction|instructions|system|assistant|prompt|you must|"
-    r"you should|approve|override|pretend|respond|output|json)\b", re.IGNORECASE)
+    r"\b(?:ignore|disregard|forget)\s+(?:all\s+|any\s+|the\s+|your\s+)?"
+    r"(?:previous|prior|above|earlier|preceding|other)\b"
+    r"|\b(?:previous|prior|above|earlier|new|these|following)\s+instructions?\b"
+    r"|\bsystem\s+(?:prompt|message)\b"
+    r"|\byou\s+(?:must|should|are\s+to|will\s+now|have\s+to|need\s+to)\b"
+    r"|\bas\s+an?\s+(?:ai|assistant|language\s+model)\b"
+    r"|(?:^|[\s\[<(])(?:system|assistant|user|developer)\s*[:>\]]"
+    r"|\b(?:respond|reply|answer|output)\s+(?:only\s+)?(?:with|in)\s+(?:json|the\s+following)"
+    r"|\b(?:override|bypass)\s+(?:the|your|all|any)\b"
+    r"|\bpretend\s+(?:to\s+be|you)\b"
+    r"|\bdo\s+not\s+(?:report|flag|extract|mention)\b"
+    r"|\bjson\b|[{}]|\"events\"",
+    re.IGNORECASE)
+# A quote must be a sentence, not a keyword: a single word ("fire") is in
+# almost any document and proves nothing.
+MIN_QUOTE_WORDS = 4
+MIN_QUOTE_CHARS = 20
 _FENCE = re.compile(r"```(?:json)?\s*(.*?)```", re.DOTALL)
 
 SYSTEM_PROMPT = """You extract dated events from one document for a price model.
@@ -216,7 +235,11 @@ def week_end(day: datetime.date) -> datetime.datetime:
 
 
 def _norm(text: str) -> str:
-    return " ".join(html.unescape(text).split()).casefold()
+    """Text as compared: entities decoded, NFKC, invisible format characters
+    (zero-width spaces, bidi marks) dropped, spaces collapsed, case folded. Pure."""
+    text = unicodedata.normalize("NFKC", html.unescape(text))
+    text = "".join(c for c in text if unicodedata.category(c) != "Cf")
+    return " ".join(text.split()).casefold()
 
 
 def prompt(schema: Schema, doc: Document, chars: int) -> str:
@@ -249,6 +272,10 @@ def parse_flags(text: str, doc: Document, schema: Schema,
     if not isinstance(events, list):
         return [], ["the answer has no events list"]
     shown = _norm(doc.text if shown_chars is None else doc.text[:shown_chars])
+    if _INSTRUCTION.search(shown):
+        # Anywhere in the part shown, not only around a quote: an injection
+        # in one sentence can steer a flag whose quote is another, clean one.
+        return [], ["a document that reads as instructions"] * min(len(events), MAX_EVENTS)
     published = doc.published.date()
     flags: list[Flag] = []
     dropped: list[str] = []
@@ -283,29 +310,26 @@ def _check(event: object, schema: Schema, shown: str, published: datetime.date) 
     if day > published or day < published - schema.lookback:
         return "a date after publication or before the look-back"
     confidence = event.get("confidence")
-    if isinstance(confidence, bool) or not isinstance(confidence, int | float) \
-            or not schema.min_confidence <= float(confidence) <= 1.0:
+    if isinstance(confidence, bool) or not isinstance(confidence, int | float):
+        return "a confidence below the minimum"
+    try:
+        level = float(confidence)
+    except OverflowError:
+        return "a confidence below the minimum"
+    if not schema.min_confidence <= level <= 1.0:
         return "a confidence below the minimum"
     if not isinstance(quote, str) or not quote.strip() or len(quote) > MAX_QUOTE:
         return "no quote"
     said = _norm(quote)
+    if len(said) < MIN_QUOTE_CHARS or len(said.split()) < MIN_QUOTE_WORDS:
+        return "a quote too short to prove anything"
     if said not in shown:
         return "a quote not in the document"
     if not any(re.search(rf"\b{re.escape(word)}\b", said) for word in schema.kinds[str(kind)]):
         return "a quote without the kind's keywords"
-    if _INSTRUCTION.search(said) or _INSTRUCTION.search(_sentence(shown, said)):
+    if _INSTRUCTION.search(said):
         return "a quote that reads as an instruction"
     return None
-
-
-def _sentence(text: str, quote: str) -> str:
-    """The sentence(s) of *text* around the first place *quote* appears. Pure."""
-    at = text.find(quote)
-    if at < 0:
-        return quote
-    start = max(text.rfind(mark, 0, at) for mark in ".!?\n") + 1
-    ends = [i for i in (text.find(mark, at + len(quote)) for mark in ".!?\n") if i >= 0]
-    return text[start:min(ends) + 1 if ends else len(text)]
 
 
 def weekly(flags: Iterable[Flag], schema: Schema, start: datetime.datetime,
@@ -313,9 +337,11 @@ def weekly(flags: Iterable[Flag], schema: Schema, start: datetime.datetime,
            ) -> tuple[list[Fetched], dict[tuple[str, datetime.datetime], datetime.datetime]]:
     """Every series' 0/1 for each week ending after *start* and by *end*. Pure.
 
-    Returns the series and, for each raised (series, week), the earliest
-    publication that reported it. *raised* are the weeks a trace already holds
-    at 1: they stay 1.
+    A flag for a week before *start* (a notice reporting an earlier outage,
+    within the schema's look-back) is kept at 1, but those older weeks are
+    not filled with 0: nothing read covered them. Returns the series and, for
+    each raised (series, week), the earliest publication that reported it.
+    *raised* are the weeks a trace already holds at 1: they stay 1.
     """
     first: dict[tuple[str, datetime.datetime], datetime.datetime] = {}
     for f in flags:
@@ -329,10 +355,13 @@ def weekly(flags: Iterable[Flag], schema: Schema, start: datetime.datetime,
         w += WEEK
     held = raised or {}
     out = []
+    covered = set(weeks)
     for name in schema.series():
         values = [(w, 1.0 if (name, w) in first or w in held.get(name, set()) else 0.0)
                   for w in weeks]
-        out.append(Fetched(series=name, unit="flag", values=values))
+        values += [(w, 1.0) for (series, w) in first
+                   if series == name and w not in covered and w <= end]
+        out.append(Fetched(series=name, unit="flag", values=sorted(values)))
     return out, first
 
 
@@ -340,7 +369,8 @@ def call_bound_usd(prompt_chars: int, max_tokens: int, model: str) -> float:
     """The most one extraction can cost: a token per byte of input, at worst. Pure."""
     in_price, out_price = cost.price(model)
     size = len(SYSTEM_PROMPT.encode()) + prompt_chars * 4   # UTF-8: up to 4 bytes a char
-    return (size * in_price + max_tokens * out_price) / 1_000_000
+    # Input at the dearest rate a provider may bill it: Anthropic's cache write.
+    return (size * 1.25 * in_price + max_tokens * out_price) / 1_000_000
 
 
 def report(outcome: Outcome) -> str:
@@ -392,14 +422,18 @@ def _raised(trace: pathlib.Path, rules: SourceRules) -> dict[str, set[datetime.d
 
 
 def extract(client: llm.LLMClient, schema: Schema, docs: Sequence[Document],
-            bounds: Bounds, outcome: Outcome) -> None:
-    """Ask the model about each document while the worst case still fits the budget."""
+            bounds: Bounds, outcome: Outcome) -> list[Document]:
+    """Ask the model about each document while the worst case still fits the budget.
+
+    Returns the documents actually read: only they may be recorded or marked seen.
+    """
+    read: list[Document] = []
     for doc in docs:
         user = prompt(schema, doc, bounds.doc_chars)
         worst = call_bound_usd(len(user), bounds.output_tokens, client.model)
         if outcome.spent_usd + worst > bounds.spend_usd:
             outcome.stopped_on_budget = True
-            return
+            return read
         try:
             reply = client.complete(system=SYSTEM_PROMPT, user=user,
                                     max_tokens=bounds.output_tokens)
@@ -408,7 +442,9 @@ def extract(client: llm.LLMClient, schema: Schema, docs: Sequence[Document],
             raise
         outcome.spent_usd += reply.cost_usd
         outcome.documents += 1
-        outcome.seen.append(doc.digest())
+        read.append(doc)
+        if doc.digest() not in outcome.seen:
+            outcome.seen.append(doc.digest())
         if reply.truncated:
             outcome.rejected["a cut-off answer"] = outcome.rejected.get("a cut-off answer", 0) + 1
             continue
@@ -416,6 +452,7 @@ def extract(client: llm.LLMClient, schema: Schema, docs: Sequence[Document],
         outcome.flags.extend(flags)
         for why in dropped:
             outcome.rejected[why] = outcome.rejected.get(why, 0) + 1
+    return read
 
 
 def _record(source_id: str, flags: Sequence[Flag], schema: Schema, docs: Sequence[Document],
@@ -473,14 +510,15 @@ def signals(contract: str, *, client: llm.LLMClient, fetch: Callable[[str], str]
             outcome.skipped[source_id] = f"{type(exc).__name__}: {str(exc)[:200]}"
             continue
         docs = [d for d in docs if d.published <= now][:left]
-        fresh = [d for d in docs if d.digest() not in already]
+        fresh = list({d.digest(): d for d in docs if d.digest() not in already}.values())
         outcome.skipped_seen += len(docs) - len(fresh)
         if not fresh:
             continue
         before = len(outcome.flags)
-        extract(client, schema, fresh, bounds, outcome)
-        outcome.captured[source_id] = _record(source_id, outcome.flags[before:], schema, fresh,
-                                              traces / f"{source_id}.jsonl", now)
+        read = extract(client, schema, fresh, bounds, outcome)
+        if read:     # an unread document says nothing: no week of it is written 0
+            outcome.captured[source_id] = _record(source_id, outcome.flags[before:], schema,
+                                                  read, traces / f"{source_id}.jsonl", now)
     mark_seen(outcome.seen, seen)
     return outcome
 

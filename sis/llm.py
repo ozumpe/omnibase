@@ -902,6 +902,9 @@ KEY_ENV: dict[str, str] = {
 
 # The roles that call a model, each with its own provider and model (OMNI-275).
 ROLES = ("proposer", "reviewer", "researcher")
+# The roles a loop cycle calls, which its spend estimate and price check cover.
+# The researcher runs outside cycles under its own budget (OMNI-323).
+CYCLE_ROLES = ("proposer", "reviewer")
 
 
 def api_key(provider: str) -> str | None:
@@ -956,7 +959,7 @@ def ensure_proposer_priced() -> None:
         return
     from sis.cost import UnpricedModel
 
-    for role in ROLES:
+    for role in CYCLE_ROLES:
         try:
             get_llm_client(role=role)
         except UnpricedModel as exc:

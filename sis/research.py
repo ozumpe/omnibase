@@ -49,6 +49,7 @@ import pathlib
 import re
 import sys
 import time
+import urllib.parse
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -224,8 +225,18 @@ def flat(value: object, limit: int = _FIELD_CHARS) -> str:
 
 
 def _https(value: object) -> str | None:
-    url = str(value or "").strip()
-    return url if re.fullmatch(r"https://[^\s<>\"']{3,2000}", url) else None
+    """*value* as an https URL with a host and no control or quoting
+    characters, or None. Pure."""
+    if not isinstance(value, str):
+        return None
+    url = value.strip()
+    if not re.fullmatch(r"https://[^\s<>\"'\x00-\x1f\x7f]{3,2000}", url):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError:
+        return None
+    return url if parts.hostname else None
 
 
 def new_weeks(entries: Iterable[Entry], researched: Iterable[tuple[str, str]],
@@ -267,7 +278,7 @@ def parse_answer(text: str) -> tuple[list[Candidate], list[str]]:
     candidate needs a valid id, an https URL and a licence with an https URL;
     the rest is flattened to plain text. At most eight are kept, ids unique.
     """
-    fenced = re.search(r"```(?:json)?\s*(\{.*\})\s*```", text, re.DOTALL)
+    fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)
     raw = fenced.group(1) if fenced else text[text.find("{"): text.rfind("}") + 1]
     try:
         data = json.loads(raw)
@@ -284,7 +295,8 @@ def parse_answer(text: str) -> tuple[list[Candidate], list[str]]:
         if not isinstance(item, dict):
             dropped.append(f"{where}: not an object")
             continue
-        source_id = str(item.get("id", "")).strip().lower()
+        raw_id = item.get("id")
+        source_id = raw_id.strip().lower() if isinstance(raw_id, str) else ""
         if not valid_source_id(source_id):
             dropped.append(f"{where}: id {flat(source_id, 64)!r} is not a source id")
             continue
@@ -453,7 +465,14 @@ def converse(client: llm.ToolLLMClient, model: str, problem: str, web: WebResear
             and clock() - started < limits.wall_seconds and turns < 3 * (
                 limits.searches + limits.fetches) \
             and outcome.spent_usd + worst_open <= limits.spend_usd
-        if not open_ and turns:
+        on_budget = not open_ and outcome.spent_usd + worst_open > limits.spend_usd
+        if not open_ and not turns:
+            # Without one search, an answer would come from the model's memory:
+            # unchecked URLs and licences. Nothing is asked.
+            outcome.stopped_on_budget = on_budget
+            outcome.log.append("not even one search fits the limits: nothing was asked")
+            return ""
+        if not open_:
             messages[-1]["content"].append({"type": "text", "text": _CLOSED})
             size += len(_CLOSED.encode("utf-8"))
         limit = limits.turn_limit if open_ else limits.final_limit
@@ -474,9 +493,13 @@ def converse(client: llm.ToolLLMClient, model: str, problem: str, web: WebResear
         reply = turn.response
         outcome.spent_usd += reply.cost_usd
         if not open_ or not turn.calls:
+            if getattr(reply, "truncated", False):
+                outcome.log.append("the answer was cut off: it is not used")
+                outcome.stopped_on_budget = outcome.stopped_on_budget or on_budget
+                return ""
             if not open_ and not reply.text and turn.calls:
                 return ""
-            if not open_ and outcome.spent_usd + worst_open > limits.spend_usd:
+            if on_budget:
                 outcome.stopped_on_budget = True
             return reply.text
         counts = reply.usage
@@ -556,6 +579,8 @@ def research(contract: str, target: str, entries: Sequence[Entry], *, inputs: Se
     text = converse(client, client.model, problem, web, limits, outcome)
     candidates, dropped = parse_answer(text) if text else ([], ["no answer"])
     outcome.candidates, outcome.rejected = tuple(candidates), tuple(dropped)
+    if not candidates:
+        return outcome
     new, again = split_known(candidates, tracker.proposals(project, PROPOSAL_LABEL))
     for key, found in again.items():
         tracker.comment(key, render_evidence(contract, problem, found))

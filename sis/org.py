@@ -168,7 +168,7 @@ def proposal_estimate_usd(estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
     if str(config.get("proposer.backend")) == "stub":
         return estimate_usd
     try:
-        models = {llm.configured_model(role=role) for role in llm.ROLES}
+        models = {llm.configured_model(role=role) for role in llm.CYCLE_ROLES}
     except (cost.UnpricedModel, ValueError):
         return estimate_usd
     limit = int(config.get("proposer.output_limit"))

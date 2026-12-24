@@ -149,7 +149,8 @@ def test_a_late_publication_never_warns_ahead(tmp_path: pathlib.Path) -> None:
             return period + datetime.timedelta(days=3)
 
     summary = run(tmp_path, adapters={"example_index": Lagging()})
-    assert all(c.tag == scout.AFTER_THE_FACT for c in summary.candidates if c.series == "LEAD")
+    lead = [c for c in summary.candidates if c.series == "LEAD"]
+    assert lead and all(c.tag == scout.AFTER_THE_FACT for c in lead)
     assert not any(c.tag == scout.WARNS_AHEAD for c in summary.candidates)
 
 
@@ -235,8 +236,8 @@ def test_fetches_are_bounded(tmp_path: pathlib.Path) -> None:
 
 def test_candidates_are_appended_once(tmp_path: pathlib.Path) -> None:
     first = run(tmp_path)
-    again = run(tmp_path)
-    assert first.new == len(first.candidates) > 0 and again.new == 0
+    assert first.new == len(first.candidates) > 0
+    assert scout.write(tmp_path / "candidates.jsonl", first.candidates) == 0
     assert scout.read(tmp_path / "candidates.jsonl") == first.candidates
 
 
@@ -295,7 +296,8 @@ class _Session:
 
 
 def test_data_fetch_keeps_the_text_as_sent_and_refuses_binaries() -> None:
-    assert HttpDataFetch(_Session("text/csv"), resolve=_PUBLIC)(DATA_URL) == "date,value\n2024-01-01,1.5\n"
+    fetch = HttpDataFetch(_Session("text/csv"), resolve=_PUBLIC)
+    assert fetch(DATA_URL) == "date,value\n2024-01-01,1.5\n"
     with pytest.raises(PageRefused):
         HttpDataFetch(_Session("application/zip"), resolve=_PUBLIC)(DATA_URL)
     with pytest.raises(PageRefused):
@@ -345,3 +347,56 @@ def test_the_pager_publishes_a_changed_licence(monkeypatch: pytest.MonkeyPatch) 
     assert sent == [("licence changed", "eia")]
     monkeypatch.setattr(adapters_real.config, "get", lambda key: None)
     assert adapters_real.sns_pager() is None
+
+
+def test_a_withdrawn_value_supersedes_the_one_before_it() -> None:
+    from sis.ports import Reading
+    from sis.sensor_input import Absent
+
+    reading = Reading(source="s", series="x", value=5.0, unit="index", event_time=week(2),
+                      known_at=week(2))
+    gone = Absent(source="s", series="x", event_time=week(2), known_at=week(3), marker="W")
+    series = scout.by_period([reading], [gone])["x"]
+    assert scout.value_at(series, week(2), known_by=week(2)) == 5.0
+    assert scout.value_at(series, week(2)) is None
+
+
+def test_a_sparse_series_is_not_carried_forward() -> None:
+    series = {week(0): [(week(0), 1.0)]}
+    assert scout.value_at(series, week(1)) == 1.0
+    assert scout.value_at(series, week(5)) is None
+
+
+def test_a_flag_series_ranks_on_any_flip() -> None:
+    weeks = [week(i) for i in range(TRAIN_WEEKS)]
+    flags = {w: [(w, 1.0 if i in (5, 17) else 0.0)] for i, w in enumerate(weeks)}
+    target = {weeks[i]: 0.1 * math.sin(i) for i in range(1, TRAIN_WEEKS)}
+    assert scout.is_flag(flags)
+    prof = scout.profile(flags, weeks, target, target_bar=0.05, q=0.9)
+    assert prof is not None and prof.threshold == 0.5
+    up = {**flags, week(WEEK - 1): [(week(WEEK - 1), 0.0)], week(WEEK): [(week(WEEK), 1.0)]}
+    entry = Entry(contract="c", week=week(WEEK).isoformat(), next_week=week(NEXT).isoformat(),
+                  error=1.0, threshold=0.1, explained=False, explained_by=(), sources=())
+    found = scout.rank("c", [entry], {"t": {"flag": up}}, {("t", "flag"): prof})
+    assert [c.series for c in found] == ["flag"]
+
+
+def test_failed_fetches_count_against_the_limit(tmp_path: pathlib.Path) -> None:
+    fetch = Fetcher({LICENCE_URL: LICENCE_PAGE})            # the data page is gone
+    summary = run(tmp_path, fetch=fetch)
+    assert "example_index" in summary.skipped and summary.fetches == 1
+
+
+def test_a_source_with_no_page_is_skipped_not_ranked_unchecked(tmp_path: pathlib.Path) -> None:
+    summary = run(tmp_path, adapters={"example_index": Adapter(urls=())})
+    assert "licence is unchecked" in summary.skipped["example_index"]
+    assert not summary.candidates
+
+
+def test_a_source_with_licensed_series_is_private(tmp_path: pathlib.Path) -> None:
+    class Licensed(Adapter):
+        rules = SourceRules(source="example_index", series=Adapter.rules.series,
+                            licensed=frozenset({"LEAD"}))
+
+    summary = run(tmp_path, adapters={"example_index": Licensed()})
+    assert summary.candidates and all(c.private for c in summary.candidates)

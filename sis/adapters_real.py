@@ -1373,10 +1373,12 @@ def _adf_doc(text: str) -> dict[str, Any]:
     tasks: list[dict[str, Any]] = []
     bullets: list[dict[str, Any]] = []
 
-    def run(line: str) -> dict[str, Any]:
-        if len(line) > 4 and line.startswith("**") and line.endswith("**"):
-            return {"type": "text", "text": line[2:-2], "marks": [{"type": "strong"}]}
-        return {"type": "text", "text": line}
+    def run(line: str) -> list[dict[str, Any]]:
+        # Jira refuses an empty text node (HTTP 400): an empty line gives none.
+        if len(line) > 4 and line.startswith("**") and line.endswith("**") \
+                and line[2:-2].strip():
+            return [{"type": "text", "text": line[2:-2], "marks": [{"type": "strong"}]}]
+        return [{"type": "text", "text": line}] if line.strip() else []
 
     def flush() -> None:
         if tasks:
@@ -1394,22 +1396,21 @@ def _adf_doc(text: str) -> dict[str, Any]:
                 flush()
             tasks.append({"type": "taskItem",
                           "attrs": {"localId": f"t{len(content)}-{len(tasks)}", "state": "TODO"},
-                          "content": [run(line[6:])]})
+                          "content": run(line[6:])})
             continue
         if line.startswith("- "):
             if tasks:
                 flush()
             bullets.append({"type": "listItem",
-                            "content": [{"type": "paragraph", "content": [run(line[2:])]}]})
+                            "content": [{"type": "paragraph", "content": run(line[2:])}]})
             continue
         flush()
         if not line.strip():
             continue
         if line.startswith("## "):
-            content.append({"type": "heading", "attrs": {"level": 2},
-                            "content": [{"type": "text", "text": line[3:]}]})
+            content.append({"type": "heading", "attrs": {"level": 2}, "content": run(line[3:])})
         else:
-            content.append({"type": "paragraph", "content": [run(line)]})
+            content.append({"type": "paragraph", "content": run(line)})
     flush()
     return {"type": "doc", "version": 1, "content": content}
 

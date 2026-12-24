@@ -7,6 +7,7 @@ searches and pages (:class:`sis.adapters.RecordedWeb`).
 from __future__ import annotations
 
 import copy
+import dataclasses
 import json
 import pathlib
 from typing import Any
@@ -671,3 +672,61 @@ def test_a_search_lost_after_sending_is_charged_its_worst_case() -> None:
     with pytest.raises(llm.LLMCallFailed) as raised:
         _search(_Messages(error=TimeoutError("lost"))).search("q", limit=5)
     assert raised.value.cost_usd == pytest.approx(worst)
+
+
+@pytest.mark.parametrize("url", ["https:///no-host", "https://a.org/\x00x", "ftp://a.org/x",
+                                 None, 7])
+def test_only_https_urls_with_a_host_pass(url: object) -> None:
+    assert research._https(url) is None
+    assert research._https("https://www.eia.gov/x") == "https://www.eia.gov/x"
+
+
+def test_a_null_id_is_dropped_not_named_none() -> None:
+    answer = copy.deepcopy(ANSWER)
+    answer["candidates"][0]["id"] = None
+    found, dropped = research.parse_answer(json.dumps(answer))
+    assert found == [] and "is not a source id" in dropped[0]
+
+
+def test_two_fenced_blocks_are_not_read_as_one() -> None:
+    text = f"```json\n{json.dumps(ANSWER)}\n```\nand\n```json\n{{\"x\": 1}}\n```"
+    found, _ = research.parse_answer(text)
+    assert [c.id for c in found] == ["eia.padd5-refinery-utilisation"]
+
+
+def test_a_cut_off_answer_is_not_used() -> None:
+    cut = _answer()
+    cut = llm.ToolTurn(response=dataclasses.replace(cut.response, truncated=True),
+                       calls=(), content=cut.content)
+    client = _Fake(_call("web_search", {"query": "PADD 5 refinery utilisation weekly"}, "s1"),
+                   cut)
+    outcome, tracker = _research(client)
+    assert outcome.filed is None and outcome.candidates == ()
+    assert any("cut off" in line for line in outcome.log)
+
+
+def test_no_answer_from_memory_when_not_one_search_fits() -> None:
+    client = _Fake(_answer())
+    outcome, _ = _research(client, limits=_limits(spend_usd=0.001))
+    assert client.requests == [] and outcome.candidates == ()
+
+
+def test_no_candidates_asks_the_tracker_nothing() -> None:
+    class Silent(InMemoryProposalTracker):
+        def proposals(self, project: str, label: str) -> Any:
+            raise AssertionError("asked")
+
+    client = _Fake(_call("web_search", {"query": "PADD 5 refinery utilisation weekly"}, "s1"),
+                   _answer({"candidates": []}))
+    outcome, _ = _research(client, tracker=Silent())
+    assert outcome.filed is None
+
+
+def test_adf_doc_has_no_empty_text_nodes() -> None:
+    doc = _adf_doc("## \n- [ ] \n- \n****\nplain")
+
+    def texts(node: Any) -> list[str]:
+        own = [node["text"]] if node.get("type") == "text" else []
+        return own + [t for child in node.get("content", []) for t in texts(child)]
+
+    assert all(t for t in texts(doc)) and "plain" in texts(doc)

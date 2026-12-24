@@ -69,11 +69,12 @@ from sis.discovery import WORKLIST, Entry
 from sis.paths import RUNTIME_DIR, SENSOR_TRACES_DIR
 from sis.ports import Reading
 from sis.scoring import DEFAULT_SHOCK_QUANTILE, quantile
-from sis.sensor_input import SourceRules
+from sis.sensor_input import Absent, SourceRules
 from sis.sensor_trace import Fetched
 
 CANDIDATES = RUNTIME_DIR / "discovery" / "candidates.jsonl"
 TRACES = SENSOR_TRACES_DIR / "discovered"
+TEXT_TRACES = SENSOR_TRACES_DIR / "text"
 
 WARNS_AHEAD = "warns ahead"
 AFTER_THE_FACT = "explains after the fact"
@@ -139,14 +140,23 @@ class Summary:
 
 
 Series = Mapping[datetime.datetime, list[tuple[datetime.datetime, float]]]
+# The oldest period a weekly value may come from: a series silent this long
+# has no value this week, rather than its last one carried forward.
+_STALE = datetime.timedelta(days=14)
 
 
-def by_period(readings: Iterable[Reading]) -> dict[str, dict[datetime.datetime,
-                                                            list[tuple[datetime.datetime, float]]]]:
-    """Each series' values by period, every vintage as (known_at, value). Pure."""
+def by_period(readings: Iterable[Reading], absent: Iterable[Absent] = ()
+              ) -> dict[str, dict[datetime.datetime, list[tuple[datetime.datetime, float]]]]:
+    """Each series' values by period, every vintage as (known_at, value). Pure.
+
+    A stated absence is a vintage too, held as NaN: a later withdrawal or
+    blank supersedes the value before it (:func:`value_at` passes it over).
+    """
     out: dict[str, dict[datetime.datetime, list[tuple[datetime.datetime, float]]]] = {}
     for r in readings:
         out.setdefault(r.series, {}).setdefault(r.event_time, []).append((r.known_at, r.value))
+    for a in absent:
+        out.setdefault(a.series, {}).setdefault(a.event_time, []).append((a.known_at, math.nan))
     for periods in out.values():
         for vintages in periods.values():
             vintages.sort()
@@ -158,12 +168,22 @@ def value_at(series: Series, t: datetime.datetime,
     """The series' value for the latest period at or before *t*. Pure.
 
     With *known_by*, as it was known then: only vintages known by it count,
-    and a period with none known yet is passed over.
+    and a period with none known yet is passed over, as is one whose latest
+    vintage is a stated absence (NaN). Only the latest period at or before
+    *t* and the one before it are looked at, so a sparse series never passes
+    a value from months ago off as this week's.
     """
+    looked = 0
     for period in sorted((p for p in series if p <= t), reverse=True):
+        if t - period > _STALE:
+            return None
         vintages = [v for k, v in series[period] if known_by is None or k <= known_by]
         if vintages:
-            return vintages[-1]
+            looked += 1
+            if math.isfinite(vintages[-1]):
+                return vintages[-1]
+            if looked >= 2:
+                return None
     return None
 
 
@@ -228,14 +248,27 @@ def profile(series: Series, weeks: Sequence[datetime.datetime],
     moves = weekly_moves(series, weeks)
     if len(moves) < MIN_HISTORY:
         return None
-    bar = quantile([abs(m) for m in moves.values()], q)
-    if bar <= 0.0:
+    if is_flag(series):
+        # A 0/1 flag: any flip is a move, however rare (a quantile of {0, 1}
+        # moves would be 0 or 1, and neither ranks).
+        if not any(moves.values()):
+            return None
+        bar = 0.5
+    else:
+        bar = quantile([abs(m) for m in moves.values()], q)
+    if not math.isfinite(bar) or bar <= 0.0:
         return None
     shared = [w for w in moves if w in target_moves]
     r = correlation([moves[w] for w in shared], [target_moves[w] for w in shared])
     sign = 0 if abs(r) < MIN_CORRELATION else (1 if r > 0 else -1)
     alone = sum(1 for w in shared if abs(moves[w]) > bar and abs(target_moves[w]) <= target_bar)
     return Profile(threshold=bar, sign=sign, false_alarms=alone / len(shared) if shared else 0.0)
+
+
+def is_flag(series: Series) -> bool:
+    """Whether every value of *series* is 0 or 1 (a text signal's flag). Pure."""
+    values = {v for vintages in series.values() for _, v in vintages if math.isfinite(v)}
+    return bool(values) and values <= {0.0, 1.0}
 
 
 def rank(contract: str, entries: Sequence[Entry],
@@ -262,16 +295,19 @@ def rank(contract: str, entries: Sequence[Entry],
                 if prof is None:
                     continue
                 # Already visible when the forecast was made: the move into
-                # the week, as known by then. Otherwise: the move over the
-                # forecast week, as known now.
+                # the week, as known by then. Otherwise, as known now: the
+                # move into the week (published late), then over the
+                # forecast week.
                 early = _move(series, start, week, known_by=week)
-                late = _move(series, week, forecast)
                 if early is not None and abs(early) > prof.threshold:
                     tag, move = WARNS_AHEAD, early
-                elif late is not None and abs(late) > prof.threshold:
-                    tag, move = AFTER_THE_FACT, late
                 else:
-                    continue
+                    late = next((m for m in (_move(series, start, week),
+                                             _move(series, week, forecast))
+                                 if m is not None and abs(m) > prof.threshold), None)
+                    if late is None:
+                        continue
+                    tag, move = AFTER_THE_FACT, late
                 price = moves.get(entry.week)
                 direction = 0
                 if prof.sign and price:
@@ -288,7 +324,9 @@ def _move(series: Series, start: datetime.datetime, end: datetime.datetime,
           known_by: datetime.datetime | None = None) -> float | None:
     a = value_at(series, start, known_by)
     b = value_at(series, end, known_by)
-    return None if a is None or b is None else b - a
+    if a is None or b is None or not math.isfinite(b - a):
+        return None
+    return b - a
 
 
 def report(summary: Summary) -> str:
@@ -351,15 +389,38 @@ class Bounds:
                    per_source=int(config.get("discovery.scout_max_fetches_per_source")))
 
 
+def text_traces(contract: str, approved: Mapping[str, sensor_sources.ApprovedSource],
+                folder: pathlib.Path) -> dict[str, tuple[SourceRules, pathlib.Path]]:
+    """The approved text sources' flag traces that exist for *contract*."""
+    from sis import text_signals
+
+    schema = text_signals.SCHEMAS.get(contract)
+    if schema is None:
+        return {}
+    out: dict[str, tuple[SourceRules, pathlib.Path]] = {}
+    for source_id in approved:
+        trace = folder / f"{source_id}.jsonl"
+        if source_id in text_signals.TEXT_ADAPTERS and trace.is_file():
+            out[source_id] = (schema.rules(source_id), trace)
+    return out
+
+
 def capture(adapter: SourceAdapter, gated: sensor_sources.GatedFetch, *, trace: pathlib.Path,
-            now: datetime.datetime, budget: int) -> tuple[int, str]:
+            now: datetime.datetime, budget: int, used: list[int] | None = None) -> tuple[int, str]:
     """One capture of *adapter*'s source into *trace*; (fetches used, report line).
 
-    Raises on any failure; the caller logs it as a skip.
+    Raises on any failure; the caller logs it as a skip. Every fetch tried
+    is counted in *used*, failed ones too, so a failing source cannot spend
+    past the run's fetch limit. A source with no page to fetch is refused:
+    its licence would go unchecked while its old trace is ranked.
     """
     urls = list(adapter.urls(now))[:budget]
+    if not urls:
+        raise ValueError("the adapter names no page to fetch, so its licence is unchecked")
+    tried = used if used is not None else [0]
     fetched: list[Fetched] = []
     for url in urls:
+        tried[0] += 1
         fetched.extend(adapter.parse(url, gated(adapter.source_id, url)))
     stamp = now.strftime("%Y%m%dT%H%M%SZ")
     added = sensor_trace.append(trace, lambda prior: sensor_trace.capture_lines(
@@ -375,7 +436,8 @@ def run(contract: str, training: TrainingSplit, *, fetch: Callable[[str], str],
         traces: pathlib.Path = TRACES, now: datetime.datetime | None = None,
         bounds: Bounds | None = None, q: float = DEFAULT_SHOCK_QUANTILE,
         price_moves: Mapping[str, float] | None = None,
-        page: Callable[[str, str], object] | None = None) -> Summary:
+        page: Callable[[str, str], object] | None = None,
+        text: pathlib.Path = TEXT_TRACES) -> Summary:
     """Capture each approved source with an adapter, rank, and append the candidates."""
     from sis import discovery
 
@@ -393,6 +455,7 @@ def run(contract: str, training: TrainingSplit, *, fetch: Callable[[str], str],
     target_bar = quantile([abs(m) for m in target_moves.values()], q) if target_moves else 0.0
     series_by_source: dict[str, dict[str, Series]] = {}
     profiles: dict[tuple[str, str], Profile] = {}
+    licensed: set[str] = set()
     for source_id in sorted(approved):
         adapter = adapters.get(source_id)
         if adapter is None:
@@ -403,21 +466,36 @@ def run(contract: str, training: TrainingSplit, *, fetch: Callable[[str], str],
             summary.skipped[source_id] = "the run's fetch limit is reached"
             continue
         trace = traces / f"{source_id}.jsonl"
+        tried = [0]
         try:
-            used, line = capture(adapter, gated, trace=trace, now=now, budget=left)
-            summary.fetches += used
+            _, line = capture(adapter, gated, trace=trace, now=now, budget=left, used=tried)
+            summary.fetches += tried[0]
             summary.captured[source_id] = line
-            readings, _ = sensor_trace.read_back(sensor_trace.load(trace), adapter.rules)
+            readings, absent = sensor_trace.read_back(sensor_trace.load(trace), adapter.rules)
         except Exception as exc:  # noqa: BLE001 - a failing source is a skip, never a crash
+            summary.fetches += tried[0]
             summary.skipped[source_id] = f"{type(exc).__name__}: {str(exc)[:200]}"
             continue
-        named = by_period(readings)
+        if adapter.rules.licensed:
+            licensed.add(source_id)
+        named = by_period(readings, absent)
         series_by_source[source_id] = dict(named)
-        for name, series in named.items():
+    # Text signals' flags (OMNI-326), read from their traces: text_signals
+    # captures them (and checks the licence) earlier in the same run.
+    for source_id, (rules, trace) in sorted(text_traces(contract, approved, text).items()):
+        try:
+            readings, absent = sensor_trace.read_back(sensor_trace.load(trace), rules)
+        except Exception as exc:  # noqa: BLE001 - a broken trace is a skip
+            summary.skipped[source_id] = f"{type(exc).__name__}: {str(exc)[:200]}"
+            continue
+        series_by_source[source_id] = dict(by_period(readings, absent))
+    for source_id, by_name in series_by_source.items():
+        for name, series in by_name.items():
             prof = profile(series, weeks, target_moves, target_bar, q)
             if prof is not None:
                 profiles[(source_id, name)] = prof
     private = frozenset(s for s, e in approved.items() if e.cls == sensor_sources.PRIVATE)
+    private |= licensed
     summary.candidates = rank(contract, entries, series_by_source, profiles,
                               price_moves=price_moves, private=private)
     summary.new = write(out, summary.candidates)

@@ -14,8 +14,9 @@ release renames that heading to the new tag.
 ## Unreleased
 
 - OMNI-321: `scripts/aws_scheduled_run.py run --discovery` runs the worklist,
-  research, scout and text signals after the loop, keeping their state in the
-  bucket under `discovery/`; off by default, and no step can end the run.
+  research, text signals and the scout after a clean loop exit, keeping their
+  state in the bucket under `discovery/` (the base stack must be re-applied
+  for the box's write access); off by default, and no step can end the run.
   `docs/SENSOR_ADOPTION.md` is the design for OMNI-325 (not built).
 - OMNI-326 (sensor discovery 5): `python -m sis.text_signals run` reads
   licence-approved text sources, has the researcher model extract a fixed

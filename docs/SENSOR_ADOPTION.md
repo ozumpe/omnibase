@@ -23,8 +23,10 @@ is built, because it changes what may write the exam.
    `sis/holdout.py` keys the budget by the fixture's file digest, so as built
    a column change would start a fresh one. **Decided (you, 2026-12-24):
    carry it over, with the concern that the model gets enough tuning: tuning
-   on the training split is free, and a training-split pre-check (story 5)
-   must pass before a held-out judgement is spent.**
+   on the training split is free, and a training-split pre-check (story 4)
+   must pass before a held-out judgement is spent.** A contract with no
+   judgements left still needs a rotation (`build_fixture.py --rotate`)
+   before an adopted sensor can be judged: carrying over zero gives zero.
 
 ## The problem
 
@@ -48,26 +50,33 @@ human-approved promote path may do that (`sis/contract_author.py`, OMNI-215).
    trace it comes from. The fixture builder builds the training split and
    the held-out fixture with the extra series into `runtime/contract_staging/`
    (never `specs/` directly). The held-out *weeks* do not change: only a
-   column is added, so the exam stays the same questions.
+   column is added, so the exam stays the same questions. A private series
+   (a licensed one) goes only into the gitignored `specs/<contract>/private/`
+   files, never into the git-tracked `training.json`: FORBIDDEN code refuses
+   it, as the fixture builder already refuses the LA spot price (OMNI-187).
 3. **Gate the staged change.** Before any model is judged, a check confirms
    that the staged fixture differs from the current one only by the new
    series, that every new value passes the sensor door and the replay rule,
    and that the old columns are byte-identical. This check is FORBIDDEN code,
    next to the fixture builder.
-4. **Write `specs/`.** In mode `human` (default) this is the existing promote
-   step with a reviewed digest. In mode `auto_new_approved` the loop may do
-   it itself, but only when the change is a new input from an approved
-   source and step 3 passed. A change to an existing input, a source not in
+4. **Judge from staging, then write `specs/`.** The candidate is judged
+   against the staged fixture in `runtime/contract_staging/`, so a crash or a
+   SIGTERM mid-judgement leaves `specs/` untouched (the AWS box can't write
+   `specs/` at all). Only a pass writes it. In mode `human` (default) this is
+   the existing promote step with a reviewed digest. In mode
+   `auto_new_approved` the loop may do it itself, but only when the change is
+   a new input from an approved source and step 3 passed. A change to an existing input, a source not in
    the approved file, or any other difference stops at promote in every
    mode. The adoption is recorded in the episodic store and announced through
    the Notifier.
 5. **Retrain and judge.** The proposer gets the new series on the training
    split (workbench, docker only) and the candidate goes through the normal
    gauntlet: it must beat the baseline and the merged model (`BacktestSkill`,
-   OMNI-237), and, once OMNI-320 lands, cut the count of unexplained shocks.
+   OMNI-237), and cut the count of unexplained shocks (OMNI-320's shock
+   threshold).
 6. **Keep or drop.** On a pass the model is promoted as any other (observed
-   merge). On a fail the contract change is reverted (step 4 in reverse, same
-   rules), and the series is recorded as rejected for those weeks. An adopted
+   merge). On a fail the staged change is dropped (and, where `specs/` was
+   already written, reverted by step 4 in reverse, same rules), and the series is recorded as rejected for those weeks. An adopted
    input resets the futility counter (OMNI-228).
 
 ## Holdout budget
@@ -80,10 +89,10 @@ inherits what is left.
 
 ## Mode key
 
-`policy.sensor_adoption`: `human` (default) or `auto_new_approved`. Human-only
-like the other FORBIDDEN keys: env or CLI, never the loop, and the loop
-refuses to start if the value changed since the last run without a human
-setting it.
+`policy.sensor_adoption`: `human` (default) or `auto_new_approved`. Host-only,
+like `policy.feature_promotion`: env or CLI, never `config.yml` or the loop.
+An ephemeral AWS box has no earlier local config to compare with, so the
+runner passes it on the command line each run.
 
 ## Proposed stories
 
@@ -94,8 +103,11 @@ setting it.
    promote (mode `human` only), record tried-and-rejected.
 3. Mode `auto_new_approved`: the narrow automatic `specs/` write, its
    episodic record and Notifier message, and revert on a failed judgement.
-5. Training-split pre-check: a candidate must beat the merged model on a
+4. Training-split pre-check: a candidate must beat the merged model on a
    time-ordered split of the training weeks before any held-out judgement
-   (FORBIDDEN gate code).
-4. End-to-end test on synthetic data: a planted driver is found, adopted and
+   (FORBIDDEN gate code). The split's last weeks are a validation tail the
+   proposer's workbench never sees, so the check is out of sample, not an
+   in-sample sanity filter; with 56 training weeks it is a cheap screen, not
+   a verdict, and only the held-out judgement promotes.
+5. End-to-end test on synthetic data: a planted driver is found, adopted and
    beats the model; a decoy is rejected; one holdout judgement per verdict.
