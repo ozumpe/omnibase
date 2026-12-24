@@ -84,6 +84,8 @@ resource "aws_iam_role_policy" "least" {
           "${aws_s3_bucket.artifacts.arn}/runs/*",
           "${aws_s3_bucket.artifacts.arn}/traces/*",
           "${aws_s3_bucket.artifacts.arn}/series/*",
+          # Sensor discovery's state between boxes (OMNI-321, --discovery).
+          "${aws_s3_bucket.artifacts.arn}/discovery/*",
         ]
       },
       {

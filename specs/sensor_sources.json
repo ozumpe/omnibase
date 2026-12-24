@@ -1,0 +1,4 @@
+{
+  "about": "Data sources a human has approved for sensor discovery (OMNI-323). Add an entry only after reading the source's licence; licence_sha256 is `python -m sis.sensor_sources digest <saved licence page>`. The loop never writes this file.",
+  "sources": []
+}

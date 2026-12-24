@@ -656,7 +656,9 @@ touch the code a rule is about. History (what changed when) belongs in
     of a reading (`sis/ports.py`, OMNI-31), the door sensor data comes in
     through (`sis/sensor_input.py`, OMNI-32), the capture trace
     (`sis/sensor_trace.py`, OMNI-33), the event signal derived from it
-    (`sis/events.py`, OMNI-227), what a replay shows a model and the
+    (`sis/events.py`, OMNI-227), which discovered sources a human approved
+    and whether their licence still reads as approved (`sis/sensor_sources.py`
+    with `specs/sensor_sources.json`, OMNI-323), what a replay shows a model and the
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
     OMNI-35), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's

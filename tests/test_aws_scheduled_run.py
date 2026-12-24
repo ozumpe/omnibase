@@ -109,8 +109,21 @@ case "$1 $2" in
     else echo '{"anthropic": {"api_key": "sk-test-abcd"}}'; fi ;;
   "s3 sync")
     echo "aws s3 sync $3 $4" >> "$HOME/calls"
+    case "$4" in s3://*)
+      # An upload: local -> bucket.
+      if [ -n "${FAKE_PUT_DENIED:-}" ] && [[ $4 == *"$FAKE_PUT_DENIED"* ]]; then
+        echo "upload failed: An error occurred (AccessDenied) when calling PutObject" >&2
+        exit 1
+      fi
+      dst="$FAKE_BUCKET/${4#s3://*/}"; mkdir -p "$dst"; cp -R "$3/." "$dst"; exit 0 ;;
+    esac
     src="$FAKE_BUCKET/${3#s3://*/}"
-    if [ ! -d "$src" ]; then echo "fatal error: no such prefix" >&2; exit 1; fi
+    if [ -n "${FAKE_SYNC_DENIED:-}" ] && [[ $3 == *"$FAKE_SYNC_DENIED"* ]]; then
+      echo "fatal error: An error occurred (AccessDenied) when calling ListObjectsV2" >&2
+      exit 1
+    fi
+    # A prefix with nothing under it syncs nothing, and succeeds, as aws does.
+    if [ ! -d "$src" ]; then mkdir -p "$4"; exit 0; fi
     # --exclude '*' --include <pattern>: only the files the patterns name, as aws does.
     include=$(printf '%s\\n' "$@" | sed -n '/^--include$/{n;p}')
     mkdir -p "$4"
@@ -167,6 +180,9 @@ case "$1 $2" in
       get-object) cp "$obj" "$out" ;;
       put-object) cp "$body" "$obj" ;;
     esac ;;
+  "s3 cp")
+    echo "aws s3 cp $3 $4" >> "$HOME/calls"
+    dst="$FAKE_BUCKET/${4#s3://*/}"; mkdir -p "$(dirname "$dst")"; cp "$3" "$dst" ;;
   "sns publish") echo "aws $*" >> "$HOME/calls" ;;
   *) echo "unexpected aws $*" >&2; exit 2 ;;
 esac
@@ -174,6 +190,8 @@ esac
 _FAKE_POETRY = """#!/bin/bash
 echo "poetry $*" >> "$HOME/calls"
 case "$*" in *main.py*)
+  if [ -n "${FAKE_LOOP_SAYS:-}" ]; then echo "$FAKE_LOOP_SAYS"; fi
+  echo "[sis] artifacts synced to s3://the-bucket/runs/20261127-1500/ (loop.log)"
   echo "llm ${SIS_LLM_PROVIDER:-} ${SIS_LLM_MODEL:-} ${SIS_REVIEWER_LLM_PROVIDER:-}\
  anthropic=${ANTHROPIC_API_KEY:-} gemini=${GEMINI_API_KEY:-}" >> "$HOME/calls" ;;
 esac
@@ -190,6 +208,11 @@ case "$*" in
     done
     if [ -n "${FAKE_SHRINK:-}" ]; then : > runtime/episodic_scored.jsonl; fi
     exit "${FAKE_CAPTURE_EXIT:-0}" ;;
+  *"run python -c import sis.research"*)
+    if [ -n "${FAKE_OLD_RELEASE:-}" ]; then exit 1; fi ;;
+  *"python -m sis.research run"*)
+    mkdir -p runtime/discovery; echo '{"week": "w"}' >> runtime/discovery/researched.jsonl
+    exit "${FAKE_RESEARCH_EXIT:-0}" ;;
   *"run python -c"*ScoredWeek*)
     if grep -q torn runtime/episodic_scored.jsonl; then
       echo "JSONDecodeError: Expecting value" >&2; exit 1
@@ -268,7 +291,7 @@ def test_a_private_fixture_is_fetched_and_checked_before_the_run(tmp_path: pathl
 
 
 @pytest.mark.parametrize("uploaded, bucket, says", [
-    (None, "the-bucket", "could not fetch specs/ca_price_wholesale/private/"),
+    (None, "the-bucket", "No such file or directory"),
     ({"2020-01-06": _EPISODES["2020-01-06"]}, "the-bucket", "does not match private.json"),
     ({**_EPISODES, "2020-01-13": b'{"args": [3]}'}, "the-bucket", "does not match private.json"),
     (_EPISODES, None, "ARTIFACTS_BUCKET is not set"),
@@ -285,6 +308,15 @@ def test_private_fixtures_that_cannot_be_fetched_or_differ_end_the_run_before_an
     assert "check_connections" not in calls and "main.py" not in calls
     # What reaches the log names files, never their contents.
     assert '"args"' not in log
+
+
+def test_private_fixtures_the_box_may_not_read_end_the_run_before_any_spend(
+        tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=_EPISODES, indexed=_EPISODES)
+    code, log, calls = _run_box(tmp_path, home, extra={"FAKE_SYNC_DENIED": "/specs/"})
+    assert code == 1
+    assert "could not fetch specs/ca_price_wholesale/private/" in log
+    assert "nothing was spent" in log and "main.py" not in calls
 
 
 def test_a_contract_without_a_private_index_fetches_nothing(tmp_path: pathlib.Path) -> None:
@@ -310,8 +342,8 @@ def test_earlier_runs_logs_are_fetched_for_the_holdout_budget(tmp_path: pathlib.
 def test_earlier_runs_logs_that_cannot_be_fetched_end_the_run_before_any_spend(
         tmp_path: pathlib.Path) -> None:
     home = _box(tmp_path, uploaded=None, indexed=None)
-    shutil.rmtree(tmp_path / "bucket" / "runs")
-    code, log, calls = _run_box(tmp_path, home, contract="roman")
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={"FAKE_SYNC_DENIED": "/runs/"})
     assert code == 1
     assert "could not fetch earlier runs' episodic logs" in log and "nothing was spent" in log
     assert "check_connections" not in calls and "main.py" not in calls
@@ -1123,7 +1155,7 @@ def test_the_box_writes_only_where_a_run_writes() -> None:
     write = base.split('Sid    = "WriteRunArtifacts"')[1].split("Sid")[0]
     assert re.search(r'Action = "s3:PutObject"', write)
     keys = set(re.findall(r'artifacts\.arn\}/([^"]*)"', write))
-    assert keys == {"runs/*", "traces/*", "series/*"}
+    assert keys == {"runs/*", "traces/*", "series/*", "discovery/*"}
     assert sr.TRACE_KEY.startswith("traces/") and sr.SERIES_KEY.startswith("series/")
     read = base.split('Sid      = "ReadArtifacts"')[1].split("Sid")[0]
     assert "PutObject" not in read
@@ -1446,3 +1478,108 @@ def test_a_provider_or_model_that_is_not_one_never_reaches_the_shell(
         field: str, value: str) -> None:
     with pytest.raises(ValueError):
         _cfg(**{field: value})
+
+
+# --- sensor discovery after the loop (OMNI-321) -----------------------------------
+
+
+def _discovery_bucket(tmp_path: pathlib.Path) -> None:
+    for _, prefix in sr.DISCOVERY_DIRS:
+        (tmp_path / "bucket" / prefix).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "bucket" / "discovery" / "state" / "researched.jsonl").write_text(
+        '{"week": "earlier"}\n')
+
+
+def test_discovery_is_off_unless_asked_for(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    code, log, calls = _run_box(tmp_path, home)
+    assert code == 0, log
+    assert "sis.research" not in calls and "discovery" not in log
+
+
+def test_discovery_runs_after_the_loop_and_keeps_its_state(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    order = [calls.index(f"python -m {m}") for m in
+             ("sis.discovery worklist", "sis.research run", "sis.text_signals run",
+              "sis.scout run")]
+    assert calls.index("main.py") < order[0] and order == sorted(order)
+    assert calls.index("aws s3 sync s3://the-bucket/discovery/state/") < order[0]
+    assert calls.index("aws s3 sync runtime/discovery/ s3://the-bucket/discovery/state/") \
+        > order[-1]
+    kept = (tmp_path / "bucket" / "discovery" / "state" / "researched.jsonl").read_text()
+    assert kept.splitlines() == ['{"week": "earlier"}', '{"week": "w"}']
+    assert log.rstrip().endswith(f"[scheduled] {RUN} exit 0")
+    # The loop's last sync came before discovery: its log goes up again.
+    assert calls.index("aws s3 cp runtime/loop.log s3://the-bucket/runs/20261127-1500/"
+                       "loop.log") > order[-1]
+    synced = (tmp_path / "bucket" / "runs" / "20261127-1500" / "loop.log").read_text()
+    assert log.startswith(synced) and synced.endswith("(loop.log)\n")
+
+
+def test_discovery_state_written_into_the_bucket_is_allowed_by_its_policy() -> None:
+    policy = (pathlib.Path(__file__).parents[1] / "infra" / "aws" / "main.tf").read_text()
+    for _, prefix in sr.DISCOVERY_DIRS:
+        top = prefix.split("/", 1)[0]
+        assert f'"${{aws_s3_bucket.artifacts.arn}}/{top}/*"' in policy, prefix
+
+
+@pytest.mark.parametrize("says", [
+    "[loop] stopped after 1 cycle(s): interrupted (Ctrl-C, SIGTERM or a closed terminal); x",
+    "[loop] crashed: RuntimeError",
+    "[sis] HOLDING the loop",
+])
+def test_discovery_runs_only_after_a_clean_loop_exit(tmp_path: pathlib.Path, says: str) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True, extra={"FAKE_LOOP_SAYS": says})
+    assert "the loop did not end cleanly; skipped" in log, log
+    assert "sis.research run" not in calls
+
+
+def test_a_discovery_write_back_that_fails_pages(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_PUT_DENIED": "discovery/state",
+                                       "SIS_NOTIFY_SNS_TOPIC_ARN": "arn:aws:sns:x:1:t"})
+    assert code == 0, log
+    assert "could not write discovery/state/ back" in log
+    assert "sns publish" in calls and "sensor discovery could not keep its state" in calls
+
+
+def test_a_failing_discovery_step_never_ends_the_run(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_RESEARCH_EXIT": "3"})
+    assert code == 0, log
+    assert "sis.research failed; the rest goes on" in log
+    assert "python -m sis.scout run" in calls
+    assert f"[scheduled] {RUN} exit 0" in log
+
+
+def test_discovery_without_its_state_runs_nothing(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_SYNC_DENIED": "/discovery/state/"})
+    assert code == 0, log
+    assert "could not fetch discovery/state/" in log and "sis.research run" not in calls
+
+
+def test_discovery_on_a_new_bucket_starts_from_empty(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)   # no discovery/ yet
+    assert code == 0, log
+    assert "sis.research run" in calls
+
+
+def test_discovery_is_skipped_on_a_release_without_it(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_OLD_RELEASE": "1"})
+    assert code == 0, log
+    assert "not in this release; skipped" in log and "sis.research run" not in calls

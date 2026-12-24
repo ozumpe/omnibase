@@ -13,6 +13,35 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-321: `scripts/aws_scheduled_run.py run --discovery` runs the worklist,
+  research, text signals and the scout after a clean loop exit, keeping their
+  state in the bucket under `discovery/` (the base stack must be re-applied
+  for the box's write access); off by default, and no step can end the run.
+  `docs/SENSOR_ADOPTION.md` is the design for OMNI-325 (not built).
+- OMNI-326 (sensor discovery 5): `python -m sis.text_signals run` reads
+  licence-approved text sources, has the researcher model extract a fixed
+  schema per contract, keeps only events whose verbatim quote checks out, and
+  writes weekly 0/1 flags known at publication time into
+  `runtime/sensor_traces/text/`. No text stored; spend capped by
+  `discovery.text_spend_usd` under the hard cap. No text adapters yet.
+- OMNI-324 (sensor discovery 3): `python -m sis.scout run` captures each
+  approved source that has an adapter (through the licence gate and the sensor
+  door, into `runtime/sensor_traces/discovered/`) and ranks its series per
+  unexplained week, tagged "warns ahead" or "explains after the fact" by
+  `known_at`, into `runtime/discovery/candidates.jsonl`. Bounded by
+  `discovery.scout_max_fetches*`; a failing source is a logged skip. No
+  adapters are written yet. `HttpDataFetch` reads text data as sent.
+- OMNI-323 (sensor discovery 2): `python -m sis.research run` has a model
+  search the web for sources that could explain the worklist's unexplained
+  weeks, pre-scan each licence and file one proposal in Jira
+  (`discovery.proposal_project`, TES) with a licence checklist; new weeks
+  only, a source already proposed gets a comment. Spend is capped per run
+  (`discovery.research_spend_usd`, $1.00) and reserved under the hard cap
+  (`brakes.reserve_saved`/`charge_saved`). Web search and page fetch sit behind
+  a new `WebResearch` port (replay by default; Anthropic's search tool and an
+  https text-only fetch for real). No discovered source's data is read unless
+  a human lists it in `specs/sensor_sources.json` with its licence's sha256
+  (`sis/sensor_sources.py`, FORBIDDEN; a changed licence refuses and pages).
 - OMNI-339: `docs/CONFIG.md` documents every setting: engine keys (tables
   generated from `sis.config.SCHEMA` by `scripts/config_reference.py`), other
   env vars, secrets, contract fields and Terraform variables.

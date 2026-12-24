@@ -292,6 +292,93 @@ poetry run python -m sis.discovery worklist --contract ca_price_wholesale
 - New weeks are appended to `runtime/discovery/worklist.jsonl` (gitignored);
   re-running adds nothing. No licensed series is used or written.
 
+## Finding and approving new sources (OMNI-323)
+
+The second step: a model researches the unexplained weeks and files one
+proposal in Jira (`discovery.proposal_project`, TES by default) with candidate
+sources, a licence pre-scan for each and a licence checklist.
+
+```bash
+poetry run python -m sis.research run --contract ca_price_wholesale
+```
+
+- It runs only for unexplained weeks it has not researched yet
+  (`runtime/discovery/researched.jsonl`), so a second run on the same
+  worklist spends nothing. It needs `ANTHROPIC_API_KEY` (search) and the
+  Atlassian secrets.
+- Spend: at most `discovery.research_spend_usd` ($1.00) per run, model and
+  searches together, reserved under the loop's hard cap before any call.
+- It reads documentation and licence pages only; data files are refused.
+- A source already proposed gets a comment with the new weeks, not a new issue.
+
+**Approving a source is a human act, done in git.** Read the licence, save the
+page as you read it, and add an entry to `specs/sensor_sources.json` in a PR:
+
+```bash
+poetry run python -m sis.sensor_sources digest saved-licence.html   # licence_sha256
+poetry run python -m sis.sensor_sources list
+```
+
+An entry names the source id from the proposal, its publisher, the `hosts`
+its data may come from, `licence_url`, `licence_sha256`, `approved_on`,
+`approver` and `class` (`public`, or `private` for model-only data kept under
+`specs/<name>/private/`). Nothing reads a discovered source that is not in the
+file, or one whose licence page no longer hashes to the approved text: that
+source is refused and you are paged. Ticking the boxes in Jira records your
+reading; it approves nothing by itself.
+
+## Ranking approved sources per week (OMNI-324)
+
+The third step: the scout captures each approved source that has an adapter
+and ranks its series against each unexplained week.
+
+```bash
+poetry run python -m sis.scout run --contract ca_price_wholesale
+```
+
+- A source needs an adapter in `sis.scout.ADAPTERS` (the pages to fetch, how
+  to read them, when each period is published). An approved source without
+  one is skipped with a log line. Every fetch goes through the licence gate,
+  every value through the sensor door, into
+  `runtime/sensor_traces/discovered/<source>.jsonl`.
+- Each series that moved past its own training-split threshold is tagged
+  **warns ahead** (it moved into the week, by values known then) or
+  **explains after the fact** (it moved only over the week forecast). The
+  two are listed apart; a late publication is never "warns ahead".
+- Score: moved, plus or minus half for direction (against the training
+  split's correlation with the target, when known), minus the share of
+  training weeks it moved alone. Ties break by name.
+- Output: `runtime/discovery/candidates.jsonl` and a report of names, tags
+  and scores, never a value. Fetches are capped by
+  `discovery.scout_max_fetches` and `discovery.scout_max_fetches_per_source`.
+  A failing source is a skip; nothing is adopted here.
+
+Adopting a ranked series as a model input (OMNI-325) is designed, not built:
+`docs/SENSOR_ADOPTION.md`.
+
+## Text sources to dated flags (OMNI-326)
+
+Causes reported only in words (an unplanned outage, a pipeline break, a
+wildfire, a new tax) become weekly 0/1 flags the scout can rank.
+
+```bash
+poetry run python -m sis.text_signals run --contract ca_price_wholesale
+```
+
+- Only approved sources with a text adapter in
+  `sis.text_signals.TEXT_ADAPTERS` are read; none is written yet.
+- The model sees each document escaped and quoted as data, with no tools, and
+  answers in the contract's fixed schema (`SCHEMAS`: kinds, regions). Code
+  keeps an event only if its quote is word for word in the document, names
+  the kind's keywords and does not read as an instruction, and its date is
+  not after the publication.
+- A flag is known at the publication of the first document that reported it;
+  it is written to `runtime/sensor_traces/text/<source>.jsonl` and never
+  lowered by a later run. No document text is stored, only links and digests
+  (`runtime/discovery/text_seen.jsonl`, so nothing is paid for twice).
+- Spend: `discovery.text_spend_usd` per run, reserved under the hard cap;
+  documents capped by `discovery.text_max_documents`.
+
 ## Scenarios
 
 Seeded, reproducible stress inputs (OMNI-34). They can reject a candidate,

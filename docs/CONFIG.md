@@ -146,6 +146,32 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 |---|---|---|---|---|
 | `sensor.backend` | `sim` | `SIS_SENSOR` | forbidden | 'sim' replays a canned trace, with no network; 'real' reads EIA's petroleum data as scripts/capture_sensor.py captured it (OMNI-33). Passed to a consumer as an argument, never read from the environment inside an actor. One of `sim`, `real`. |
 
+### discovery
+
+| Key | Default | Env var | Tier | Meaning |
+|---|---|---|---|---|
+| `discovery.proposal_project` | `TES` | `SIS_DISCOVERY_PROPOSAL_PROJECT` | strict | Jira project key the sensor researcher files its proposals in. |
+| `discovery.proposal_assignee` | unset | `SIS_DISCOVERY_PROPOSAL_ASSIGNEE` | strict | Jira account id a sensor proposal is assigned to, the person who approves licences. Unset: unassigned. |
+| `discovery.research_spend_usd` | `1.0` | `SIS_DISCOVERY_RESEARCH_SPEND_USD` | forbidden | What one research run may spend on the model and on searches, checked on a worst case before each call. A run that would pass it files what it has and says it stopped on budget. Above 0. |
+| `discovery.research_max_searches` | `8` | `SIS_DISCOVERY_RESEARCH_MAX_SEARCHES` | forbidden | Web searches one research run may make. |
+| `discovery.research_max_fetches` | `16` | `SIS_DISCOVERY_RESEARCH_MAX_FETCHES` | forbidden | Pages (documentation and licence pages, never data) one research run may fetch. |
+| `discovery.research_turn_limit` | `8000` | `SIS_DISCOVERY_RESEARCH_TURN_LIMIT` | forbidden | Output token limit of one researcher turn, thinking included; the final proposal gets twice it. Above 0. |
+| `discovery.research_page_chars` | `8000` | `SIS_DISCOVERY_RESEARCH_PAGE_CHARS` | forbidden | Characters of a fetched page the researcher is shown; the rest is cut. Above 0. |
+| `discovery.search_model` | `claude-haiku-4-5` | `SIS_DISCOVERY_SEARCH_MODEL` | strict | Model that runs Anthropic's web search for the researcher's search port. Needs a price row in sis/cost.py. |
+| `discovery.scout_max_fetches` | `40` | `SIS_DISCOVERY_SCOUT_MAX_FETCHES` | forbidden | Data pages one scout run may fetch from approved sources, all sources together. Above 0. |
+| `discovery.scout_max_fetches_per_source` | `8` | `SIS_DISCOVERY_SCOUT_MAX_FETCHES_PER_SOURCE` | forbidden | Data pages one scout run may fetch from one approved source. Above 0. |
+| `discovery.text_spend_usd` | `0.5` | `SIS_DISCOVERY_TEXT_SPEND_USD` | forbidden | Most one text-signals run may spend extracting flags from approved text sources, reserved under the hard spend cap first. Above 0. |
+| `discovery.text_max_documents` | `20` | `SIS_DISCOVERY_TEXT_MAX_DOCUMENTS` | forbidden | Documents one text-signals run may send to the model, all sources together. Above 0. |
+| `discovery.text_doc_chars` | `12000` | `SIS_DISCOVERY_TEXT_DOC_CHARS` | forbidden | Characters of a document the extractor is shown; the rest is cut. Above 0. |
+| `discovery.text_output_limit` | `1000` | `SIS_DISCOVERY_TEXT_OUTPUT_LIMIT` | forbidden | Output token limit of one extraction. Above 0. |
+
+### researcher
+
+| Key | Default | Env var | Tier | Meaning |
+|---|---|---|---|---|
+| `researcher.llm_provider` | unset | `SIS_RESEARCHER_LLM_PROVIDER` | strict | LLM vendor of the sensor researcher. Unset: the proposer's provider. |
+| `researcher.llm_model` | unset | `SIS_RESEARCHER_LLM_MODEL` | strict | Model id of the sensor researcher. Unset: the proposer's model if the provider is the proposer's, otherwise that provider's default. |
+
 ### contracts
 
 | Key | Default | Env var | Tier | Meaning |

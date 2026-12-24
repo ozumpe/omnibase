@@ -38,6 +38,24 @@ PRICING: dict[str, tuple[float, float]] = {
 }
 
 
+# Anthropic's server-side web search bills per search on top of tokens:
+# $10 per 1,000 searches (checked 2026-12-24). The sensor researcher's search
+# adapter adds it to each search's cost (OMNI-323).
+WEB_SEARCH_USD = 0.01
+# The most one search request can bring back as input: the results the search
+# tool adds to the prompt, generously bounded, plus the request itself.
+SEARCH_INPUT_BOUND_TOKENS = 60_000
+SEARCH_OUTPUT_TOKENS = 1024
+
+
+def search_worst_usd(model: str) -> float:
+    """The most one web search through *model* can cost: tokens at the dearest
+    input rate plus the search fee. Raises UnpricedModel for an unpriced model."""
+    in_price, out_price = price(model)
+    return (SEARCH_INPUT_BOUND_TOKENS * 1.25 * in_price
+            + SEARCH_OUTPUT_TOKENS * out_price) / 1_000_000 + WEB_SEARCH_USD
+
+
 class UnpricedModel(ValueError):
     """A model id with no row in :data:`PRICING` (L25, OMNI-71).
 

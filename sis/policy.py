@@ -113,6 +113,11 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # from it (OMNI-35): a loop able to edit either could choose its own exam.
     "sis/replay.py",
     "sis/fixture_builder.py",
+    # Which discovered data sources a human approved, and the check that a
+    # source's licence still reads as approved (OMNI-323). A loop able to edit
+    # it could approve its own inputs. The approved list itself is
+    # specs/sensor_sources.json, under specs/ below.
+    "sis/sensor_sources.py",
     # Which scenario generator drives a twin (OMNI-34): the pinned one in
     # specs/, never the SOFT working copy. A loop able to point it elsewhere
     # would generate the inputs it is graded on (D7).
