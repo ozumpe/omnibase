@@ -21,7 +21,10 @@ is built, because it changes what may write the exam.
 3. **Holdout budget:** may a column change keep the fixture's remaining
    judgements (proposed below), rather than start a fresh budget? Today
    `sis/holdout.py` keys the budget by the fixture's file digest, so as built
-   a column change would start a fresh one.
+   a column change would start a fresh one. **Decided (you, 2026-12-24):
+   carry it over, with the concern that the model gets enough tuning: tuning
+   on the training split is free, and a training-split pre-check (story 5)
+   must pass before a held-out judgement is spent.**
 
 ## The problem
 
@@ -91,5 +94,8 @@ setting it.
    promote (mode `human` only), record tried-and-rejected.
 3. Mode `auto_new_approved`: the narrow automatic `specs/` write, its
    episodic record and Notifier message, and revert on a failed judgement.
+5. Training-split pre-check: a candidate must beat the merged model on a
+   time-ordered split of the training weeks before any held-out judgement
+   (FORBIDDEN gate code).
 4. End-to-end test on synthetic data: a planted driver is found, adopted and
    beats the model; a decoy is rejected; one holdout judgement per verdict.
