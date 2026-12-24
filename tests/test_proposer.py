@@ -201,6 +201,28 @@ def test_the_build_prompt_states_the_backtest_bar() -> None:
     assert "secret" not in prompt and "2022-09-26" not in prompt
 
 
+def test_a_sampled_contract_is_told_its_distributional_bar() -> None:
+    # Phase C: the deterministic bar ("within 15%", "mean absolute error")
+    # would send a real proposer after a point forecast, too narrow to be
+    # calibrated. A stochastic contract is told the seed, CRPS, calibration,
+    # shock weighting and scenario bounds instead, never a held-out value.
+    from sis.contract import CA_PRICE_WHOLESALE_DIST
+
+    if CA_PRICE_WHOLESALE_DIST is None:
+        pytest.skip("ca_price_wholesale_dist is not declared in this checkout")
+    prompt = proposer._build_prompt("", CA_PRICE_WHOLESALE_DIST)
+    assert "ONE random sample" in prompt and "32 times per episode" in prompt
+    assert "random.Random(seed)" in prompt
+    assert "mean CRPS" in prompt
+    assert "10% below that of the baseline `persistence_samples`" in prompt
+    assert "central 50%, 90% intervals" in prompt and "3 standard errors" in prompt
+    assert "`shock_context`" in prompt and "counts 3 times" in prompt
+    assert "`supply_shock`" in prompt
+    assert "within 15% of the recorded value" not in prompt
+    assert "mean absolute error" not in prompt.split("held out", 1)[1].split("Training", 1)[0]
+    assert "private/" not in prompt
+
+
 def test_a_build_prompt_without_backtests_states_no_bar() -> None:
     from sis.contract import ROMAN
 

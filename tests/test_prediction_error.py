@@ -633,3 +633,46 @@ def test_ask_in_sandbox_records_predictor_worker_failures_but_reraises_harness_f
         prediction_error.ask_in_sandbox("def predict_next_week(s): return 1.0\n",
                                         "predict_next_week", asked, timeout_s=5.0)
 
+
+
+# --- a sampled predictor (Phase C): each week asked once per seed, median scored ------
+
+def test_sample_seeds_are_distinct_reproducible_and_differ_by_week() -> None:
+    week = datetime.datetime(2022, 9, 26, tzinfo=datetime.UTC)
+    seeds = prediction_error.sample_seeds(week, 32)
+    assert len(set(seeds)) == 32 and all(0 <= s < 2**31 for s in seeds)
+    assert prediction_error.sample_seeds(week, 32) == seeds
+    assert prediction_error.sample_seeds(week + datetime.timedelta(weeks=1), 32) != seeds
+
+
+def test_a_sampled_week_is_scored_by_its_median_and_any_bad_draw_fails_it() -> None:
+    assert prediction_error.point_forecast([3.0, 1.0, 2.0]) == 2.0
+    boom = ValueError("no")
+    assert prediction_error.point_forecast([1.0, boom, 2.0]) is boom
+    for bad in (float("nan"), float("inf"), True, "4.5", None):
+        assert isinstance(prediction_error.point_forecast([1.0, bad]), RuntimeError)
+    assert isinstance(prediction_error.point_forecast([]), RuntimeError)
+
+
+def test_a_sampled_predictor_is_asked_with_each_seed_in_the_sandbox() -> None:
+    # Draws centred on the latest price: the median comes back close to it,
+    # and a fixed seed set makes the answer the same both times.
+    source = (STUB.read_text(encoding="utf-8").replace("def predict_next_week(", "def _point(")
+              + "\n\nimport random\n\n"
+              "def predict_next_week(state, seed):\n"
+              "    return _point(state) + random.Random(seed).uniform(-0.01, 0.01)\n")
+    asked = prediction_error.questions(*_readings())[:3]
+    answers = prediction_error.ask_in_sandbox(source, "predict_next_week", asked, samples=8)
+    assert len(answers) == 3 and all(isinstance(a, float) for a in answers)
+    deterministic = prediction_error.ask_in_sandbox(STUB.read_text(encoding="utf-8"),
+                                                    CA_PRICE_PERSISTENCE.entry, asked)
+    assert answers == pytest.approx(deterministic, abs=0.011)
+    assert prediction_error.ask_in_sandbox(source, "predict_next_week", asked,
+                                           samples=8) == answers
+    # One draw that raises fails its week only.
+    bad_seed = prediction_error.sample_seeds(asked[1].week, 8)[3]
+    flaky = source.replace("    return _point(state) +",
+                           f"    if seed == {bad_seed}:\n        raise ValueError('x')\n"
+                           "    return _point(state) +")
+    mixed = prediction_error.ask_in_sandbox(flaky, "predict_next_week", asked, samples=8)
+    assert [isinstance(a, BaseException) for a in mixed] == [False, True, False]

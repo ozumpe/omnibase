@@ -41,7 +41,13 @@ from typing import Any
 
 from sis import config, llm, workbench
 from sis.backtest import TrainingSplit
-from sis.contract import Contract, FeatureContract, OptimizationContract, default_contract
+from sis.contract import (
+    Contract,
+    Determinism,
+    FeatureContract,
+    OptimizationContract,
+    default_contract,
+)
 from sis.paths import PROJECT_ROOT
 
 MODEL = llm.DEFAULT_ANTHROPIC_MODEL  # back-compat: the default model
@@ -319,6 +325,8 @@ def _backtest_bar(spec: FeatureContract) -> str:
     baseline the mean error must fall. Never a fixture's name, path or value:
     the episodes are held out, and some show licensed data (OMNI-163).
     """
+    if spec.determinism is Determinism.STOCHASTIC:
+        return _sampled_bar(spec)
     lines = [f"\nIt must also pass {len(spec.backtests)} recorded episode(s), held out "
              "and not shown here, each called like the entry point with the state "
              "known at that moment. Every episode must be passed:"]
@@ -340,6 +348,52 @@ def _backtest_bar(spec: FeatureContract) -> str:
             "carry information the baseline ignores.")
     lines.append("A rejection names the rule and the episode that failed it, never a "
                  "recorded value or by how much it was missed.")
+    return "\n".join(lines) + "\n"
+
+
+def _sampled_bar(spec: FeatureContract) -> str:
+    """The backtest bar of a stochastic contract (Phase C): a distribution, not a value.
+
+    A sampled answer is not within a tolerance of anything, so the deterministic
+    bar would tell the model to chase the mean error and come out with an
+    interval far too narrow. Only the rules, as for :func:`_backtest_bar`.
+    """
+    lines = [f"\nIt must also pass {len(spec.backtests)} recorded episode(s), held out "
+             "and not shown here. Your entry point returns ONE random sample of the "
+             "answer, drawn with the `seed` argument; the gate calls it "
+             f"{spec.sampled_runs} times per episode, each with its own seed, and the "
+             "samples are your forecast distribution:",
+             "- every sample must be a finite number; the same seed must give the same "
+             "sample, and different seeds must not all give the same one (use "
+             "`random.Random(seed)`, never the global random state)"]
+    skill = spec.skill
+    if skill is not None:
+        lines.append(
+            "- over the held-out episodes, your mean CRPS (continuous ranked probability "
+            f"score, lower is better) must be at least {skill.margin:.0%} below that of "
+            f"the baseline `{skill.baseline}` defined in the module above, by a paired "
+            "comparison that a tie loses. A sharp forecast in the wrong place and a "
+            "needlessly wide one both score badly.")
+    calibration = spec.calibration
+    if calibration is not None:
+        levels = ", ".join(f"{level:.0%}" for level in calibration.levels)
+        lines.append(
+            f"- it must be calibrated: the central {levels} intervals of your samples "
+            "must hold the recorded value about that share of the time (within "
+            f"{calibration.z:g} standard errors). Too narrow an interval is a rejection.")
+    shocks = spec.shocks
+    if shocks is not None:
+        lines.append(
+            f"- a week that moved more than the training split's {shocks.quantile:.0%} "
+            f"quantile weekly move counts {shocks.weight:g} times when `{shocks.context}` "
+            "in the module above says a known input explains it, so getting those "
+            "weeks right matters most.")
+    if spec.bounds:
+        names = ", ".join(f"`{bound.name}`" for bound in spec.bounds)
+        lines.append(f"- the scenario bounds {names} defined in the module above must "
+                     "hold for your samples.")
+    lines.append("A rejection names the rule that failed, never a recorded value or by "
+                 "how much it was missed.")
     return "\n".join(lines) + "\n"
 
 

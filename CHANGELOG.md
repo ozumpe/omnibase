@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-341: the weekly AWS run can build `ca_price_wholesale_dist` (Phase C).
+  It is a forecaster for the model-error trigger (after the twin, which stays
+  the default); a stochastic predictor is scored by the median of its
+  contract's seeded draws per week; the driver fetches the private weeks the
+  contract is judged on (`ca_price_wholesale`'s) and takes `--trigger repeat`
+  for a first build; a sampled contract's proposer is told its real bar
+  (seed, CRPS, calibration, shock weighting, scenario bounds), not the
+  deterministic one.
 - OMNI-321: `scripts/aws_scheduled_run.py run --discovery` runs the worklist,
   research, text signals and the scout after a clean loop exit, keeping their
   state in the bucket under `discovery/` (the base stack must be re-applied
