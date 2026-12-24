@@ -548,6 +548,15 @@ SCHEMA: tuple[Key, ...] = (
         "What one research run may spend on the model and on searches, checked on "
         "a worst case before each call. A run that would pass it files what it has "
         "and says it stopped on budget.", positive=True),
+    Key("discovery", "research_min_ratio", ConfigTier.FORBIDDEN, Kind.FLOAT, 1.0,
+        "SIS_DISCOVERY_RESEARCH_MIN_RATIO",
+        "How serious a change must be before a paid search for a new sensor: an "
+        "unexplained week is researched only when its miss is at least this many "
+        "times its shock threshold (1.0: every week on the worklist).", positive=True),
+    Key("discovery", "research_max_tries", ConfigTier.FORBIDDEN, Kind.INT, 2,
+        "SIS_DISCOVERY_RESEARCH_MAX_TRIES",
+        "Paid research runs a week may get without a usable answer; after that it "
+        "is not paid for again.", positive=True),
     Key("discovery", "research_max_searches", ConfigTier.FORBIDDEN, Kind.INT, 8,
         "SIS_DISCOVERY_RESEARCH_MAX_SEARCHES",
         "Web searches one research run may make."),
@@ -1141,6 +1150,8 @@ class DiscoveryConfig:
     proposal_project: str
     proposal_assignee: str | None
     research_spend_usd: float
+    research_min_ratio: float
+    research_max_tries: int
     research_max_searches: int
     research_max_fetches: int
     research_turn_limit: int

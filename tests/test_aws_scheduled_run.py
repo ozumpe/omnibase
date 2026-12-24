@@ -1583,3 +1583,36 @@ def test_discovery_is_skipped_on_a_release_without_it(tmp_path: pathlib.Path) ->
                                 extra={"FAKE_OLD_RELEASE": "1"})
     assert code == 0, log
     assert "not in this release; skipped" in log and "sis.research run" not in calls
+
+
+def test_each_discovery_step_runs_under_the_time_left() -> None:
+    script = sr.runner_script(_cfg(discovery=True, discovery_minutes=20))
+    assert "local until=$((SECONDS + 1200))" in script
+    assert script.count('timeout -k 30 "$left" poetry run python -m sis.') == 4
+    assert "ran out of time; the rest goes on" in script and "out of time;" in script
+
+
+def test_a_discovery_step_that_times_out_never_ends_the_run(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    tools = tmp_path / "bin"
+    (tools / "timeout").write_text('#!/bin/bash\n'
+                                   'case "$*" in *sis.research*) exit 124 ;; esac\n'
+                                   'shift 3; exec "$@"\n')
+    (tools / "timeout").chmod(0o755)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    assert "sis.research ran out of time; the rest goes on" in log
+    assert "python -m sis.scout run" in calls and f"[scheduled] {RUN} exit 0" in log
+
+
+def test_discovery_needs_the_search_key_whatever_the_proposer() -> None:
+    cfg = _cfg(proposer_provider="gemini", discovery=True)
+    assert cfg.providers == ("gemini", "anthropic")
+    assert _cfg(proposer_provider="gemini").providers == ("gemini",)
+
+
+def test_the_limit_must_leave_the_loop_time_before_discovery() -> None:
+    with pytest.raises(SystemExit):
+        sr.main(["run", "--contract", "roman", "--discovery", "--limit-minutes", "40",
+                 "--dry-run"])

@@ -739,3 +739,71 @@ def test_adf_doc_has_no_empty_text_nodes() -> None:
         return own + [t for child in node.get("content", []) for t in texts(child)]
 
     assert all(t for t in texts(doc)) and "plain" in texts(doc)
+
+
+def test_a_trickling_server_is_cut_off_at_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One byte every half second: the deadline is checked after each short read."""
+    import http.server
+    import threading
+    import time
+
+    from sis import adapters_real
+
+    class Trickle(http.server.BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html")
+            self.end_headers()
+            for _ in range(40):
+                try:
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                except OSError:
+                    return
+                time.sleep(0.25)
+
+        def log_message(self, *args: Any) -> None:
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Trickle)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    port = server.server_address[1]
+
+    class Direct:
+        """A session that sends https URLs to the local plain-http server."""
+
+        def __init__(self) -> None:
+            import requests
+
+            self._s = requests.Session()
+
+        def get(self, url: str, **kw: Any) -> Any:
+            return self._s.get(f"http://127.0.0.1:{port}/", **kw)
+
+    monkeypatch.setattr(adapters_real, "FETCH_DEADLINE_S", 1.0)
+    started = time.monotonic()
+    with pytest.raises(PageRefused, match="slower than"):
+        HttpWebFetch(Direct(), resolve=_PUBLIC).fetch(DOC_URL)
+    assert time.monotonic() - started < 4.0
+    server.shutdown()
+
+
+def test_only_serious_enough_weeks_are_researched() -> None:
+    small = dataclasses.replace(_entry("2022-09-05"), error=0.12, threshold=0.1)
+    big = dataclasses.replace(_entry("2022-09-12"), error=0.30, threshold=0.1)
+    assert [e.week for e in research.new_weeks([small, big], [], CONTRACT)] == \
+        [big.week, small.week]
+    assert [e.week for e in research.new_weeks([small, big], [], CONTRACT, min_ratio=1.5)] == \
+        [big.week]
+
+
+def test_a_week_is_not_paid_for_after_its_tries(box: dict[str, Any]) -> None:
+    for _ in range(2):
+        client = _Fake(_call("web_search", {"query": "PADD 5 refinery utilisation weekly"},
+                             "s1"), _answer({"candidates": []}))
+        _run(box, client, InMemoryProposalTracker())
+    assert sum(research.read_tries(box["researched"]).values()) >= 2
+    assert research.read_researched(box["researched"]) == []
+    third = _Fake()      # any call would fail: nothing may be asked
+    outcome = _run(box, third, InMemoryProposalTracker())
+    assert "serious enough" in outcome.note and outcome.spent_usd == 0.0

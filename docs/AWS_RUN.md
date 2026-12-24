@@ -567,7 +567,11 @@ document. If that state can't be fetched, nothing runs; if it can't be written
 back, the run pages. The log and spend state go up to the run's folder again
 afterwards. A failing step is a log line, never the run's exit code. Research
 also needs the Atlassian settings in the secret. A release without the modules
-skips the step. **Before the first `--discovery` run, re-apply the base stack
+skips the step. Discovery gets `--discovery-minutes` (30) in all, each step
+under `timeout` with what is left, and `--limit-minutes` must cover the loop
+and that (the runner refuses less than 30 minutes for the loop). The box also
+gets the Anthropic key for search, whatever the proposer. **Before the first
+`--discovery` run, re-apply the base stack
 on your Mac** (`tofu -chdir=infra/aws apply`): the box's role gains write access
 to `discovery/*`.
 

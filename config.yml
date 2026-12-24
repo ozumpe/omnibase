@@ -304,6 +304,15 @@ discovery:
   # stopped on budget.
   # env: SIS_DISCOVERY_RESEARCH_SPEND_USD   flag: --discovery-research-spend-usd
   forbidden_research_spend_usd: 1.0
+  # How serious a change must be before a paid search for a new sensor: an unexplained
+  # week is researched only when its miss is at least this many times its shock
+  # threshold (1.0: every week on the worklist).
+  # env: SIS_DISCOVERY_RESEARCH_MIN_RATIO   flag: --discovery-research-min-ratio
+  forbidden_research_min_ratio: 1.0
+  # Paid research runs a week may get without a usable answer; after that it is not paid
+  # for again.
+  # env: SIS_DISCOVERY_RESEARCH_MAX_TRIES   flag: --discovery-research-max-tries
+  forbidden_research_max_tries: 2
   # Web searches one research run may make.
   # env: SIS_DISCOVERY_RESEARCH_MAX_SEARCHES   flag: --discovery-research-max-searches
   forbidden_research_max_searches: 8

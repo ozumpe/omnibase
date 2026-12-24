@@ -153,6 +153,8 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 | `discovery.proposal_project` | `TES` | `SIS_DISCOVERY_PROPOSAL_PROJECT` | strict | Jira project key the sensor researcher files its proposals in. |
 | `discovery.proposal_assignee` | unset | `SIS_DISCOVERY_PROPOSAL_ASSIGNEE` | strict | Jira account id a sensor proposal is assigned to, the person who approves licences. Unset: unassigned. |
 | `discovery.research_spend_usd` | `1.0` | `SIS_DISCOVERY_RESEARCH_SPEND_USD` | forbidden | What one research run may spend on the model and on searches, checked on a worst case before each call. A run that would pass it files what it has and says it stopped on budget. Above 0. |
+| `discovery.research_min_ratio` | `1.0` | `SIS_DISCOVERY_RESEARCH_MIN_RATIO` | forbidden | How serious a change must be before a paid search for a new sensor: an unexplained week is researched only when its miss is at least this many times its shock threshold (1.0: every week on the worklist). Above 0. |
+| `discovery.research_max_tries` | `2` | `SIS_DISCOVERY_RESEARCH_MAX_TRIES` | forbidden | Paid research runs a week may get without a usable answer; after that it is not paid for again. Above 0. |
 | `discovery.research_max_searches` | `8` | `SIS_DISCOVERY_RESEARCH_MAX_SEARCHES` | forbidden | Web searches one research run may make. |
 | `discovery.research_max_fetches` | `16` | `SIS_DISCOVERY_RESEARCH_MAX_FETCHES` | forbidden | Pages (documentation and licence pages, never data) one research run may fetch. |
 | `discovery.research_turn_limit` | `8000` | `SIS_DISCOVERY_RESEARCH_TURN_LIMIT` | forbidden | Output token limit of one researcher turn, thinking included; the final proposal gets twice it. Above 0. |
