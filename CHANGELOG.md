@@ -41,6 +41,10 @@ release renames that heading to the new tag.
   https text-only fetch for real). No discovered source's data is read unless
   a human lists it in `specs/sensor_sources.json` with its licence's sha256
   (`sis/sensor_sources.py`, FORBIDDEN; a changed licence refuses and pages).
+- OMNI-339: `docs/CONFIG.md` documents every setting: engine keys (tables
+  generated from `sis.config.SCHEMA` by `scripts/config_reference.py`), other
+  env vars, secrets, contract fields and Terraform variables.
+  `tests/test_config_reference.py` fails when one is missing.
 - OMNI-338 (L101, Olaf's option A): every loop validation runs with a fresh
   seed from `secrets` (`gauntlet.validation_seed`), every gauntlet `Result`
   carries it, and the cycle's episodic record keeps it as `gauntlet_seed`

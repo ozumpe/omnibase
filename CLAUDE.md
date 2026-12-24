@@ -99,11 +99,8 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - The suite ignores your shell's `SIS_*` variables and credentials. A test that needs a real backend asks for `real_env`.
 - Known flake (L59): re-run, then file or update the ticket. Never call a failure noise.
 - Optional deps: `poetry install --with llm|real|analytics|ui`.
-- **Configuration is one file, `config.yml`, generated from `sis/config.py`.**
-  - Precedence: CLI > env > file > default.
-  - `main.py --show-config` shows each value and where it came from.
-  - Add a key in `SCHEMA`, then run `python -m sis.config --write`.
-  - Don't restate defaults in prose.
+- **Every setting is in `docs/CONFIG.md`** (engine keys generated from `SCHEMA` in `sis/config.py`). CLI > env > `config.yml` > default; `main.py --show-config` shows each source.
+  - New key: add it to `SCHEMA`, run `python -m sis.config --write` and `scripts/config_reference.py`.
 - Real adapters: copy `secrets.example.yml` to `secrets.local.yml`, then run `scripts/check_connections.py --deep`.
 - Operate a running loop: `python -m sis.admin status|pause|resume|reset-breaker --reason "..."`.
 - Operator UI: `python -m sis.frontend`. Twin viewer: `python -m sis.viewer` (reach it as `localhost`).

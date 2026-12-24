@@ -53,7 +53,8 @@ Requirements: **Python 3.14** (standard CPython, not free-threaded — Ray ships
 
 **Every knob lives in [`config.yml`](config.yml)** — one file, generated from
 the schema in `sis/config.py`, with each key's default, its documentation, its
-environment variable, and its CLI flag written next to it. The defaults need no
+environment variable, and its CLI flag written next to it ([`docs/CONFIG.md`](docs/CONFIG.md)
+lists every setting, secrets and contract fields included). The defaults need no
 setup, credentials, or extra installs.
 
 ```
