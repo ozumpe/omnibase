@@ -78,7 +78,6 @@ LICENCE_POINTS = ("redistribution", "commercial_use", "attribution", "automated_
 
 # The worst one search can cost: a search adapter bills its fee and the tokens
 # of a small request that reads the results.
-SEARCH_WORST_USD = 0.05
 _RESULT_OVERHEAD = 400
 _MAX_CANDIDATES = 8
 _FIELD_CHARS = 300
@@ -151,6 +150,8 @@ class Limits:
     turn_limit: int
     page_chars: int
     wall_seconds: float = 900.0
+    # The most one search can cost (cost.search_worst_usd of the search model).
+    search_worst_usd: float = 0.15
 
     @classmethod
     def from_config(cls) -> Limits:
@@ -158,7 +159,9 @@ class Limits:
                    searches=int(config.get("discovery.research_max_searches")),
                    fetches=int(config.get("discovery.research_max_fetches")),
                    turn_limit=int(config.get("discovery.research_turn_limit")),
-                   page_chars=int(config.get("discovery.research_page_chars")))
+                   page_chars=int(config.get("discovery.research_page_chars")),
+                   search_worst_usd=cost.search_worst_usd(
+                       str(config.get("discovery.search_model"))))
 
     @property
     def final_limit(self) -> int:
@@ -445,7 +448,7 @@ def converse(client: llm.ToolLLMClient, model: str, problem: str, web: WebResear
     while True:
         grown = size + limits.turn_limit + limits.page_chars + _RESULT_OVERHEAD
         worst_open = (turn_bound_usd(size, limits.turn_limit, model)
-                      + SEARCH_WORST_USD + turn_bound_usd(grown, limits.final_limit, model))
+                      + limits.search_worst_usd + turn_bound_usd(grown, limits.final_limit, model))
         open_ = (outcome.searches < limits.searches or outcome.fetches < limits.fetches) \
             and clock() - started < limits.wall_seconds and turns < 3 * (
                 limits.searches + limits.fetches) \
@@ -482,8 +485,12 @@ def converse(client: llm.ToolLLMClient, model: str, problem: str, web: WebResear
         turn_out = counts.output_tokens if counts is not None else limit
         messages.append({"role": "assistant", "content": list(turn.content)})
         results: list[dict[str, Any]] = []
+        # Every call this turn must leave room for the answer after it: the
+        # model may ask for several at once.
+        after = size + turn_out + len(turn.calls) * (limits.page_chars + _RESULT_OVERHEAD)
+        reserve = turn_bound_usd(after, limits.final_limit, model)
         for call in turn.calls:
-            text, failed = _run_tool(call.name, call.input, web, limits, outcome)
+            text, failed = _run_tool(call.name, call.input, web, limits, outcome, reserve)
             results.append({"type": "tool_result", "tool_use_id": call.id, "content": text,
                             "is_error": failed})
         messages.append({"role": "user", "content": results})
@@ -491,18 +498,22 @@ def converse(client: llm.ToolLLMClient, model: str, problem: str, web: WebResear
 
 
 def _run_tool(name: str, args: Mapping[str, Any], web: WebResearch, limits: Limits,
-              outcome: Outcome) -> tuple[str, bool]:
+              outcome: Outcome, reserve: float = 0.0) -> tuple[str, bool]:
     if name == SEARCH_TOOL:
         query = flat(args.get("query"), 200)
         if not query:
             return "not run: an empty query", True
         if outcome.searches >= limits.searches:
             return f"not run: the search limit ({limits.searches}) is reached", True
-        if outcome.spent_usd + SEARCH_WORST_USD > limits.spend_usd:
+        if outcome.spent_usd + limits.search_worst_usd + reserve > limits.spend_usd:
             outcome.stopped_on_budget = True
             return "not run: the research budget is spent", True
         outcome.searches += 1
-        result = web.search(query, limit=8)
+        try:
+            result = web.search(query, limit=8)
+        except llm.LLMCallFailed as exc:
+            outcome.spent_usd += exc.cost_usd   # lost after it was sent: its worst case
+            raise
         outcome.spent_usd += result.cost_usd
         outcome.log.append(f"search: {query} ({len(result.hits)} hits)")
         body = "\n".join(f"- {flat(h.title, 200)} | {h.url} | {flat(h.snippet, 200)}"
@@ -531,9 +542,16 @@ def _run_tool(name: str, args: Mapping[str, Any], web: WebResearch, limits: Limi
 
 def research(contract: str, target: str, entries: Sequence[Entry], *, inputs: Sequence[str],
              licensed: frozenset[str], client: llm.ToolLLMClient, web: WebResearch,
-             tracker: ProposalTracker, project: str, limits: Limits) -> Outcome:
-    """Research *entries* and file what was found. The caller reserved the spend."""
-    outcome = Outcome(researched_weeks=tuple(e.week for e in entries))
+             tracker: ProposalTracker, project: str, limits: Limits,
+             outcome: Outcome | None = None) -> Outcome:
+    """Research *entries* and file what was found. The caller reserved the spend.
+
+    *outcome*, when given, is filled in place, so a caller that charges spend
+    in a ``finally`` sees every call's cost even if this raises.
+    """
+    if outcome is None:
+        outcome = Outcome()
+    outcome.researched_weeks = tuple(e.week for e in entries)
     problem = problem_statement(contract, target, entries, inputs, licensed)
     text = converse(client, client.model, problem, web, limits, outcome)
     candidates, dropped = parse_answer(text) if text else ([], ["no answer"])
@@ -580,9 +598,6 @@ def run(contract_name: str, *, web: WebResearch, tracker: ProposalTracker,
     spec = named.get(contract_name)
     if not isinstance(spec, FeatureContract) or spec.training is None:
         raise ResearchRefused(f"{contract_name}: no forecasting contract with a training split")
-    weeks = new_weeks(discovery.read(worklist), read_researched(researched), contract_name)
-    if not weeks:
-        return Outcome(note="no new unexplained weeks: nothing researched, nothing spent")
     limits = limits or Limits.from_config()
     if client is None:
         made = llm.get_llm_client(role="researcher")
@@ -592,8 +607,14 @@ def run(contract_name: str, *, web: WebResearch, tracker: ProposalTracker,
     licensed = EIA_RULES.licensed
     inputs = discovery.explaining_inputs(contract_name, spec.training, licensed=licensed)
     store = store if store is not None else episodic.get_episodic_store()
+    if isinstance(store, episodic.NullEpisodicStore):
+        raise ResearchRefused("the episodic store is off (none): spend could not be held "
+                              "under the hard cap, so nothing is researched")
     cfg = brakes.ceo_config_from_env()
     with run_lock.acquire():
+        weeks = new_weeks(discovery.read(worklist), read_researched(researched), contract_name)
+        if not weeks:
+            return Outcome(note="no new unexplained weeks: nothing researched, nothing spent")
         saved = store.load_state("ceo")
         reserved = brakes.reserve_saved(saved, limits.spend_usd, cfg)
         if reserved is None or not store.save_state("ceo", reserved):
@@ -602,16 +623,21 @@ def run(contract_name: str, *, web: WebResearch, tracker: ProposalTracker,
                 "spend cap (or the breaker is open): nothing was spent")
         outcome = Outcome()
         try:
-            outcome = research(contract_name, spec.training.target, weeks, inputs=inputs,
-                               licensed=licensed, client=client, web=web, tracker=tracker,
-                               project=project or str(config.get("discovery.proposal_project")),
-                               limits=limits)
+            research(contract_name, spec.training.target, weeks, inputs=inputs,
+                     licensed=licensed, client=client, web=web, tracker=tracker,
+                     project=project or str(config.get("discovery.proposal_project")),
+                     limits=limits, outcome=outcome)
         finally:
             # What was spent replaces the reservation, whatever happened; a
             # call lost mid-flight was charged its worst case by the client.
             current = store.load_state("ceo") or reserved
             store.save_state("ceo", brakes.charge_saved(current, outcome.spent_usd, cfg))
-    mark_researched(weeks, researched, outcome.filed.key if outcome.filed else None)
+        # A run that ended without a usable answer (stopped on budget, nothing
+        # parsed) leaves its weeks for a later run to try again.
+        if outcome.candidates or outcome.filed is not None:
+            mark_researched(weeks, researched, outcome.filed.key if outcome.filed else None)
+        else:
+            outcome.log.append("no usable answer: the weeks stay open for a later run")
     return dataclasses.replace(outcome, researched_weeks=tuple(e.week for e in weeks))
 
 

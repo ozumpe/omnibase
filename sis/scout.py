@@ -432,7 +432,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd.add_argument("--contract", required=True)
     args = parser.parse_args(argv)
 
-    from sis.adapters_real import HttpDataFetch
+    from sis.adapters_real import HttpDataFetch, sns_pager
     from sis.contract import REGISTERED_CONTRACTS, FeatureContract
 
     named = {c.name: c for c in REGISTERED_CONTRACTS}
@@ -441,7 +441,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"{args.contract}: no forecasting contract with a training split", file=sys.stderr)
         return 2
     q = spec.shocks.quantile if spec.shocks is not None else DEFAULT_SHOCK_QUANTILE
-    print(report(run(spec.name, spec.training, fetch=HttpDataFetch(), q=q)))
+    print(report(run(spec.name, spec.training, fetch=HttpDataFetch(), q=q, page=sns_pager())))
     return 0
 
 

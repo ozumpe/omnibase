@@ -40,6 +40,7 @@ import argparse
 import datetime
 import hashlib
 import html
+import html.parser
 import json
 import pathlib
 import re
@@ -121,7 +122,8 @@ def parse_entry(data: Mapping[str, Any], where: str = "entry") -> ApprovedSource
         raise ValueError(f"{where}: 'hosts' must be a non-empty list")
     clean_hosts = []
     for host in hosts:
-        if not isinstance(host, str) or not _HOST.fullmatch(host.lower()):
+        if not isinstance(host, str) or not _HOST.fullmatch(host.lower()) \
+                or not re.search(r"[a-z]", host.lower().rsplit(".", 1)[-1]):
             raise ValueError(f"{where}: host {host!r} is not a host name")
         clean_hosts.append(host.lower())
     digest = text("licence_sha256").lower()
@@ -172,10 +174,35 @@ def licence_text(page: str) -> str:
     space collapsed. What is left is what a human reads, and what the digest
     covers.
     """
-    body = re.sub(r"(?is)<(script|style|noscript)\b.*?</\1\s*>", " ", page)
-    body = re.sub(r"(?s)<!--.*?-->", " ", body)
-    body = re.sub(r"(?s)<[^>]+>", " ", body)
-    return " ".join(html.unescape(body).split())
+    reader = _Words()
+    reader.feed(page)
+    reader.close()
+    return " ".join(" ".join(reader.words).split())
+
+
+class _Words(html.parser.HTMLParser):
+    """The text of a page outside scripts, styles and comments, in linear time."""
+
+    _HIDDEN = frozenset({"script", "style", "noscript"})
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.words: list[str] = []
+        self._hidden = 0
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag in self._HIDDEN:
+            self._hidden += 1
+        self.words.append(" ")
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag in self._HIDDEN and self._hidden:
+            self._hidden -= 1
+        self.words.append(" ")
+
+    def handle_data(self, data: str) -> None:
+        if not self._hidden:
+            self.words.append(data)
 
 
 def licence_digest(page: str) -> str:
@@ -199,7 +226,12 @@ def require(source_id: str, url: str | None = None, *,
     if url is not None:
         parsed = urllib.parse.urlsplit(url)
         host = (parsed.hostname or "").lower()
-        if parsed.scheme != "https" or not any(
+        try:
+            port = parsed.port
+        except ValueError:
+            port = -1
+        if parsed.scheme != "https" or parsed.username is not None \
+                or parsed.password is not None or port not in (None, 443) or not any(
                 host == h or host.endswith("." + h) for h in entry.hosts):
             raise SourceNotApproved(
                 f"{url!r} is not an https URL on the hosts approved for {source_id!r} "
@@ -236,11 +268,30 @@ class GatedFetch:
         self._page = page
         self._checked: dict[str, LicenceChanged | None] = {}
 
+    def _get(self, source_id: str, url: str, *, licence: bool = False) -> str:
+        """Fetch *url*; a fetcher that follows redirects checks each hop's host first.
+
+        A hop must be on the source's approved hosts, or, for the licence page,
+        on the licence page's own host.
+        """
+        checked = getattr(self._fetch, "fetch_checked", None)
+        if not callable(checked):
+            return self._fetch(url)
+        home = urllib.parse.urlsplit(url).hostname if licence else None
+
+        def hop(target: str) -> None:
+            if home is not None and urllib.parse.urlsplit(target).hostname == home \
+                    and target.startswith("https://"):
+                return
+            require(source_id, target, approved=self._approved)
+
+        return str(checked(url, hop))
+
     def __call__(self, source_id: str, url: str) -> str:
         entry = require(source_id, url, approved=self._approved)
         if source_id not in self._checked:
             try:
-                check_licence(entry, self._fetch(entry.licence_url))
+                check_licence(entry, self._get(source_id, entry.licence_url, licence=True))
                 self._checked[source_id] = None
             except LicenceChanged as exc:
                 self._checked[source_id] = exc
@@ -249,7 +300,7 @@ class GatedFetch:
         refused = self._checked[source_id]
         if refused is not None:
             raise refused
-        return self._fetch(url)
+        return self._get(source_id, url)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

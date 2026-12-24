@@ -448,6 +448,10 @@ class _Response:
         return [self._body]
 
 
+def _PUBLIC(host: str) -> list[str]:  # noqa: N802 - a resolver stand-in
+    return ["93.184.216.34"]
+
+
 class _Http:
     def __init__(self, *responses: _Response) -> None:
         self.responses = list(responses)
@@ -500,12 +504,12 @@ def test_adf_doc_keeps_outside_text_as_text() -> None:
 def test_http_fetch_refuses_data_files_and_plain_http() -> None:
     csv = _Response(headers={"Content-Type": "text/csv"}, body=b"a,b", url=DOC_URL)
     with pytest.raises(PageRefused, match="not a text page"):
-        HttpWebFetch(_Http(csv)).fetch(DOC_URL)
+        HttpWebFetch(_Http(csv), resolve=_PUBLIC).fetch(DOC_URL)
     with pytest.raises(PageRefused, match="https"):
-        HttpWebFetch(_Http()).fetch("http://www.eia.gov/")
+        HttpWebFetch(_Http(), resolve=_PUBLIC).fetch("http://www.eia.gov/")
     page = _Response(headers={"Content-Type": "text/html; charset=utf-8"},
                      body=LICENCE_PAGE.encode(), url=LICENCE_URL)
-    assert "public domain" in HttpWebFetch(_Http(page)).fetch(LICENCE_URL).text
+    assert "public domain" in HttpWebFetch(_Http(page), resolve=_PUBLIC).fetch(LICENCE_URL).text
 
 
 def test_anthropic_search_reads_hits_from_result_blocks_and_counts_the_fee() -> None:
@@ -523,3 +527,147 @@ def test_anthropic_search_reads_hits_from_result_blocks_and_counts_the_fee() -> 
     result = AnthropicWebSearch("claude-haiku-4-5", client=client).search("q", limit=5)
     assert [h.url for h in result.hits] == [DOC_URL]
     assert result.cost_usd == pytest.approx(0.01 + (1000 * 1.0 + 10 * 5.0) / 1e6)
+
+
+# --- review fixes (PR 330) ------------------------------------------------------
+
+
+class _Lost(_Fake):
+    """Spends two turns, then loses the third call after it was sent."""
+
+    def converse(self, **kw: Any) -> llm.ToolTurn:
+        if not self.turns:
+            raise llm.LLMCallFailed("connection lost", cost_usd=0.07, model=MODEL)
+        return super().converse(**kw)
+
+
+def test_a_run_that_raises_still_charges_what_it_spent(box: dict[str, Any]) -> None:
+    client = _Lost(_call("web_search", {"query": "PADD 5 refinery utilisation weekly"}, "s1"),
+                   _call("fetch_page", {"url": DOC_URL}, "f1"))
+    with pytest.raises(llm.LLMCallFailed):
+        _run(box, client, InMemoryProposalTracker())
+    state = box["store"].load_state("ceo")
+    assert state["spent_usd"] == pytest.approx(0.02 * 2 + 0.01 + 0.07)
+    assert not state.get("reserved_usd")
+
+
+def test_weeks_without_a_usable_answer_stay_open(box: dict[str, Any]) -> None:
+    tracker = InMemoryProposalTracker()
+    first = _run(box, _Fake(_answer({"candidates": "none found"})), tracker)
+    assert first.filed is None and not first.candidates
+    assert research.read_researched(box["researched"]) == []
+    again = _run(box, _full_conversation(), tracker)
+    assert again.filed is not None
+
+
+def test_research_refuses_a_store_that_holds_no_spend(box: dict[str, Any]) -> None:
+    from sis.episodic import NullEpisodicStore
+
+    with pytest.raises(research.ResearchRefused, match="episodic store is off"):
+        research.run(CONTRACT, web=_web(), tracker=InMemoryProposalTracker(), client=_Fake(),
+                     worklist=box["worklist"], researched=box["researched"], project="TES",
+                     limits=_limits(), store=NullEpisodicStore())
+
+
+@pytest.mark.parametrize("amount", [-0.5, float("nan"), float("inf"), True])
+def test_brakes_refuse_amounts_that_are_not_spend(amount: Any) -> None:
+    cfg = brakes.CEOConfig(budget_usd=5.0, breaker_threshold=3, max_cost_per_accepted_usd=2.0,
+                           slo_min_spend_usd=0.5, slo_failure_weight=0.5)
+    assert brakes.reserve_saved(None, amount, cfg) is None
+    with pytest.raises(ValueError):
+        brakes.charge_saved({"spent_usd": 1.0, "version": 1}, amount, cfg)
+
+
+def test_a_paused_loop_reserves_nothing_and_a_fresh_state_has_a_lineage() -> None:
+    cfg = brakes.CEOConfig(budget_usd=5.0, breaker_threshold=3, max_cost_per_accepted_usd=2.0,
+                           slo_min_spend_usd=0.5, slo_failure_weight=0.5)
+    assert brakes.reserve_saved({"spent_usd": 0.0, "paused": "by hand", "version": 3,
+                                 "lineage": "x"}, 1.0, cfg) is None
+    fresh = brakes.reserve_saved(None, 1.0, cfg)
+    assert fresh is not None and fresh["lineage"] and fresh["version"] == 1
+
+
+def test_a_redirect_to_a_private_address_is_never_followed() -> None:
+    hop = _Response(status=302, headers={"Location": "https://internal.example/x"}, url=DOC_URL)
+    resolve = {"www.eia.gov": ["93.184.216.34"], "internal.example": ["169.254.169.254"]}
+    http = _Http(hop)
+    with pytest.raises(PageRefused, match="non-public"):
+        HttpWebFetch(http, resolve=lambda h: resolve[h]).fetch(DOC_URL)
+    assert http.responses == []          # the second hop was refused before it was sent
+
+
+@pytest.mark.parametrize("url", ["https://user:pw@www.eia.gov/", "https://www.eia.gov:8443/",
+                                 "https://10.0.0.1/", "https://[::1]/"])
+def test_urls_with_credentials_ports_or_addresses_are_refused(url: str) -> None:
+    with pytest.raises(PageRefused):
+        HttpWebFetch(_Http(), resolve=_PUBLIC).fetch(url)
+
+
+def test_licence_text_is_linear_on_hostile_markup() -> None:
+    import time as _time
+
+    started = _time.monotonic()
+    sensor_sources.licence_text("<!--" * 50_000 + "<script>" * 50_000)
+    assert _time.monotonic() - started < 2.0
+    assert sensor_sources.licence_text(
+        "<p>A</p><script>x()</script><!-- c --><style>p{}</style><p>B &amp; C</p>") == "A B & C"
+
+
+def test_an_ip_literal_is_not_an_approvable_host() -> None:
+    with pytest.raises(ValueError, match="not a host name"):
+        sensor_sources.parse(json.dumps({"sources": [{**_entry_json(), "hosts": ["10.0.0.1"]}]}))
+
+
+class _Messages:
+    def __init__(self, reply: Any = None, error: Exception | None = None) -> None:
+        self.reply, self.error = reply, error
+        self.options: dict[str, Any] = {}
+
+    def with_options(self, **kw: Any) -> _Messages:
+        self.options = kw
+        return self
+
+    def create(self, **kw: Any) -> Any:
+        if self.error is not None:
+            raise self.error
+        return self.reply
+
+
+def _search(messages: _Messages) -> Any:
+    from types import SimpleNamespace
+
+    return AnthropicWebSearch("claude-haiku-4-5", client=SimpleNamespace(messages=messages))
+
+
+def test_search_makes_no_retries_and_reads_dict_usage() -> None:
+    from types import SimpleNamespace
+
+    reply = {"content": [{"type": "web_search_tool_result",
+                          "content": [{"url": DOC_URL, "title": "EIA"}]}]}
+    message = SimpleNamespace(
+        usage=SimpleNamespace(input_tokens=1000, output_tokens=10,
+                              server_tool_use={"web_search_requests": 1}),
+        content=reply["content"])
+    messages = _Messages(message)
+    result = _search(messages).search("q", limit=5)
+    assert messages.options["max_retries"] == 0
+    assert [h.url for h in result.hits] == [DOC_URL]
+    assert result.cost_usd == pytest.approx(0.01 + (1000 * 1.0 + 10 * 5.0) / 1e6)
+
+
+def test_search_without_usable_counts_is_charged_its_worst_case() -> None:
+    from types import SimpleNamespace
+
+    from sis import cost
+
+    result = _search(_Messages(SimpleNamespace(usage=None, content=[]))).search("q", limit=5)
+    assert result.cost_usd == pytest.approx(cost.search_worst_usd("claude-haiku-4-5"))
+
+
+def test_a_search_lost_after_sending_is_charged_its_worst_case() -> None:
+    from sis import cost
+
+    worst = cost.search_worst_usd("claude-haiku-4-5")
+    with pytest.raises(llm.LLMCallFailed) as raised:
+        _search(_Messages(error=TimeoutError("lost"))).search("q", limit=5)
+    assert raised.value.cost_usd == pytest.approx(worst)

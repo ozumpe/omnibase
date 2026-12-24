@@ -35,6 +35,7 @@ import html
 import json
 import pathlib
 import re
+import sys
 import tempfile
 import time
 import urllib.parse
@@ -925,6 +926,28 @@ class SNSNotifier:
         return f"{self._arn} ({confirmed} confirmed subscription(s))"
 
 
+def sns_pager() -> Callable[[str, str], object] | None:
+    """A ``page(title, body)`` that publishes to ``adapters.notify_sns_topic_arn``
+    as a warning, or None with no topic: for the discovery CLIs, which page a
+    changed licence (OMNI-321) without a workspace."""
+    from sis.adapters import InMemoryTelemetry
+
+    topic = config.get("adapters.notify_sns_topic_arn")
+    if not topic:
+        return None
+    sns = SNSNotifier(str(topic), InMemoryTelemetry())
+
+    def page(title: str, body: str) -> object:
+        try:
+            return sns.notify(Severity.WARNING, title, body)
+        except Exception as exc:  # noqa: BLE001 - the refusal itself still stands
+            print(f"[sis] WARNING: could not page {title!r}: {type(exc).__name__}: {exc}",
+                  file=sys.stderr)
+            return None
+
+    return page
+
+
 def pager_problem(confirmed: int, pending: int) -> str | None:
     """Why a topic with these subscription counts pages nobody, or None. Pure."""
     if confirmed > 0:
@@ -1470,55 +1493,150 @@ def page_text(raw: str, content_type: str) -> str:
     return licence_text(raw)
 
 
-class HttpWebFetch:
-    """Fetches text pages over https for the researcher; refuses anything else."""
-
-    def __init__(self, session: Any | None = None, *, max_bytes: int = MAX_PAGE_BYTES) -> None:
-        if session is None:
-            import requests
-
-            session = requests.Session()
-            session.headers.update({"User-Agent": "omnibase-sensor-research/1"})
-        self._s = session
-        self._max = max_bytes
-
-    def fetch(self, url: str) -> WebPage:
-        text, kind = _https_get(self._s, url, self._max, _TEXT_TYPES,
-                                "is not a text page (data is read only from approved sources)")
-        return WebPage(url=url, text=page_text(text, kind), content_type=kind.split(";")[0])
+# Redirects are followed by hand, one checked hop at a time.
+MAX_REDIRECTS = 5
+FETCH_DEADLINE_S = 60.0
 
 
-def _https_get(session: Any, url: str, max_bytes: int, kinds: tuple[str, ...],
-               refusal: str) -> tuple[str, str]:
-    """GET *url* over https only: (body as text, content type). Raises PageRefused."""
+def _global_host(host: str, resolve: Callable[[str], Sequence[str]]) -> None:
+    """Raise PageRefused unless *host* is a name whose every address is public."""
+    import ipaddress
+
+    try:
+        ipaddress.ip_address(host.strip("[]"))
+    except ValueError:
+        pass
+    else:
+        raise PageRefused(f"{host}: an address, not a host name")
+    try:
+        addresses = list(resolve(host))
+    except OSError as exc:
+        raise PageRefused(f"{host}: does not resolve ({exc})") from exc
+    if not addresses:
+        raise PageRefused(f"{host}: does not resolve")
+    for raw in addresses:
+        ip = ipaddress.ip_address(raw.split("%", 1)[0])
+        if not ip.is_global:
+            raise PageRefused(f"{host}: resolves to a non-public address ({ip})")
+
+
+def _resolve(host: str) -> list[str]:
+    import socket
+
+    return sorted({str(info[4][0]) for info in socket.getaddrinfo(host, 443,
+                                                                   type=socket.SOCK_STREAM)})
+
+
+def safe_url(url: str, resolve: Callable[[str], Sequence[str]] = _resolve) -> str:
+    """*url* if it is plain https to a public host name, else raise PageRefused."""
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme != "https" or not parsed.hostname:
         raise PageRefused(f"{url}: only https pages are fetched")
-    response = session.get(url, timeout=_http_timeout(), stream=True, allow_redirects=True)
+    if parsed.username is not None or parsed.password is not None:
+        raise PageRefused(f"{url}: a URL with credentials in it is refused")
     try:
-        if response.status_code >= 400:
-            raise PageRefused(f"{url}: HTTP {response.status_code}")
-        final = urllib.parse.urlsplit(str(getattr(response, "url", url)))
-        if final.scheme != "https":
-            raise PageRefused(f"{url}: redirected away from https")
-        kind = str(response.headers.get("Content-Type", "")).lower()
-        if not kind.startswith(kinds):
-            raise PageRefused(f"{url}: {kind or 'no content type'} {refusal}")
-        raw = b""
-        for chunk in response.iter_content(65536):
-            raw += chunk
-            if len(raw) > max_bytes:
-                raise PageRefused(f"{url}: larger than {max_bytes} bytes")
-    finally:
-        close = getattr(response, "close", None)
-        if callable(close):
-            close()
-    return raw.decode(getattr(response, "encoding", None) or "utf-8", errors="replace"), kind
+        port = parsed.port
+    except ValueError as exc:
+        raise PageRefused(f"{url}: not a valid port") from exc
+    if port not in (None, 443):
+        raise PageRefused(f"{url}: only the https port is fetched")
+    if any(ord(c) < 33 or ord(c) == 127 for c in url):
+        raise PageRefused(f"{url!r}: control characters or spaces in the URL")
+    _global_host(parsed.hostname, resolve)
+    return url
+
+
+def _media_type(header: str) -> str:
+    return header.split(";", 1)[0].strip().lower()
+
+
+def _https_get(session: Any, url: str, max_bytes: int, kinds: tuple[str, ...],
+               refusal: str, *, check: Callable[[str], object] | None = None,
+               resolve: Callable[[str], Sequence[str]] = _resolve,
+               clock: Callable[[], float] = time.monotonic) -> tuple[str, str]:
+    """GET *url* over https only: (body as text, media type). Raises PageRefused.
+
+    Every hop, the first and each redirect, must be plain https to a public
+    host name (:func:`safe_url`) and pass *check* (a source's approved hosts)
+    before it is sent. The body is read raw (no transfer decoding), capped at
+    *max_bytes* and :data:`FETCH_DEADLINE_S` in total. Transport and charset
+    failures are refusals too, so one bad page never crashes a run.
+    """
+    import requests
+
+    started = clock()
+    current = url
+    for _ in range(MAX_REDIRECTS + 1):
+        safe_url(current, resolve)
+        if check is not None:
+            check(current)
+        try:
+            response = session.get(current, timeout=_http_timeout(), stream=True,
+                                   allow_redirects=False,
+                                   headers={"Accept-Encoding": "identity"})
+        except requests.RequestException as exc:
+            raise PageRefused(f"{current}: {type(exc).__name__}") from exc
+        try:
+            if 300 <= response.status_code < 400 and response.headers.get("Location"):
+                current = urllib.parse.urljoin(current, str(response.headers["Location"]))
+                continue
+            if response.status_code >= 400:
+                raise PageRefused(f"{current}: HTTP {response.status_code}")
+            kind = _media_type(str(response.headers.get("Content-Type", "")))
+            if kind not in kinds:
+                raise PageRefused(f"{current}: this content type {refusal}")
+            chunks: list[bytes] = []
+            size = 0
+            try:
+                for chunk in response.iter_content(65536):
+                    size += len(chunk)
+                    if size > max_bytes:
+                        raise PageRefused(f"{current}: larger than {max_bytes} bytes")
+                    if clock() - started > FETCH_DEADLINE_S:
+                        raise PageRefused(f"{current}: slower than {FETCH_DEADLINE_S:.0f}s")
+                    chunks.append(chunk)
+            except requests.RequestException as exc:
+                raise PageRefused(f"{current}: {type(exc).__name__}") from exc
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+        encoding = getattr(response, "encoding", None) or "utf-8"
+        try:
+            return b"".join(chunks).decode(encoding, errors="replace"), kind
+        except LookupError:
+            return b"".join(chunks).decode("utf-8", errors="replace"), kind
+    raise PageRefused(f"{url}: more than {MAX_REDIRECTS} redirects")
 
 
 # What the scout may read from an approved source: text data, never a binary.
 _DATA_TYPES = (*_TEXT_TYPES, "text/csv", "application/json", "application/xml", "text/xml")
 MAX_DATA_BYTES = 20_000_000
+
+
+def _web_session(agent: str) -> Any:
+    import requests
+
+    session = requests.Session()
+    session.trust_env = False          # no proxy or netrc from the environment
+    session.headers.update({"User-Agent": agent})
+    return session
+
+
+class HttpWebFetch:
+    """Fetches text pages over https for the researcher; refuses anything else."""
+
+    def __init__(self, session: Any | None = None, *, max_bytes: int = MAX_PAGE_BYTES,
+                 resolve: Callable[[str], Sequence[str]] = _resolve) -> None:
+        self._s = session if session is not None else _web_session("omnibase-sensor-research/1")
+        self._max = max_bytes
+        self._resolve = resolve
+
+    def fetch(self, url: str) -> WebPage:
+        text, kind = _https_get(self._s, url, self._max, _TEXT_TYPES,
+                                "is not a text page (data is read only from approved sources)",
+                                resolve=self._resolve)
+        return WebPage(url=url, text=page_text(text, kind), content_type=kind)
 
 
 class HttpDataFetch:
@@ -1529,22 +1647,31 @@ class HttpDataFetch:
     has not approved and any URL off its hosts.
     """
 
-    def __init__(self, session: Any | None = None, *, max_bytes: int = MAX_DATA_BYTES) -> None:
-        if session is None:
-            import requests
-
-            session = requests.Session()
-            session.headers.update({"User-Agent": "omnibase-sensor-scout/1"})
-        self._s = session
+    def __init__(self, session: Any | None = None, *, max_bytes: int = MAX_DATA_BYTES,
+                 resolve: Callable[[str], Sequence[str]] = _resolve) -> None:
+        self._s = session if session is not None else _web_session("omnibase-sensor-scout/1")
         self._max = max_bytes
+        self._resolve = resolve
 
     def __call__(self, url: str) -> str:
-        return _https_get(self._s, url, self._max, _DATA_TYPES, "is not a text data file")[0]
+        return self.fetch_checked(url, None)
+
+    def fetch_checked(self, url: str, check: Callable[[str], object] | None) -> str:
+        """Fetch *url*, every hop (redirects too) passing *check* before it is sent."""
+        return _https_get(self._s, url, self._max, _DATA_TYPES, "is not a text data file",
+                          check=check, resolve=self._resolve)[0]
 
 
 # Anthropic's server-side web search, the basic variant every current model
 # takes. Billed per search on top of tokens (see sis.cost.WEB_SEARCH_USD).
 _ANTHROPIC_SEARCH_TOOL = "web_search_20250305"
+
+
+def _field(obj: Any, name: str) -> Any:
+    """An attribute or a key, whichever *obj* has: SDK objects and plain dicts alike."""
+    if isinstance(obj, Mapping):
+        return obj.get(name)
+    return getattr(obj, name, None)
 
 
 class AnthropicWebSearch:
@@ -1576,31 +1703,55 @@ class AnthropicWebSearch:
         return self._client.messages
 
     def search(self, query: str, *, limit: int) -> SearchResult:
-        from sis import cost
+        """One search, billed fail-closed.
 
-        message = self._messages().create(
-            model=self.model, max_tokens=1024,
+        No SDK retries (a retry would be a second billed search), a bounded
+        timeout, and a call lost after sending raises :class:`~sis.llm.LLMCallFailed`
+        charged :func:`sis.cost.search_worst_usd`. A reply whose token counts
+        cannot price it is charged that worst case too. Searches are counted from
+        the usage and from the result blocks, whichever says more.
+        """
+        from sis import cost, llm
+
+        worst = cost.search_worst_usd(self.model)
+        request: dict[str, Any] = dict(
+            model=self.model, max_tokens=cost.SEARCH_OUTPUT_TOKENS,
             tools=[{"type": _ANTHROPIC_SEARCH_TOOL, "name": "web_search", "max_uses": 1}],
             messages=[{"role": "user", "content": (
                 "Run one web search for exactly this query and then reply 'done':\n"
                 + json.dumps(query))}])
+        messages = self._messages()
+        with_options = getattr(messages, "with_options", None)
+        if callable(with_options):
+            messages = with_options(max_retries=0, timeout=_http_timeout() * 4)
+        try:
+            message = messages.create(**request)
+        except Exception as exc:
+            if llm.refused_before_billing(exc):
+                raise
+            raise llm.LLMCallFailed(
+                f"the search call failed after it was sent ({type(exc).__name__}); charged "
+                f"its worst case, ${worst:.4f}", cost_usd=worst, model=self.model) from exc
+        blocks = [b for b in getattr(message, "content", []) or []
+                  if _field(b, "type") == "web_search_tool_result"]
         usage = getattr(message, "usage", None)
-        searches = int(getattr(getattr(usage, "server_tool_use", None),
-                               "web_search_requests", 0) or 0)
-        spent = cost.cost_from_usage(usage, self.model) + searches * cost.WEB_SEARCH_USD
+        counted = int(_field(_field(usage, "server_tool_use"), "web_search_requests") or 0)
+        searches = max(counted, len(blocks))
+        tokens = llm.TokenUsage.from_anthropic(usage) if usage is not None else None
+        if tokens is None or llm.unmetered(tokens, answered=True):
+            spent = worst
+        else:
+            spent = cost.cost_from_usage(usage, self.model) + searches * cost.WEB_SEARCH_USD
         hits: list[SearchHit] = []
-        for block in getattr(message, "content", []):
-            if getattr(block, "type", "") != "web_search_tool_result":
-                continue
-            results = getattr(block, "content", None)
+        for block in blocks:
+            results = _field(block, "content")
             if not isinstance(results, list):      # an error object, not a list
                 continue
             for item in results:
-                url = str(getattr(item, "url", "") or "")
+                url = str(_field(item, "url") or "")
                 if url.startswith("https://"):
-                    hits.append(SearchHit(title=str(getattr(item, "title", "") or ""),
-                                          url=url,
-                                          snippet=str(getattr(item, "page_age", "") or "")))
+                    hits.append(SearchHit(title=str(_field(item, "title") or ""), url=url,
+                                          snippet=str(_field(item, "page_age") or "")))
         return SearchResult(tuple(hits[:limit]), spent)
 
     def fetch(self, url: str) -> WebPage:

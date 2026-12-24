@@ -7,6 +7,7 @@ import json
 import math
 import pathlib
 from collections.abc import Sequence
+from typing import Any
 
 import pytest
 
@@ -271,6 +272,10 @@ def test_scout_is_strict_and_its_bounds_are_forbidden() -> None:
         assert config.key_for(f"discovery.{key}").tier is config.ConfigTier.FORBIDDEN
 
 
+def _PUBLIC(host: str) -> list[str]:  # noqa: N802 - a resolver stand-in
+    return ["93.184.216.34"]
+
+
 class _Response:
     def __init__(self, body: bytes, kind: str, url: str) -> None:
         self.status_code, self.headers = 200, {"Content-Type": kind}
@@ -290,8 +295,53 @@ class _Session:
 
 
 def test_data_fetch_keeps_the_text_as_sent_and_refuses_binaries() -> None:
-    assert HttpDataFetch(_Session("text/csv"))(DATA_URL) == "date,value\n2024-01-01,1.5\n"
+    assert HttpDataFetch(_Session("text/csv"), resolve=_PUBLIC)(DATA_URL) == "date,value\n2024-01-01,1.5\n"
     with pytest.raises(PageRefused):
-        HttpDataFetch(_Session("application/zip"))(DATA_URL)
+        HttpDataFetch(_Session("application/zip"), resolve=_PUBLIC)(DATA_URL)
     with pytest.raises(PageRefused):
-        HttpDataFetch(_Session("text/csv"))("http://data.example.org/x")
+        HttpDataFetch(_Session("text/csv"), resolve=_PUBLIC)("http://data.example.org/x")
+
+
+def test_a_redirect_off_the_approved_hosts_is_refused_before_it_is_sent() -> None:
+    class Hop:
+        def __init__(self) -> None:
+            self.asked: list[str] = []
+
+        def get(self, url: str, **_: object) -> _Response:
+            self.asked.append(url)
+            if url == LICENCE_URL:
+                return _Response(LICENCE_PAGE.encode(), "text/html", url)
+            r = _Response(b"", "text/csv", url)
+            r.status_code, r.headers = 302, {"Location": "https://elsewhere.example.com/x"}
+            return r
+
+    session = Hop()
+    gated = sensor_sources.GatedFetch(HttpDataFetch(session, resolve=_PUBLIC),
+                                      approved=approved())
+    with pytest.raises(sensor_sources.SourceNotApproved):
+        gated("example_index", DATA_URL)
+    assert "https://elsewhere.example.com/x" not in session.asked
+
+
+def test_the_pager_publishes_a_changed_licence(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sis import adapters_real
+
+    sent: list[tuple[str, str]] = []
+
+    class _SNS:
+        def __init__(self, arn: str, tel: Any) -> None:
+            pass
+
+        def notify(self, severity: Any, title: str, body: str) -> str:
+            sent.append((title, body))
+            return "m1"
+
+    monkeypatch.setattr(adapters_real, "SNSNotifier", _SNS)
+    monkeypatch.setattr(adapters_real.config, "get",
+                        lambda key: "arn:aws:sns:us-east-1:1:t"
+                        if key == "adapters.notify_sns_topic_arn" else None)
+    page = adapters_real.sns_pager()
+    assert page is not None and page("licence changed", "eia") == "m1"
+    assert sent == [("licence changed", "eia")]
+    monkeypatch.setattr(adapters_real.config, "get", lambda key: None)
+    assert adapters_real.sns_pager() is None

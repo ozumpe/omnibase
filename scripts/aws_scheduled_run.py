@@ -102,6 +102,7 @@ _SYNCED = "[sis] artifacts synced to"
 _CRASHED = "[loop] crashed:"
 _STOPPED = "[loop] stopped after"
 _HOLDING = "[sis] HOLDING"
+_INTERRUPTED = "interrupted (Ctrl-C, SIGTERM or a closed terminal)"
 # Between the status lines and the tail in tail_commands' output.
 TAIL_SEPARATOR = "----- SIS_TAIL -----"
 
@@ -442,22 +443,36 @@ DISCOVERY_DIRS = (("runtime/discovery", "discovery/state"),
                   ("runtime/sensor_traces/discovered", "discovery/traces/discovered"),
                   ("runtime/sensor_traces/text", "discovery/traces/text"))
 _DISCOVERY_MODULES = "import sis.research, sis.scout, sis.text_signals"
+# In order: text signals before the scout, which ranks their flags too.
+DISCOVERY_STEPS = (("sis.discovery", "worklist", "worklist"),
+                   ("sis.research", "run", "research"),
+                   ("sis.text_signals", "run", "text"),
+                   ("sis.scout", "run", "scout"))
+# What discovery adds to after the loop's last sync: the log and the spend.
+_RESYNCED = ("loop.log", "episodic.jsonl", "episodic_state.json")
 
 
-def discovery_lines(contract: str) -> str:
+def discovery_lines(contract: str, run_id: str) -> str:
     """Shell for sensor discovery after the loop (OMNI-321). Never ends the run.
 
-    Worklist, research, scout and text signals run in that order on the
-    contract, each one's failure a log line, never the run's. Their state is
-    fetched from the bucket first and written back after, so a new box
-    neither re-proposes a source nor pays twice for a document. If the state
-    cannot be fetched, nothing runs: this box alone would start from empty.
-    Spend comes out of the run's hard cap after the loop, so research and
-    text signals run only with what the loop left. A release without the
-    modules skips the step.
+    Runs only after a clean loop exit: code 0, and no crash, interrupt
+    (SIGTERM, Ctrl-C, the run's time limit) or HOLDING line since the run's
+    start marker, so a box being taken down never starts paid research.
+    Worklist, research, text signals and scout run in that order on the
+    contract (the scout ranks the text flags too), each one's failure a log
+    line, never the run's. Their state is fetched from the bucket first and
+    written back after, so a new box neither re-proposes a source nor pays
+    twice for a document. If the state cannot be fetched, nothing runs: this
+    box alone would start from empty. A failed write-back pages. The log and
+    the spend state are synced to the run's folder again afterwards, since
+    the loop's own last sync came before discovery. Spend comes out of the
+    run's hard cap after the loop, so research and text signals run only
+    with what the loop left. A release without the modules skips the step.
     """
     if not _CONTRACT.match(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
+    if not _RUN_ID.match(run_id):
+        raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
     fetch = "".join(f"""    mkdir -p {local}
     if ! aws s3 sync "s3://$ARTIFACTS_BUCKET/{prefix}/" {local}/ --only-show-errors \\
         2>"$err"; then
@@ -468,29 +483,60 @@ $(tr '\\n' ' ' < "$err" | tail -c 300); skipped" | tee -a "$log"
 """ for local, prefix in DISCOVERY_DIRS)
     keep = "".join(f"""  if ! aws s3 sync {local}/ "s3://$ARTIFACTS_BUCKET/{prefix}/" \\
       --only-show-errors 2>"$err"; then
-    echo "[scheduled] sensor discovery: could not write {prefix}/ back: \\
-$(tr '\\n' ' ' < "$err" | tail -c 300)" | tee -a "$log"
+    discovery_page "could not write {prefix}/ back: $(tr '\\n' ' ' < "$err" | tail -c 300)"
   fi
 """ for local, prefix in DISCOVERY_DIRS)
     steps = "".join(f"""  poetry run python -m {module} {command} --contract {contract} 2>&1 \\
     | sed -u 's/^/[{tag}] /' | tee -a "$log"
   [ "${{PIPESTATUS[0]}}" -eq 0 ] \\
     || echo "[scheduled] sensor discovery: {module} failed; the rest goes on" | tee -a "$log"
-""" for module, command, tag in (("sis.discovery", "worklist", "worklist"),
-                                  ("sis.research", "run", "research"),
-                                  ("sis.scout", "run", "scout"),
-                                  ("sis.text_signals", "run", "text")))
-    return f"""discover() {{
-  local err="$HOME/.sis-discovery.err"
+""" for module, command, tag in DISCOVERY_STEPS)
+    unclean = "|".join(re.escape(m) for m in (_CRASHED, _INTERRUPTED, _HOLDING))
+    resync = " ".join(_RESYNCED)
+    return f"""discovery_page() {{
+  echo "[scheduled] sensor discovery: $1" | tee -a "$log"
+  if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
+    aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \\
+        --subject "sis: sensor discovery could not keep its state" \\
+        --message "Run {run_id}: $1. The next box may repeat work or pay twice." \\
+        >/dev/null 2>&1 \\
+      || echo "[scheduled] sensor discovery: the page could not be sent" | tee -a "$log"
+  fi
+}}
+discover() {{
+  local err="$HOME/.sis-discovery.err" dest f
   if [ -z "${{ARTIFACTS_BUCKET:-}}" ]; then
     echo "[scheduled] sensor discovery: no ARTIFACTS_BUCKET; skipped" | tee -a "$log"
+    return 0
+  fi
+  if [ "$code" -ne 0 ]; then
+    echo "[scheduled] sensor discovery: the loop ended with $code; skipped" | tee -a "$log"
+    return 0
+  fi
+  if awk -v m='{start_marker(run_id)}' 'index($0, m) == 1 {{p = 1; next}} p' "$log" \\
+      | grep -qE '{unclean}'; then
+    echo "[scheduled] sensor discovery: the loop did not end cleanly; skipped" | tee -a "$log"
     return 0
   fi
   if ! poetry run python -c "{_DISCOVERY_MODULES}" >/dev/null 2>&1; then
     echo "[scheduled] sensor discovery: not in this release; skipped" | tee -a "$log"
     return 0
   fi
-{fetch}{steps}{keep}}}
+{fetch}{steps}{keep}  dest=$(awk -v m='{start_marker(run_id)}' -v s='{_SYNCED} ' \\
+      'index($0, m) == 1 {{p = 1; next}} p && index($0, s) == 1 \\
+       {{split(substr($0, length(s) + 1), w, " "); d = w[1]}} END {{print d}}' "$log")
+  case "$dest" in
+    "s3://$ARTIFACTS_BUCKET/runs/"*/) ;;
+    *) echo "[scheduled] sensor discovery: the run's folder is unknown; log not re-synced" \\
+         | tee -a "$log"; return 0 ;;
+  esac
+  for f in {resync}; do
+    [ -f "runtime/$f" ] || continue
+    aws s3 cp "runtime/$f" "$dest$f" --only-show-errors 2>"$err" \\
+      || echo "[scheduled] sensor discovery: could not re-sync $f: \\
+$(tr '\\n' ' ' < "$err" | tail -c 300)" | tee -a "$log"
+  done
+}}
 discover
 """
 
@@ -537,7 +583,7 @@ def runner_script(cfg: RunConfig) -> str:
     start, end = start_marker(cfg.run_id), exit_marker(cfg.run_id)
     fetch = (private_fixture_lines(cfg.contract, end) + history_lines(end)
              + trace_lines(cfg.run_id, cfg.contract))
-    discovery = discovery_lines(cfg.contract) if cfg.discovery else ""
+    discovery = discovery_lines(cfg.contract, cfg.run_id) if cfg.discovery else ""
     return f"""#!/bin/bash
 # Written by scripts/aws_scheduled_run.py (OMNI-168) for run {cfg.run_id}. No secrets.
 set -o pipefail

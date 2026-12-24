@@ -441,10 +441,13 @@ def signals(contract: str, *, client: llm.LLMClient, fetch: Callable[[str], str]
             approved: Mapping[str, sensor_sources.ApprovedSource] | None = None,
             traces: pathlib.Path = TRACES, seen: pathlib.Path = SEEN,
             now: datetime.datetime | None = None, bounds: Bounds | None = None,
-            page: Callable[[str, str], object] | None = None) -> Outcome:
+            page: Callable[[str, str], object] | None = None,
+            outcome: Outcome | None = None) -> Outcome:
     """Read each approved text source, extract flags and append them to its trace.
 
     Spend is the caller's to reserve (:func:`run` does it under the hard cap).
+    *outcome*, when given, is filled in place, so the caller's ``finally``
+    charges every call's cost even if this raises.
     """
     schema = SCHEMAS.get(contract)
     if schema is None:
@@ -453,7 +456,7 @@ def signals(contract: str, *, client: llm.LLMClient, fetch: Callable[[str], str]
     approved = sensor_sources.load() if approved is None else approved
     bounds = bounds or Bounds.from_config()
     now = now or datetime.datetime.now(datetime.UTC)
-    outcome = Outcome()
+    outcome = Outcome() if outcome is None else outcome
     gated = sensor_sources.GatedFetch(fetch, approved=approved, page=page)
     already = read_seen(seen)
     for source_id in sorted(approved):
@@ -492,6 +495,9 @@ def run(contract: str, *, fetch: Callable[[str], str], client: llm.LLMClient | N
     bounds = kwargs.pop("bounds", None) or Bounds.from_config()
     client = client or llm.get_llm_client(role="researcher")
     store = store if store is not None else episodic.get_episodic_store()
+    if isinstance(store, episodic.NullEpisodicStore):
+        raise TextRefused("the episodic store is off (none): spend could not be held under "
+                          "the hard cap, so nothing is read")
     cfg = brakes.ceo_config_from_env()
     with run_lock.acquire():
         reserved = brakes.reserve_saved(store.load_state("ceo"), bounds.spend_usd, cfg)
@@ -500,7 +506,7 @@ def run(contract: str, *, fetch: Callable[[str], str], client: llm.LLMClient | N
                               "hard spend cap (or the breaker is open): nothing was spent")
         outcome = Outcome()
         try:
-            outcome = signals(contract, client=client, fetch=fetch, bounds=bounds, **kwargs)
+            signals(contract, client=client, fetch=fetch, bounds=bounds, outcome=outcome, **kwargs)
         finally:
             current = store.load_state("ceo") or reserved
             store.save_state("ceo", brakes.charge_saved(current, outcome.spent_usd, cfg))
@@ -514,10 +520,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd = sub.add_parser("run", help="read approved text sources and extract flags")
     cmd.add_argument("--contract", required=True)
     args = parser.parse_args(argv)
-    from sis.adapters_real import HttpDataFetch
+    from sis.adapters_real import HttpDataFetch, sns_pager
 
     try:
-        print(report(run(args.contract, fetch=HttpDataFetch())))
+        print(report(run(args.contract, fetch=HttpDataFetch(), page=sns_pager())))
     except TextRefused as exc:
         print(exc, file=sys.stderr)
         return 2
