@@ -353,6 +353,9 @@ poetry run python -m sis.scout run --contract ca_price_wholesale
   `discovery.scout_max_fetches` and `discovery.scout_max_fetches_per_source`.
   A failing source is a skip; nothing is adopted here.
 
+Adopting a ranked series as a model input (OMNI-325) is designed, not built:
+`docs/SENSOR_ADOPTION.md`.
+
 ## Text sources to dated flags (OMNI-326)
 
 Causes reported only in words (an unplanned outage, a pipeline break, a

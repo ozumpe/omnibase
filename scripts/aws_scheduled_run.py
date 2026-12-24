@@ -122,6 +122,8 @@ class RunConfig:
     proposer_model: str | None = None
     reviewer_provider: str | None = None
     reviewer_model: str | None = None
+    # Sensor discovery after the loop (OMNI-321): off unless asked for.
+    discovery: bool = False
 
     @property
     def providers(self) -> tuple[str, ...]:
@@ -433,6 +435,66 @@ fi
 """
 
 
+# Sensor discovery's state, kept in the bucket between ephemeral boxes
+# (OMNI-321): the worklist, the researched and read ledgers, the ranked
+# candidates and the discovered sources' traces. Local dir -> bucket prefix.
+DISCOVERY_DIRS = (("runtime/discovery", "discovery/state"),
+                  ("runtime/sensor_traces/discovered", "discovery/traces/discovered"),
+                  ("runtime/sensor_traces/text", "discovery/traces/text"))
+_DISCOVERY_MODULES = "import sis.research, sis.scout, sis.text_signals"
+
+
+def discovery_lines(contract: str) -> str:
+    """Shell for sensor discovery after the loop (OMNI-321). Never ends the run.
+
+    Worklist, research, scout and text signals run in that order on the
+    contract, each one's failure a log line, never the run's. Their state is
+    fetched from the bucket first and written back after, so a new box
+    neither re-proposes a source nor pays twice for a document. If the state
+    cannot be fetched, nothing runs: this box alone would start from empty.
+    Spend comes out of the run's hard cap after the loop, so research and
+    text signals run only with what the loop left. A release without the
+    modules skips the step.
+    """
+    if not _CONTRACT.match(contract):
+        raise ValueError(f"contract {contract!r} is not a contract name")
+    fetch = "".join(f"""    mkdir -p {local}
+    if ! aws s3 sync "s3://$ARTIFACTS_BUCKET/{prefix}/" {local}/ --only-show-errors \\
+        2>"$err"; then
+      echo "[scheduled] sensor discovery: could not fetch {prefix}/: \\
+$(tr '\\n' ' ' < "$err" | tail -c 300); skipped" | tee -a "$log"
+      return 0
+    fi
+""" for local, prefix in DISCOVERY_DIRS)
+    keep = "".join(f"""  if ! aws s3 sync {local}/ "s3://$ARTIFACTS_BUCKET/{prefix}/" \\
+      --only-show-errors 2>"$err"; then
+    echo "[scheduled] sensor discovery: could not write {prefix}/ back: \\
+$(tr '\\n' ' ' < "$err" | tail -c 300)" | tee -a "$log"
+  fi
+""" for local, prefix in DISCOVERY_DIRS)
+    steps = "".join(f"""  poetry run python -m {module} {command} --contract {contract} 2>&1 \\
+    | sed -u 's/^/[{tag}] /' | tee -a "$log"
+  [ "${{PIPESTATUS[0]}}" -eq 0 ] \\
+    || echo "[scheduled] sensor discovery: {module} failed; the rest goes on" | tee -a "$log"
+""" for module, command, tag in (("sis.discovery", "worklist", "worklist"),
+                                  ("sis.research", "run", "research"),
+                                  ("sis.scout", "run", "scout"),
+                                  ("sis.text_signals", "run", "text")))
+    return f"""discover() {{
+  local err="$HOME/.sis-discovery.err"
+  if [ -z "${{ARTIFACTS_BUCKET:-}}" ]; then
+    echo "[scheduled] sensor discovery: no ARTIFACTS_BUCKET; skipped" | tee -a "$log"
+    return 0
+  fi
+  if ! poetry run python -c "{_DISCOVERY_MODULES}" >/dev/null 2>&1; then
+    echo "[scheduled] sensor discovery: not in this release; skipped" | tee -a "$log"
+    return 0
+  fi
+{fetch}{steps}{keep}}}
+discover
+"""
+
+
 def llm_lines(cfg: RunConfig, end: str) -> str:
     """Shell that picks the run's models and exports each one's key from ``$secret``.
 
@@ -475,6 +537,7 @@ def runner_script(cfg: RunConfig) -> str:
     start, end = start_marker(cfg.run_id), exit_marker(cfg.run_id)
     fetch = (private_fixture_lines(cfg.contract, end) + history_lines(end)
              + trace_lines(cfg.run_id, cfg.contract))
+    discovery = discovery_lines(cfg.contract) if cfg.discovery else ""
     return f"""#!/bin/bash
 # Written by scripts/aws_scheduled_run.py (OMNI-168) for run {cfg.run_id}. No secrets.
 set -o pipefail
@@ -508,7 +571,7 @@ if ! poetry run python scripts/check_connections.py --deep 2>&1 | sed -u 's/^/[c
 fi
 poetry run python -u main.py {flags} 2>&1 | tee -i -a "$log"
 code=$?
-echo "{end} $code" | tee -a "$log"
+{discovery}echo "{end} $code" | tee -a "$log"
 """
 
 
@@ -1214,6 +1277,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--reviewer-provider", choices=sorted(LLM_KEY_ENV), default=None,
                      help="reviewer.llm_provider on the box (default: the proposer's)")
     run.add_argument("--reviewer-model", default=None, help="reviewer.llm_model on the box")
+    run.add_argument("--discovery", action="store_true",
+                     help="after the loop, run sensor discovery (OMNI-321) with what the "
+                          "budget has left")
     run.add_argument("--limit-minutes", type=float, default=60)
     run.add_argument("--dry-run", action="store_true",
                      help="print what would be sent to the box; call no AWS API")
@@ -1241,7 +1307,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         proposer_provider=args.proposer_provider,
                         proposer_model=args.proposer_model,
                         reviewer_provider=args.reviewer_provider,
-                        reviewer_model=args.reviewer_model)
+                        reviewer_model=args.reviewer_model, discovery=args.discovery)
         box_vars = BoxVars(run_id=cfg.run_id, region=args.region, name_prefix=args.name,
                            repo_ref=args.repo_ref, allow_branch_ref=args.allow_branch_ref)
         if args.dry_run:

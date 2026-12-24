@@ -557,6 +557,16 @@ python scripts/aws_scheduled_run.py run --contract roman --breaker-threshold 5  
 python scripts/aws_scheduled_run.py run --contract sum_of_divisors --box ephemeral --dry-run
 ```
 
+**Sensor discovery (`--discovery`, OMNI-321).** Off unless asked for. After
+the loop, the runner builds the worklist, then runs research, the scout and
+text signals on the contract (docs/SENSOR_RUNBOOK.md), with whatever the
+run's spend cap has left. Their state lives in the bucket under
+`discovery/`, fetched before and written back after, so a new box neither
+re-proposes a source nor pays twice for a document. If that state can't be
+fetched, nothing runs. A failing step is a log line, never the run's exit
+code. Research also needs the Atlassian settings in the secret. A release
+without the modules skips the step.
+
 **Setting up ephemeral runs (once, laptop).** Split the stack in two: the base
 stays yours, the box becomes the task's.
 

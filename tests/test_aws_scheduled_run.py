@@ -109,6 +109,10 @@ case "$1 $2" in
     else echo '{"anthropic": {"api_key": "sk-test-abcd"}}'; fi ;;
   "s3 sync")
     echo "aws s3 sync $3 $4" >> "$HOME/calls"
+    case "$4" in s3://*)
+      # An upload: local -> bucket.
+      dst="$FAKE_BUCKET/${4#s3://*/}"; mkdir -p "$dst"; cp -R "$3/." "$dst"; exit 0 ;;
+    esac
     src="$FAKE_BUCKET/${3#s3://*/}"
     if [ ! -d "$src" ]; then echo "fatal error: no such prefix" >&2; exit 1; fi
     # --exclude '*' --include <pattern>: only the files the patterns name, as aws does.
@@ -190,6 +194,11 @@ case "$*" in
     done
     if [ -n "${FAKE_SHRINK:-}" ]; then : > runtime/episodic_scored.jsonl; fi
     exit "${FAKE_CAPTURE_EXIT:-0}" ;;
+  *"run python -c import sis.research"*)
+    if [ -n "${FAKE_OLD_RELEASE:-}" ]; then exit 1; fi ;;
+  *"python -m sis.research run"*)
+    mkdir -p runtime/discovery; echo '{"week": "w"}' >> runtime/discovery/researched.jsonl
+    exit "${FAKE_RESEARCH_EXIT:-0}" ;;
   *"run python -c"*ScoredWeek*)
     if grep -q torn runtime/episodic_scored.jsonl; then
       echo "JSONDecodeError: Expecting value" >&2; exit 1
@@ -1446,3 +1455,64 @@ def test_a_provider_or_model_that_is_not_one_never_reaches_the_shell(
         field: str, value: str) -> None:
     with pytest.raises(ValueError):
         _cfg(**{field: value})
+
+
+# --- sensor discovery after the loop (OMNI-321) -----------------------------------
+
+
+def _discovery_bucket(tmp_path: pathlib.Path) -> None:
+    for _, prefix in sr.DISCOVERY_DIRS:
+        (tmp_path / "bucket" / prefix).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "bucket" / "discovery" / "state" / "researched.jsonl").write_text(
+        '{"week": "earlier"}\n')
+
+
+def test_discovery_is_off_unless_asked_for(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    code, log, calls = _run_box(tmp_path, home)
+    assert code == 0, log
+    assert "sis.research" not in calls and "discovery" not in log
+
+
+def test_discovery_runs_after_the_loop_and_keeps_its_state(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    order = [calls.index(f"python -m {m}") for m in
+             ("sis.discovery worklist", "sis.research run", "sis.scout run",
+              "sis.text_signals run")]
+    assert calls.index("main.py") < order[0] and order == sorted(order)
+    assert calls.index("aws s3 sync s3://the-bucket/discovery/state/") < order[0]
+    assert calls.index("aws s3 sync runtime/discovery/ s3://the-bucket/discovery/state/") \
+        > order[-1]
+    kept = (tmp_path / "bucket" / "discovery" / "state" / "researched.jsonl").read_text()
+    assert kept.splitlines() == ['{"week": "earlier"}', '{"week": "w"}']
+    assert log.rstrip().endswith(f"[scheduled] {RUN} exit 0")
+
+
+def test_a_failing_discovery_step_never_ends_the_run(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_RESEARCH_EXIT": "3"})
+    assert code == 0, log
+    assert "sis.research failed; the rest goes on" in log
+    assert "python -m sis.scout run" in calls
+    assert f"[scheduled] {RUN} exit 0" in log
+
+
+def test_discovery_without_its_state_runs_nothing(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)   # no discovery/ in the bucket
+    assert code == 0, log
+    assert "could not fetch discovery/state/" in log and "sis.research run" not in calls
+
+
+def test_discovery_is_skipped_on_a_release_without_it(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_OLD_RELEASE": "1"})
+    assert code == 0, log
+    assert "not in this release; skipped" in log and "sis.research run" not in calls
