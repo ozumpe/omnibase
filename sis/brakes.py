@@ -244,6 +244,49 @@ def settle_saved(snapshot: Mapping[str, Any], cfg: CEOConfig) -> dict[str, Any]:
     return after
 
 
+def reserve_saved(snapshot: Mapping[str, Any] | None, estimate: float,
+                  cfg: CEOConfig) -> dict[str, Any] | None:
+    """Saved CEO state with *estimate* reserved for work outside a cycle, or None. Pure.
+
+    For spend no cycle makes, such as a sensor research run (OMNI-323): it
+    counts against the same hard cap as the loop's. None when the breaker is
+    open or the estimate does not fit the cap. A reservation no outcome ever
+    replaced is settled first, as a booting CEO would (:func:`settle_saved`).
+    No saved state is a fresh lineage at zero spend.
+    """
+    after = settle_saved(snapshot or {"spent_usd": 0.0, "consecutive_failures": 0.0,
+                                      "accepted": 0, "version": 0}, cfg)
+    if after.get("tripped") or not within_budget(
+            spent=float(after.get("spent_usd", 0.0)), reserved=0.0, estimate=estimate,
+            budget=cfg.budget_usd):
+        return None
+    after["reserved_usd"] = float(estimate)
+    if type(after.get("version")) is int:
+        after["version"] += 1
+    return after
+
+
+def charge_saved(snapshot: Mapping[str, Any], spent: float, cfg: CEOConfig) -> dict[str, Any]:
+    """Saved CEO state with *spent* charged and the reservation released. Pure.
+
+    The outcome of :func:`reserve_saved`'s work: spend, not a cycle, so the
+    failure streak and the accepted count are untouched; the hard cap may trip.
+    """
+    after = dict(snapshot)
+    after["spent_usd"] = float(after.get("spent_usd", 0.0)) + float(spent)
+    after["reserved_usd"] = 0.0
+    if type(after.get("version")) is int:
+        after["version"] += 1
+    reason = evaluate_brakes(
+        spent=after["spent_usd"], budget=cfg.budget_usd,
+        consecutive_failures=float(after.get("consecutive_failures", 0.0)),
+        threshold=cfg.breaker_threshold, accepted=int(after.get("accepted", 0)),
+        max_cost_per_accepted=cfg.max_cost_per_accepted_usd, slo_min_spend=cfg.slo_min_spend_usd)
+    if reason == "hard spend cap exceeded" and not after.get("tripped"):
+        after.update(tripped=True, trip_reason=reason)
+    return after
+
+
 def within_budget(*, spent: float, reserved: float, estimate: float, budget: float) -> bool:
     """May an attempt estimated at *estimate* start under the hard cap? Pure.
 

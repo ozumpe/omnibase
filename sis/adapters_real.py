@@ -37,8 +37,9 @@ import pathlib
 import re
 import tempfile
 import time
+import urllib.parse
 import zipfile
-from collections.abc import Callable, Collection, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import IO, TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
@@ -60,12 +61,17 @@ from sis.ports import (
     IssueStatus,
     IssueType,
     Page,
+    PageRefused,
+    Proposal,
     PullRequest,
     PullRequestNotFound,
     Reading,
     RequiresHumanApproval,
+    SearchHit,
+    SearchResult,
     Severity,
     TimeAxis,
+    WebPage,
 )
 from sis.sensor_input import Absent, SeriesRule, SourceRules
 from sis.sensor_trace import Fetched
@@ -1317,6 +1323,263 @@ class EIASensor:
             return item.known_at if axis is TimeAxis.KNOWN else item.event_time
         return sorted((item for item in absent if start <= at(item, by) < end),
                       key=lambda item: (at(item, by), at(item, other), item.source, item.series))
+
+
+# --------------------------------------------------------------------------
+# Sensor discovery: proposals in Jira, and the web (OMNI-323)
+# --------------------------------------------------------------------------
+
+# A label naming one proposed source: the dedup key, read back from Jira's own
+# fields, so no body is parsed. Source ids are lower-case words (see
+# sis.sensor_sources.valid_source_id), which Jira accepts as labels.
+SOURCE_LABEL_PREFIX = "sensor-source-"
+_PROJECT_KEY = re.compile(r"[A-Z][A-Z0-9_]{1,9}")
+_LABEL = re.compile(r"[a-z0-9][a-z0-9._-]{0,99}")
+
+
+def _adf_doc(text: str) -> dict[str, Any]:
+    """*text* as an Atlassian Document Format body: one node per line. Pure.
+
+    ``## `` starts a heading, ``- [ ] `` an unticked task (the licence
+    checklist), ``- `` a bullet; ``**...**`` around a whole line makes it
+    bold. Every other line is a paragraph of plain text: nothing in *text* is
+    read as markup beyond these line prefixes, so an outsider's words quoted
+    in it stay words.
+    """
+    content: list[dict[str, Any]] = []
+    tasks: list[dict[str, Any]] = []
+    bullets: list[dict[str, Any]] = []
+
+    def run(line: str) -> dict[str, Any]:
+        if len(line) > 4 and line.startswith("**") and line.endswith("**"):
+            return {"type": "text", "text": line[2:-2], "marks": [{"type": "strong"}]}
+        return {"type": "text", "text": line}
+
+    def flush() -> None:
+        if tasks:
+            content.append({"type": "taskList", "attrs": {"localId": f"tl{len(content)}"},
+                            "content": list(tasks)})
+            tasks.clear()
+        if bullets:
+            content.append({"type": "bulletList", "content": list(bullets)})
+            bullets.clear()
+
+    for raw in text.splitlines():
+        line = raw.rstrip()
+        if line.startswith("- [ ] "):
+            if bullets:
+                flush()
+            tasks.append({"type": "taskItem",
+                          "attrs": {"localId": f"t{len(content)}-{len(tasks)}", "state": "TODO"},
+                          "content": [run(line[6:])]})
+            continue
+        if line.startswith("- "):
+            if tasks:
+                flush()
+            bullets.append({"type": "listItem",
+                            "content": [{"type": "paragraph", "content": [run(line[2:])]}]})
+            continue
+        flush()
+        if not line.strip():
+            continue
+        if line.startswith("## "):
+            content.append({"type": "heading", "attrs": {"level": 2},
+                            "content": [{"type": "text", "text": line[3:]}]})
+        else:
+            content.append({"type": "paragraph", "content": [run(line)]})
+    flush()
+    return {"type": "doc", "version": 1, "content": content}
+
+
+class JiraProposalTracker:
+    """Files sensor-source proposals in a Jira project of their own (OMNI-323)."""
+
+    def __init__(self, settings: AtlassianSettings, telemetry: InMemoryTelemetry, *,
+                 assignee: str | None = None, http: Any | None = None) -> None:
+        self._s = settings
+        self._tel = telemetry
+        self._assignee = assignee
+        self._http = http if http is not None else _session(settings.email, settings.api_token)
+
+    def _api(self, path: str) -> str:
+        return f"{self._s.base_url}/rest/api/3{path}"
+
+    @staticmethod
+    def _check(project: str, labels: Sequence[str]) -> None:
+        if not _PROJECT_KEY.fullmatch(project):
+            raise ValueError(f"not a Jira project key: {project!r}")
+        bad = [label for label in labels if not _LABEL.fullmatch(label)]
+        if bad:
+            raise ValueError(f"not a Jira label: {bad[0]!r}")
+
+    def proposals(self, project: str, label: str) -> list[Proposal]:
+        self._check(project, [label])
+        body: dict[str, Any] = {"jql": f'project = "{project}" AND labels = "{label}"',
+                                "fields": ["summary", "labels"], "maxResults": 100}
+        out: list[Proposal] = []
+        for _ in range(_MAX_PAGES):
+            data = _json(self._http.post(self._api("/search/jql"), json=body))
+            for issue in data.get("issues", []):
+                fields = issue.get("fields", {})
+                ids = tuple(str(x)[len(SOURCE_LABEL_PREFIX):] for x in fields.get("labels", [])
+                            if str(x).startswith(SOURCE_LABEL_PREFIX))
+                out.append(Proposal(key=str(issue["key"]),
+                                    summary=str(fields.get("summary", "")), source_ids=ids))
+            token = data.get("nextPageToken")
+            if not token or data.get("isLast"):
+                return out
+            body["nextPageToken"] = token
+        raise RuntimeError(f"more than {_MAX_PAGES} pages of {project} proposals")
+
+    def file_proposal(self, project: str, summary: str, body: str, *,
+                      labels: Sequence[str], source_ids: Sequence[str]) -> Proposal:
+        all_labels = [*labels, *(SOURCE_LABEL_PREFIX + s for s in source_ids)]
+        self._check(project, all_labels)
+        fields: dict[str, Any] = {
+            "project": {"key": project}, "summary": summary[:250],
+            "issuetype": {"name": IssueType.STORY.value},
+            "description": _adf_doc(body), "labels": all_labels}
+        if self._assignee:
+            fields["assignee"] = {"accountId": self._assignee}
+        data = _json(self._http.post(self._api("/issue"), json={"fields": fields}))
+        key = str(data["key"])
+        self._tel.emit("sensor_proposal.filed", issue_id=key, sources=list(source_ids))
+        return Proposal(key=key, summary=summary, source_ids=tuple(source_ids))
+
+    def comment(self, key: str, body: str) -> None:
+        if not _JIRA_KEY.fullmatch(key):
+            raise ValueError(f"not a valid Jira issue key: {key!r}")
+        self._http.post(self._api(f"/issue/{key}/comment"),
+                        json={"body": _adf_doc(body)}).raise_for_status()
+        self._tel.emit("sensor_proposal.commented", issue_id=key)
+
+
+# Pages the researcher may read: documentation and licence pages, as text. A
+# data file (CSV, JSON, a spreadsheet, an archive) is refused, so before a
+# human approves a source none of its data can be read this way.
+_TEXT_TYPES = ("text/html", "text/plain", "application/xhtml+xml")
+MAX_PAGE_BYTES = 2_000_000
+
+
+def page_text(raw: str, content_type: str) -> str:
+    """A fetched page as the words a reader sees. Pure."""
+    if content_type.startswith("text/plain"):
+        return " ".join(raw.split())
+    from sis.sensor_sources import licence_text  # the same reduction the digest covers
+
+    return licence_text(raw)
+
+
+class HttpWebFetch:
+    """Fetches text pages over https for the researcher; refuses anything else."""
+
+    def __init__(self, session: Any | None = None, *, max_bytes: int = MAX_PAGE_BYTES) -> None:
+        if session is None:
+            import requests
+
+            session = requests.Session()
+            session.headers.update({"User-Agent": "omnibase-sensor-research/1"})
+        self._s = session
+        self._max = max_bytes
+
+    def fetch(self, url: str) -> WebPage:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname:
+            raise PageRefused(f"{url}: only https pages are fetched")
+        response = self._s.get(url, timeout=_http_timeout(), stream=True, allow_redirects=True)
+        try:
+            if response.status_code >= 400:
+                raise PageRefused(f"{url}: HTTP {response.status_code}")
+            final = urllib.parse.urlsplit(str(getattr(response, "url", url)))
+            if final.scheme != "https":
+                raise PageRefused(f"{url}: redirected away from https")
+            kind = str(response.headers.get("Content-Type", "")).lower()
+            if not kind.startswith(_TEXT_TYPES):
+                raise PageRefused(f"{url}: {kind or 'no content type'} is not a text page "
+                                  "(data is read only from approved sources)")
+            raw = b""
+            for chunk in response.iter_content(65536):
+                raw += chunk
+                if len(raw) > self._max:
+                    raise PageRefused(f"{url}: larger than {self._max} bytes")
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                close()
+        text = raw.decode(getattr(response, "encoding", None) or "utf-8", errors="replace")
+        return WebPage(url=url, text=page_text(text, kind), content_type=kind.split(";")[0])
+
+
+# Anthropic's server-side web search, the basic variant every current model
+# takes. Billed per search on top of tokens (see sis.cost.WEB_SEARCH_USD).
+_ANTHROPIC_SEARCH_TOOL = "web_search_20250305"
+
+
+class AnthropicWebSearch:
+    """Web search through Anthropic's server-side search tool, one search per call.
+
+    Behind the :class:`~sis.ports.WebResearch` port like any other search API,
+    so another provider's search can replace it. One small request asks the
+    model to run exactly the given query; the hits are read from the search
+    result blocks, not from the model's text. The cost is the request's tokens
+    plus the search fee.
+    """
+
+    def __init__(self, model: str, fetcher: HttpWebFetch | None = None,
+                 client: Any | None = None) -> None:
+        from sis.cost import price
+
+        price(model)   # an unpriced model is refused before any call (L25)
+        self.model = model
+        self._fetch = fetcher or HttpWebFetch()
+        self._client = client
+
+    def _messages(self) -> Any:
+        if self._client is None:
+            import anthropic
+
+            from sis import llm
+
+            self._client = llm._anthropic(anthropic)
+        return self._client.messages
+
+    def search(self, query: str, *, limit: int) -> SearchResult:
+        from sis import cost
+
+        message = self._messages().create(
+            model=self.model, max_tokens=1024,
+            tools=[{"type": _ANTHROPIC_SEARCH_TOOL, "name": "web_search", "max_uses": 1}],
+            messages=[{"role": "user", "content": (
+                "Run one web search for exactly this query and then reply 'done':\n"
+                + json.dumps(query))}])
+        usage = getattr(message, "usage", None)
+        searches = int(getattr(getattr(usage, "server_tool_use", None),
+                               "web_search_requests", 0) or 0)
+        spent = cost.cost_from_usage(usage, self.model) + searches * cost.WEB_SEARCH_USD
+        hits: list[SearchHit] = []
+        for block in getattr(message, "content", []):
+            if getattr(block, "type", "") != "web_search_tool_result":
+                continue
+            results = getattr(block, "content", None)
+            if not isinstance(results, list):      # an error object, not a list
+                continue
+            for item in results:
+                url = str(getattr(item, "url", "") or "")
+                if url.startswith("https://"):
+                    hits.append(SearchHit(title=str(getattr(item, "title", "") or ""),
+                                          url=url,
+                                          snippet=str(getattr(item, "page_age", "") or "")))
+        return SearchResult(tuple(hits[:limit]), spent)
+
+    def fetch(self, url: str) -> WebPage:
+        return self._fetch.fetch(url)
+
+
+def make_proposal_tracker(settings: Settings, telemetry: InMemoryTelemetry) -> JiraProposalTracker:
+    """The Jira tracker sensor proposals are filed in (``discovery.proposal_assignee``)."""
+    assignee = config.get("discovery.proposal_assignee")
+    return JiraProposalTracker(settings.require_atlassian(), telemetry,
+                               assignee=str(assignee) if assignee else None)
 
 
 def make_real_adapters(

@@ -901,7 +901,7 @@ KEY_ENV: dict[str, str] = {
 }
 
 # The roles that call a model, each with its own provider and model (OMNI-275).
-ROLES = ("proposer", "reviewer")
+ROLES = ("proposer", "reviewer", "researcher")
 
 
 def api_key(provider: str) -> str | None:
@@ -916,9 +916,9 @@ def role_choice(role: str = "proposer") -> tuple[str, str | None]:
     """The ``(provider, model)`` configured for *role*; model None means the
     provider's default. Reads the configuration.
 
-    The reviewer's unset keys fall back to the proposer's; its model falls
-    back only while its provider is the proposer's, since a model id belongs
-    to one provider.
+    The reviewer's and the researcher's unset keys fall back to the
+    proposer's; a model falls back only while its provider is the proposer's,
+    since a model id belongs to one provider.
     """
     if role not in ROLES:
         raise ValueError(f"unknown LLM role {role!r} (known: {', '.join(ROLES)})")
@@ -926,7 +926,7 @@ def role_choice(role: str = "proposer") -> tuple[str, str | None]:
     model = config.get("proposer.llm_model")
     if role == "proposer":
         return provider, model
-    own_provider, own_model = config.get("reviewer.llm_provider"), config.get("reviewer.llm_model")
+    own_provider, own_model = config.get(f"{role}.llm_provider"), config.get(f"{role}.llm_model")
     if own_provider and str(own_provider).lower() != provider:
         return str(own_provider).lower(), own_model
     return provider, own_model or model

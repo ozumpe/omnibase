@@ -13,6 +13,17 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-323 (sensor discovery 2): `python -m sis.research run` has a model
+  search the web for sources that could explain the worklist's unexplained
+  weeks, pre-scan each licence and file one proposal in Jira
+  (`discovery.proposal_project`, TES) with a licence checklist; new weeks
+  only, a source already proposed gets a comment. Spend is capped per run
+  (`discovery.research_spend_usd`, $1.00) and reserved under the hard cap
+  (`brakes.reserve_saved`/`charge_saved`). Web search and page fetch sit behind
+  a new `WebResearch` port (replay by default; Anthropic's search tool and an
+  https text-only fetch for real). No discovered source's data is read unless
+  a human lists it in `specs/sensor_sources.json` with its licence's sha256
+  (`sis/sensor_sources.py`, FORBIDDEN; a changed licence refuses and pages).
 - OMNI-338 (L101, Olaf's option A): every loop validation runs with a fresh
   seed from `secrets` (`gauntlet.validation_seed`), every gauntlet `Result`
   carries it, and the cycle's episodic record keeps it as `gauntlet_seed`

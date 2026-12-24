@@ -19,7 +19,7 @@ import dataclasses
 import datetime
 import itertools
 import time
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from sis import config, promotion
@@ -34,13 +34,18 @@ from sis.ports import (
     IssueStatus,
     IssueType,
     Page,
+    PageRefused,
+    Proposal,
     PullRequest,
     PullRequestNotFound,
     Reading,
     RequiresHumanApproval,
+    SearchHit,
+    SearchResult,
     Sensor,
     Severity,
     TimeAxis,
+    WebPage,
 )
 from sis.sensor_input import Absent
 
@@ -488,3 +493,56 @@ def make_sensor(backend: str | None = None) -> Sensor:
         return EIASensor()
     raise ValueError(f"sensor.backend={chosen!r} is not a sensor backend (sim, real)")
 
+
+
+class RecordedWeb:
+    """The web as recorded: canned searches and pages (OMNI-323).
+
+    *searches* maps a query to its hits, *pages* a URL to its text. A query or
+    URL that was not recorded finds nothing or is refused, so a replay never
+    reaches the network. Each search costs *search_cost_usd*.
+    """
+
+    def __init__(self, searches: Mapping[str, Sequence[SearchHit]] | None = None,
+                 pages: Mapping[str, str] | None = None, *,
+                 search_cost_usd: float = 0.0) -> None:
+        self._searches = {k: tuple(v) for k, v in (searches or {}).items()}
+        self._pages = dict(pages or {})
+        self._cost = search_cost_usd
+        self.queries: list[str] = []
+        self.fetched: list[str] = []
+
+    def search(self, query: str, *, limit: int) -> SearchResult:
+        self.queries.append(query)
+        return SearchResult(self._searches.get(query, ())[:limit], self._cost)
+
+    def fetch(self, url: str) -> WebPage:
+        self.fetched.append(url)
+        if url not in self._pages:
+            raise PageRefused(f"{url}: not recorded")
+        return WebPage(url=url, text=self._pages[url])
+
+
+class InMemoryProposalTracker:
+    """A stand-in for the Jira project that takes sensor proposals (OMNI-323)."""
+
+    def __init__(self) -> None:
+        self.filed: list[tuple[str, Proposal, str, tuple[str, ...]]] = []
+        self.comments: dict[str, list[str]] = {}
+        self._ids = itertools.count(1)
+
+    def proposals(self, project: str, label: str) -> list[Proposal]:
+        return [p for proj, p, _, labels in self.filed if proj == project and label in labels]
+
+    def file_proposal(self, project: str, summary: str, body: str, *,
+                      labels: Sequence[str], source_ids: Sequence[str]) -> Proposal:
+        proposal = Proposal(key=f"{project}-{next(self._ids)}", summary=summary,
+                            source_ids=tuple(source_ids))
+        self.filed.append((project, proposal, body, tuple(labels)))
+        return proposal
+
+    def comment(self, key: str, body: str) -> None:
+        self.comments.setdefault(key, []).append(body)
+
+    def body(self, key: str) -> str:
+        return next(b for _, p, b, _ in self.filed if p.key == key)

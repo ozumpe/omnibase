@@ -291,6 +291,46 @@ sensor:
   # env: SIS_SENSOR   flag: --sensor-backend
   forbidden_backend: "sim"
 
+discovery:
+  # Jira project key the sensor researcher files its proposals in.
+  # env: SIS_DISCOVERY_PROPOSAL_PROJECT   flag: --discovery-proposal-project
+  strict_proposal_project: "TES"
+  # Jira account id a sensor proposal is assigned to, the person who approves licences.
+  # Unset: unassigned.
+  # env: SIS_DISCOVERY_PROPOSAL_ASSIGNEE   flag: --discovery-proposal-assignee
+  strict_proposal_assignee: null
+  # What one research run may spend on the model and on searches, checked on a worst
+  # case before each call. A run that would pass it files what it has and says it
+  # stopped on budget.
+  # env: SIS_DISCOVERY_RESEARCH_SPEND_USD   flag: --discovery-research-spend-usd
+  forbidden_research_spend_usd: 1.0
+  # Web searches one research run may make.
+  # env: SIS_DISCOVERY_RESEARCH_MAX_SEARCHES   flag: --discovery-research-max-searches
+  forbidden_research_max_searches: 8
+  # Pages (documentation and licence pages, never data) one research run may fetch.
+  # env: SIS_DISCOVERY_RESEARCH_MAX_FETCHES   flag: --discovery-research-max-fetches
+  forbidden_research_max_fetches: 16
+  # Output token limit of one researcher turn, thinking included; the final proposal
+  # gets twice it.
+  # env: SIS_DISCOVERY_RESEARCH_TURN_LIMIT   flag: --discovery-research-turn-limit
+  forbidden_research_turn_limit: 8000
+  # Characters of a fetched page the researcher is shown; the rest is cut.
+  # env: SIS_DISCOVERY_RESEARCH_PAGE_CHARS   flag: --discovery-research-page-chars
+  forbidden_research_page_chars: 8000
+  # Model that runs Anthropic's web search for the researcher's search port. Needs a
+  # price row in sis/cost.py.
+  # env: SIS_DISCOVERY_SEARCH_MODEL   flag: --discovery-search-model
+  strict_search_model: "claude-haiku-4-5"
+
+researcher:
+  # LLM vendor of the sensor researcher. Unset: the proposer's provider.
+  # env: SIS_RESEARCHER_LLM_PROVIDER   flag: --researcher-llm-provider
+  strict_llm_provider: null
+  # Model id of the sensor researcher. Unset: the proposer's model if the provider is
+  # the proposer's, otherwise that provider's default.
+  # env: SIS_RESEARCHER_LLM_MODEL   flag: --researcher-llm-model
+  strict_llm_model: null
+
 contracts:
   # Default contract name; --contract still overrides it per cycle.
   # env: SIS_CONTRACT   flag: --contracts-default
