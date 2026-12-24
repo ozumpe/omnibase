@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-339: `docs/CONFIG.md` documents every setting: engine keys (tables
+  generated from `sis.config.SCHEMA` by `scripts/config_reference.py`), other
+  env vars, secrets, contract fields and Terraform variables.
+  `tests/test_config_reference.py` fails when one is missing.
 - OMNI-338 (L101, Olaf's option A): every loop validation runs with a fresh
   seed from `secrets` (`gauntlet.validation_seed`), every gauntlet `Result`
   carries it, and the cycle's episodic record keeps it as `gauntlet_seed`
