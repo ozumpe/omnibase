@@ -1551,6 +1551,23 @@ def _media_type(header: str) -> str:
     return header.split(";", 1)[0].strip().lower()
 
 
+def _short_reads(response: Any) -> Iterator[bytes]:
+    """The body as it arrives: each read returns what the socket has, so the
+    deadline is checked after every short read, not only after a full 64 KB
+    a trickling server may take hours to send. A response without a raw
+    stream (a test double) falls back to ``iter_content``."""
+    raw = getattr(response, "raw", None)
+    read1 = getattr(raw, "read1", None)
+    if not callable(read1):
+        yield from response.iter_content(65536)
+        return
+    while True:
+        chunk = read1(65536)
+        if not chunk:
+            return
+        yield bytes(chunk)
+
+
 def _https_get(session: Any, url: str, max_bytes: int, kinds: tuple[str, ...],
                refusal: str, *, check: Callable[[str], object] | None = None,
                resolve: Callable[[str], Sequence[str]] = _resolve,
@@ -1564,6 +1581,7 @@ def _https_get(session: Any, url: str, max_bytes: int, kinds: tuple[str, ...],
     failures are refusals too, so one bad page never crashes a run.
     """
     import requests
+    import urllib3
 
     started = clock()
     current = url
@@ -1583,20 +1601,23 @@ def _https_get(session: Any, url: str, max_bytes: int, kinds: tuple[str, ...],
                 continue
             if response.status_code >= 400:
                 raise PageRefused(f"{current}: HTTP {response.status_code}")
+            coding = str(response.headers.get("Content-Encoding", "identity")).strip().lower()
+            if coding not in ("", "identity"):
+                raise PageRefused(f"{current}: sent {coding[:20]!r} encoding, not identity")
             kind = _media_type(str(response.headers.get("Content-Type", "")))
             if kind not in kinds:
                 raise PageRefused(f"{current}: this content type {refusal}")
             chunks: list[bytes] = []
             size = 0
             try:
-                for chunk in response.iter_content(65536):
+                for chunk in _short_reads(response):
                     size += len(chunk)
                     if size > max_bytes:
                         raise PageRefused(f"{current}: larger than {max_bytes} bytes")
                     if clock() - started > FETCH_DEADLINE_S:
                         raise PageRefused(f"{current}: slower than {FETCH_DEADLINE_S:.0f}s")
                     chunks.append(chunk)
-            except requests.RequestException as exc:
+            except (requests.RequestException, urllib3.exceptions.HTTPError, OSError) as exc:
                 raise PageRefused(f"{current}: {type(exc).__name__}") from exc
         finally:
             close = getattr(response, "close", None)
