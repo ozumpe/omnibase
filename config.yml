@@ -321,6 +321,12 @@ discovery:
   # price row in sis/cost.py.
   # env: SIS_DISCOVERY_SEARCH_MODEL   flag: --discovery-search-model
   strict_search_model: "claude-haiku-4-5"
+  # Data pages one scout run may fetch from approved sources, all sources together.
+  # env: SIS_DISCOVERY_SCOUT_MAX_FETCHES   flag: --discovery-scout-max-fetches
+  forbidden_scout_max_fetches: 40
+  # Data pages one scout run may fetch from one approved source.
+  # env: SIS_DISCOVERY_SCOUT_MAX_FETCHES_PER_SOURCE   flag: --discovery-scout-max-fetches-per-source
+  forbidden_scout_max_fetches_per_source: 8
 
 researcher:
   # LLM vendor of the sensor researcher. Unset: the proposer's provider.

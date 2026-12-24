@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-324 (sensor discovery 3): `python -m sis.scout run` captures each
+  approved source that has an adapter (through the licence gate and the sensor
+  door, into `runtime/sensor_traces/discovered/`) and ranks its series per
+  unexplained week, tagged "warns ahead" or "explains after the fact" by
+  `known_at`, into `runtime/discovery/candidates.jsonl`. Bounded by
+  `discovery.scout_max_fetches*`; a failing source is a logged skip. No
+  adapters are written yet. `HttpDataFetch` reads text data as sent.
 - OMNI-323 (sensor discovery 2): `python -m sis.research run` has a model
   search the web for sources that could explain the worklist's unexplained
   weeks, pre-scan each licence and file one proposal in Jira

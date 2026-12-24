@@ -567,6 +567,13 @@ SCHEMA: tuple[Key, ...] = (
         "SIS_DISCOVERY_SEARCH_MODEL",
         "Model that runs Anthropic's web search for the researcher's search port. "
         "Needs a price row in sis/cost.py."),
+    Key("discovery", "scout_max_fetches", ConfigTier.FORBIDDEN, Kind.INT, 40,
+        "SIS_DISCOVERY_SCOUT_MAX_FETCHES",
+        "Data pages one scout run may fetch from approved sources, all sources together.",
+        positive=True),
+    Key("discovery", "scout_max_fetches_per_source", ConfigTier.FORBIDDEN, Kind.INT, 8,
+        "SIS_DISCOVERY_SCOUT_MAX_FETCHES_PER_SOURCE",
+        "Data pages one scout run may fetch from one approved source.", positive=True),
     Key("researcher", "llm_provider", ConfigTier.STRICT, Kind.OPT_STR, None,
         "SIS_RESEARCHER_LLM_PROVIDER",
         "LLM vendor of the sensor researcher. Unset: the proposer's provider."),
@@ -1125,6 +1132,8 @@ class DiscoveryConfig:
     research_turn_limit: int
     research_page_chars: int
     search_model: str
+    scout_max_fetches: int
+    scout_max_fetches_per_source: int
 
 
 @dataclass(frozen=True)

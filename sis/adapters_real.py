@@ -1483,31 +1483,63 @@ class HttpWebFetch:
         self._max = max_bytes
 
     def fetch(self, url: str) -> WebPage:
-        parsed = urllib.parse.urlsplit(url)
-        if parsed.scheme != "https" or not parsed.hostname:
-            raise PageRefused(f"{url}: only https pages are fetched")
-        response = self._s.get(url, timeout=_http_timeout(), stream=True, allow_redirects=True)
-        try:
-            if response.status_code >= 400:
-                raise PageRefused(f"{url}: HTTP {response.status_code}")
-            final = urllib.parse.urlsplit(str(getattr(response, "url", url)))
-            if final.scheme != "https":
-                raise PageRefused(f"{url}: redirected away from https")
-            kind = str(response.headers.get("Content-Type", "")).lower()
-            if not kind.startswith(_TEXT_TYPES):
-                raise PageRefused(f"{url}: {kind or 'no content type'} is not a text page "
-                                  "(data is read only from approved sources)")
-            raw = b""
-            for chunk in response.iter_content(65536):
-                raw += chunk
-                if len(raw) > self._max:
-                    raise PageRefused(f"{url}: larger than {self._max} bytes")
-        finally:
-            close = getattr(response, "close", None)
-            if callable(close):
-                close()
-        text = raw.decode(getattr(response, "encoding", None) or "utf-8", errors="replace")
+        text, kind = _https_get(self._s, url, self._max, _TEXT_TYPES,
+                                "is not a text page (data is read only from approved sources)")
         return WebPage(url=url, text=page_text(text, kind), content_type=kind.split(";")[0])
+
+
+def _https_get(session: Any, url: str, max_bytes: int, kinds: tuple[str, ...],
+               refusal: str) -> tuple[str, str]:
+    """GET *url* over https only: (body as text, content type). Raises PageRefused."""
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise PageRefused(f"{url}: only https pages are fetched")
+    response = session.get(url, timeout=_http_timeout(), stream=True, allow_redirects=True)
+    try:
+        if response.status_code >= 400:
+            raise PageRefused(f"{url}: HTTP {response.status_code}")
+        final = urllib.parse.urlsplit(str(getattr(response, "url", url)))
+        if final.scheme != "https":
+            raise PageRefused(f"{url}: redirected away from https")
+        kind = str(response.headers.get("Content-Type", "")).lower()
+        if not kind.startswith(kinds):
+            raise PageRefused(f"{url}: {kind or 'no content type'} {refusal}")
+        raw = b""
+        for chunk in response.iter_content(65536):
+            raw += chunk
+            if len(raw) > max_bytes:
+                raise PageRefused(f"{url}: larger than {max_bytes} bytes")
+    finally:
+        close = getattr(response, "close", None)
+        if callable(close):
+            close()
+    return raw.decode(getattr(response, "encoding", None) or "utf-8", errors="replace"), kind
+
+
+# What the scout may read from an approved source: text data, never a binary.
+_DATA_TYPES = (*_TEXT_TYPES, "text/csv", "application/json", "application/xml", "text/xml")
+MAX_DATA_BYTES = 20_000_000
+
+
+class HttpDataFetch:
+    """Fetches an approved source's pages over https as they were sent (OMNI-324).
+
+    Callable as ``fetch(url) -> str``. Use it only behind
+    :class:`sis.sensor_sources.GatedFetch`, which refuses any source a human
+    has not approved and any URL off its hosts.
+    """
+
+    def __init__(self, session: Any | None = None, *, max_bytes: int = MAX_DATA_BYTES) -> None:
+        if session is None:
+            import requests
+
+            session = requests.Session()
+            session.headers.update({"User-Agent": "omnibase-sensor-scout/1"})
+        self._s = session
+        self._max = max_bytes
+
+    def __call__(self, url: str) -> str:
+        return _https_get(self._s, url, self._max, _DATA_TYPES, "is not a text data file")[0]
 
 
 # Anthropic's server-side web search, the basic variant every current model
