@@ -245,15 +245,19 @@ def new_weeks(entries: Iterable[Entry], researched: Iterable[tuple[str, str]],
               max_tries: int | None = None) -> list[Entry]:
     """The unexplained weeks of *contract* worth a paid search, largest miss first. Pure.
 
-    Not researched yet, a miss at least *min_ratio* times the week's shock
-    threshold (``discovery.research_min_ratio``: how serious a change must be),
-    and fewer than *max_tries* runs that got no usable answer on it.
+    Not researched yet, serious enough, and fewer than *max_tries* runs that
+    got no usable answer on it. Serious enough: a miss at least *min_ratio*
+    times the week's shock threshold (``discovery.research_min_ratio``), or a
+    week the futility stop named, which is serious by itself (retraining no
+    longer cuts the error) even when each miss is under the bar.
     """
+    from sis.discovery import FUTILITY
+
     done = set(researched)
     tried = tries or {}
     return sorted((e for e in entries if e.contract == contract and not e.explained
                    and (e.contract, e.week) not in done
-                   and e.error >= min_ratio * e.threshold
+                   and (FUTILITY in e.sources or e.error >= min_ratio * e.threshold)
                    and (max_tries is None or tried.get((e.contract, e.week), 0) < max_tries)),
                   key=lambda e: (-e.error, e.week))
 
@@ -703,6 +707,17 @@ def run(contract_name: str, *, web: WebResearch, tracker: ProposalTracker,
     return dataclasses.replace(outcome, researched_weeks=tuple(e.week for e in weeks))
 
 
+def _exit_on_sigterm() -> None:
+    """SIGTERM (the runner's ``timeout``) as SystemExit, so ``finally`` still
+    charges the spend and records the try instead of the process just dying."""
+    import signal
+
+    def _stop(signum: int, frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _stop)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m sis.research",
                                      description=__doc__.split("\n", 1)[0] if __doc__ else None)
@@ -710,6 +725,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd = sub.add_parser("run", help="research the new unexplained weeks and file a proposal")
     cmd.add_argument("--contract", required=True)
     args = parser.parse_args(argv)
+    _exit_on_sigterm()
 
     from sis.adapters import InMemoryTelemetry
     from sis.adapters_real import AnthropicWebSearch, make_proposal_tracker

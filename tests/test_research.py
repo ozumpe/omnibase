@@ -807,3 +807,37 @@ def test_a_week_is_not_paid_for_after_its_tries(box: dict[str, Any]) -> None:
     third = _Fake()      # any call would fail: nothing may be asked
     outcome = _run(box, third, InMemoryProposalTracker())
     assert "serious enough" in outcome.note and outcome.spent_usd == 0.0
+
+
+def test_a_week_the_futility_stop_named_is_researched_under_the_bar() -> None:
+    from sis.discovery import FUTILITY
+
+    named = dataclasses.replace(_entry("2022-09-05"), error=0.08, threshold=0.121,
+                                sources=(FUTILITY,))
+    plain = dataclasses.replace(_entry("2022-09-12"), error=0.08, threshold=0.121,
+                                sources=("error_series",))
+    assert [e.week for e in research.new_weeks([named, plain], [], CONTRACT)] == [named.week]
+
+
+def test_a_compressed_page_is_refused() -> None:
+    session = _Http(_Response(headers={"Content-Type": "text/html", "Content-Encoding": "gzip"},
+                              body=b"\x1f\x8b"))
+    with pytest.raises(PageRefused, match="encoding"):
+        HttpWebFetch(session, resolve=_PUBLIC).fetch(DOC_URL)
+
+
+def test_sigterm_runs_finally() -> None:
+    import os
+    import signal
+
+    research._exit_on_sigterm()
+    ran = []
+    try:
+        with pytest.raises(SystemExit):
+            try:
+                os.kill(os.getpid(), signal.SIGTERM)
+            finally:
+                ran.append(True)
+    finally:
+        signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    assert ran == [True]

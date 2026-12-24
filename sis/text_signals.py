@@ -561,7 +561,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd.add_argument("--contract", required=True)
     args = parser.parse_args(argv)
     from sis.adapters_real import HttpDataFetch, sns_pager
+    from sis.research import _exit_on_sigterm
 
+    _exit_on_sigterm()
     try:
         print(report(run(args.contract, fetch=HttpDataFetch(), page=sns_pager())))
     except TextRefused as exc:

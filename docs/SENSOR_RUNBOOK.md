@@ -307,9 +307,9 @@ poetry run python -m sis.research run --contract ca_price_wholesale
   worklist spends nothing. It needs `ANTHROPIC_API_KEY` (search) and the
   Atlassian secrets.
 - Only a serious enough change pays for a search: a week's miss must be at
-  least `discovery.research_min_ratio` (1.0) times its shock threshold. A week
-  whose runs got no usable answer `discovery.research_max_tries` (2) times is
-  not paid for again.
+  least `discovery.research_min_ratio` times its shock threshold, or the
+  futility stop named the week. A week whose runs got no usable answer
+  `discovery.research_max_tries` times is not paid for again.
 - Spend: at most `discovery.research_spend_usd` ($1.00) per run, model and
   searches together, reserved under the loop's hard cap before any call.
 - It reads documentation and licence pages only; data files are refused.

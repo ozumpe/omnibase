@@ -552,7 +552,8 @@ SCHEMA: tuple[Key, ...] = (
         "SIS_DISCOVERY_RESEARCH_MIN_RATIO",
         "How serious a change must be before a paid search for a new sensor: an "
         "unexplained week is researched only when its miss is at least this many "
-        "times its shock threshold (1.0: every week on the worklist).", positive=True),
+        "times its shock threshold. A week the futility stop named is researched "
+        "whatever its miss (1.0: every week on the worklist).", positive=True),
     Key("discovery", "research_max_tries", ConfigTier.FORBIDDEN, Kind.INT, 2,
         "SIS_DISCOVERY_RESEARCH_MAX_TRIES",
         "Paid research runs a week may get without a usable answer; after that it "

@@ -1601,6 +1601,9 @@ def _https_get(session: Any, url: str, max_bytes: int, kinds: tuple[str, ...],
                 continue
             if response.status_code >= 400:
                 raise PageRefused(f"{current}: HTTP {response.status_code}")
+            coding = str(response.headers.get("Content-Encoding", "identity")).strip().lower()
+            if coding not in ("", "identity"):
+                raise PageRefused(f"{current}: sent {coding[:20]!r} encoding, not identity")
             kind = _media_type(str(response.headers.get("Content-Type", "")))
             if kind not in kinds:
                 raise PageRefused(f"{current}: this content type {refusal}")

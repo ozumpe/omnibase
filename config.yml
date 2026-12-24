@@ -306,7 +306,8 @@ discovery:
   forbidden_research_spend_usd: 1.0
   # How serious a change must be before a paid search for a new sensor: an unexplained
   # week is researched only when its miss is at least this many times its shock
-  # threshold (1.0: every week on the worklist).
+  # threshold. A week the futility stop named is researched whatever its miss (1.0:
+  # every week on the worklist).
   # env: SIS_DISCOVERY_RESEARCH_MIN_RATIO   flag: --discovery-research-min-ratio
   forbidden_research_min_ratio: 1.0
   # Paid research runs a week may get without a usable answer; after that it is not paid
