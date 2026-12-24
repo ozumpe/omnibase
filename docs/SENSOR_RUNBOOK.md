@@ -353,6 +353,29 @@ poetry run python -m sis.scout run --contract ca_price_wholesale
   `discovery.scout_max_fetches` and `discovery.scout_max_fetches_per_source`.
   A failing source is a skip; nothing is adopted here.
 
+## Text sources to dated flags (OMNI-326)
+
+Causes reported only in words (an unplanned outage, a pipeline break, a
+wildfire, a new tax) become weekly 0/1 flags the scout can rank.
+
+```bash
+poetry run python -m sis.text_signals run --contract ca_price_wholesale
+```
+
+- Only approved sources with a text adapter in
+  `sis.text_signals.TEXT_ADAPTERS` are read; none is written yet.
+- The model sees each document escaped and quoted as data, with no tools, and
+  answers in the contract's fixed schema (`SCHEMAS`: kinds, regions). Code
+  keeps an event only if its quote is word for word in the document, names
+  the kind's keywords and does not read as an instruction, and its date is
+  not after the publication.
+- A flag is known at the publication of the first document that reported it;
+  it is written to `runtime/sensor_traces/text/<source>.jsonl` and never
+  lowered by a later run. No document text is stored, only links and digests
+  (`runtime/discovery/text_seen.jsonl`, so nothing is paid for twice).
+- Spend: `discovery.text_spend_usd` per run, reserved under the hard cap;
+  documents capped by `discovery.text_max_documents`.
+
 ## Scenarios
 
 Seeded, reproducible stress inputs (OMNI-34). They can reject a candidate,

@@ -327,6 +327,19 @@ discovery:
   # Data pages one scout run may fetch from one approved source.
   # env: SIS_DISCOVERY_SCOUT_MAX_FETCHES_PER_SOURCE   flag: --discovery-scout-max-fetches-per-source
   forbidden_scout_max_fetches_per_source: 8
+  # Most one text-signals run may spend extracting flags from approved text sources,
+  # reserved under the hard spend cap first.
+  # env: SIS_DISCOVERY_TEXT_SPEND_USD   flag: --discovery-text-spend-usd
+  forbidden_text_spend_usd: 0.5
+  # Documents one text-signals run may send to the model, all sources together.
+  # env: SIS_DISCOVERY_TEXT_MAX_DOCUMENTS   flag: --discovery-text-max-documents
+  forbidden_text_max_documents: 20
+  # Characters of a document the extractor is shown; the rest is cut.
+  # env: SIS_DISCOVERY_TEXT_DOC_CHARS   flag: --discovery-text-doc-chars
+  forbidden_text_doc_chars: 12000
+  # Output token limit of one extraction.
+  # env: SIS_DISCOVERY_TEXT_OUTPUT_LIMIT   flag: --discovery-text-output-limit
+  forbidden_text_output_limit: 1000
 
 researcher:
   # LLM vendor of the sensor researcher. Unset: the proposer's provider.

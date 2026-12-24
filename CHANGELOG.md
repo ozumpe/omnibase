@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-326 (sensor discovery 5): `python -m sis.text_signals run` reads
+  licence-approved text sources, has the researcher model extract a fixed
+  schema per contract, keeps only events whose verbatim quote checks out, and
+  writes weekly 0/1 flags known at publication time into
+  `runtime/sensor_traces/text/`. No text stored; spend capped by
+  `discovery.text_spend_usd` under the hard cap. No text adapters yet.
 - OMNI-324 (sensor discovery 3): `python -m sis.scout run` captures each
   approved source that has an adapter (through the licence gate and the sensor
   door, into `runtime/sensor_traces/discovered/`) and ranks its series per

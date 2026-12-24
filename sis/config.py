@@ -574,6 +574,20 @@ SCHEMA: tuple[Key, ...] = (
     Key("discovery", "scout_max_fetches_per_source", ConfigTier.FORBIDDEN, Kind.INT, 8,
         "SIS_DISCOVERY_SCOUT_MAX_FETCHES_PER_SOURCE",
         "Data pages one scout run may fetch from one approved source.", positive=True),
+    Key("discovery", "text_spend_usd", ConfigTier.FORBIDDEN, Kind.FLOAT, 0.5,
+        "SIS_DISCOVERY_TEXT_SPEND_USD",
+        "Most one text-signals run may spend extracting flags from approved text "
+        "sources, reserved under the hard spend cap first.", positive=True),
+    Key("discovery", "text_max_documents", ConfigTier.FORBIDDEN, Kind.INT, 20,
+        "SIS_DISCOVERY_TEXT_MAX_DOCUMENTS",
+        "Documents one text-signals run may send to the model, all sources together.",
+        positive=True),
+    Key("discovery", "text_doc_chars", ConfigTier.FORBIDDEN, Kind.INT, 12000,
+        "SIS_DISCOVERY_TEXT_DOC_CHARS",
+        "Characters of a document the extractor is shown; the rest is cut.", positive=True),
+    Key("discovery", "text_output_limit", ConfigTier.FORBIDDEN, Kind.INT, 1000,
+        "SIS_DISCOVERY_TEXT_OUTPUT_LIMIT",
+        "Output token limit of one extraction.", positive=True),
     Key("researcher", "llm_provider", ConfigTier.STRICT, Kind.OPT_STR, None,
         "SIS_RESEARCHER_LLM_PROVIDER",
         "LLM vendor of the sensor researcher. Unset: the proposer's provider."),
@@ -1134,6 +1148,10 @@ class DiscoveryConfig:
     search_model: str
     scout_max_fetches: int
     scout_max_fetches_per_source: int
+    text_spend_usd: float
+    text_max_documents: int
+    text_doc_chars: int
+    text_output_limit: int
 
 
 @dataclass(frozen=True)
