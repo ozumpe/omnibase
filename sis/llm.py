@@ -31,7 +31,7 @@ from typing import Any, Protocol, runtime_checkable
 from sis import config
 
 DEFAULT_PROVIDER = "anthropic"
-DEFAULT_ANTHROPIC_MODEL = "claude-opus-4-8"
+DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-6"
 
 # Above about 21000 output tokens the anthropic SDK refuses a non-streaming
 # call (it expects one that long to run past ten minutes). The proposer's

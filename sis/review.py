@@ -43,7 +43,9 @@ from typing import Any
 from sis import config, llm, policy
 from sis.contract import Contract, FeatureContract
 
-MAX_TOKENS = 4000
+# Thinking counts toward it and Opus 5.6 cannot turn it off, so it is well above
+# the short JSON a review answers with.
+MAX_TOKENS = 8000
 # What a reply may carry: a few findings, each short. A review that wants to
 # say more has said enough to send the feature back.
 MAX_FINDINGS = 8

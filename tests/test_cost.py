@@ -2,18 +2,19 @@
 
 import pytest
 
+from sis import proposer
 from sis.cost import UnpricedModel, cost_from_usage, cost_usd, price
 
 
 def test_cost_usd_opus_pricing() -> None:
-    # 1M input + 1M output on opus-4-8 = $5 + $25 = $30.
-    assert cost_usd(1_000_000, 1_000_000) == 30.0
+    # 1M input + 1M output on the default, opus-5-6 = $4 + $20 = $24.
+    assert cost_usd(1_000_000, 1_000_000) == 24.0
 
 
 def test_cache_tokens_billed_at_reduced_rates() -> None:
     # cache write ~1.25x input, cache read ~0.1x input.
     c = cost_usd(0, 0, cache_creation_tokens=1_000_000, cache_read_tokens=1_000_000)
-    assert round(c, 4) == round(1.25 * 5.0 + 0.1 * 5.0, 4)
+    assert round(c, 4) == round(1.25 * 4.0 + 0.1 * 4.0, 4)
 
 
 def test_cost_from_usage_duck_typed() -> None:
@@ -23,8 +24,8 @@ def test_cost_from_usage_duck_typed() -> None:
         cache_creation_input_tokens = 0
         cache_read_input_tokens = 0
 
-    # 0.5M*$5 + 0.2M*$25 = 2.5 + 5.0
-    assert cost_from_usage(Usage()) == 7.5
+    # 0.5M*$4 + 0.2M*$20 = 2.0 + 4.0
+    assert cost_from_usage(Usage()) == 6.0
 
 
 def test_an_unpriced_model_is_refused_not_billed_at_opus_rates() -> None:
@@ -37,9 +38,11 @@ def test_an_unpriced_model_is_refused_not_billed_at_opus_rates() -> None:
 
 
 def test_the_current_models_are_priced() -> None:
-    # Published first-party rates, $/MTok, checked 2026-10-27.
+    # Published first-party rates, $/MTok, checked 2026-10-27;
+    # Opus 5.6 on 2026-12-25.
     assert price("claude-fable-5-1") == (10.0, 50.0)
     assert price("claude-fable-5") == (10.0, 50.0)
+    assert price("claude-opus-5-6") == (4.0, 20.0)
     assert price("claude-opus-5-5") == (4.0, 20.0)
     assert price("claude-opus-5") == (5.0, 25.0)
     assert price("claude-sonnet-5-5") == (2.0, 10.0)
@@ -62,7 +65,9 @@ def test_the_gemini_models_are_priced() -> None:
 
 def test_pricing_table_matches_published_rates() -> None:
     # L3: verified against published $/MTok on 2026-07-25. The loop prices its
-    # spend with proposer.MODEL (claude-opus-4-8) — guard that one especially.
+    # spend with proposer.MODEL (claude-opus-5-6) — guard that one especially.
+    assert proposer.MODEL == "claude-opus-5-6"
+    assert cost_usd(1_000_000, 1_000_000, model=proposer.MODEL) == 24.0       # $4 + $20
     assert cost_usd(1_000_000, 1_000_000, model="claude-opus-4-8") == 30.0    # $5 + $25
     assert cost_usd(1_000_000, 1_000_000, model="claude-sonnet-5") == 18.0    # $3 + $15
     assert cost_usd(1_000_000, 1_000_000, model="claude-haiku-4-5") == 6.0    # $1 + $5
