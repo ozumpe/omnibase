@@ -210,6 +210,19 @@ def test_a_stochastic_script_needs_the_scoring_module() -> None:
 # --- the gate -------------------------------------------------------------
 
 
+def test_years_of_weeks_are_judged_though_the_script_is_long(tmp_path: pathlib.Path) -> None:
+    # OMNI-344, H23: the script went to Python as one argument, which Linux
+    # caps at 128 KiB. 354 weeks with 32 seeds each made 218 KB, so the gate
+    # could not start and every ca_price_wholesale_dist candidate was lost.
+    eight = _episodes(tmp_path)
+    weeks = tuple(replace(eight[n % len(eight)], name=f"week-{n:03}") for n in range(354))
+    spec = replace(_spec(tmp_path, runs=DEFAULT_SAMPLED_RUNS), backtests=weeks)
+    result = gauntlet._gate_backtest(_ctx(tmp_path, spec, _SHARP))
+    # Judged over all 354: centred on every record, it is under-confident.
+    assert result is not None and "not calibrated" in result.reason, result
+    assert '"episodes": 354' in result.reason
+
+
 def test_a_calibrated_sampler_beats_a_far_baseline(tmp_path: pathlib.Path) -> None:
     assert _gate(tmp_path, _SHARP) is None
 
