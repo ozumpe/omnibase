@@ -21,8 +21,16 @@ if [ "$step" = boot ]; then
   fi
   exit 0
 fi
+if [ ! -f "$driver" ]; then
+  echo "SIS_REFUSED: no clone on this box yet"
+  exit 3
+fi
 if ! grep -q '^BOX_STEPS = ' "$driver"; then
   echo "SIS_REFUSED: the release on this box is older than the box-step document (OMNI-249)"
   exit 3
 fi
-exec python3 -I "$driver" box "$step" --run-id '{{ RunId }}' {{ Options }}
+# --run-id comes last, so nothing in Options can stand in for it.
+if [ "$step" = start ]; then
+  exec python3 -I "$driver" box start {{ Options }} --run-id '{{ RunId }}'
+fi
+exec python3 -I "$driver" box "$step" --run-id '{{ RunId }}'

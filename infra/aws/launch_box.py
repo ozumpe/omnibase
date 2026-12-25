@@ -29,14 +29,29 @@ def live_boxes(ec2, name):
     return sorted(i["InstanceId"] for r in found["Reservations"] for i in r["Instances"])
 
 
+def release(ref):
+    """(major, minor, patch) of a release tag, or None if it isn't one. Pure."""
+    found = re.fullmatch(r"v([0-9]+)\.([0-9]+)\.([0-9]+)", ref)
+    return tuple(int(n) for n in found.groups()) if found else None
+
+
 def request(events, ami, root_device):
     """The arguments of the one RunInstances call. Pure."""
     ref, run_id = events["RepoRef"], events["RunId"]
-    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", ref):
+    if release(ref) is None:
         raise ValueError("RepoRef is not a release tag")
+    # The box runs the tag's own bootstrap as root, so an old release brings
+    # back whatever has been fixed since. No oldest tag to compare: refuse.
+    oldest = release(events["MinRef"])
+    if oldest is None or release(ref) < oldest:
+        raise ValueError(f"RepoRef {ref} is older than {events['MinRef']}, the release the "
+                         "base stack was applied from")
     if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", run_id):
         raise ValueError("RunId is not YYYYMMDDTHHMMSSZ")
+    if REF_PLACEHOLDER not in events["UserData"]:
+        raise ValueError("the user data has no place for RepoRef")
     return {
+        "ClientToken": events["ExecutionId"],  # a retried call launches no second box
         "ImageId": ami,
         "InstanceType": events["InstanceType"],
         "MinCount": 1,

@@ -12,7 +12,7 @@
       "Effect": "Allow",
       "Action": "ssm:StartAutomationExecution",
       "Resource": [
-        "arn:aws:ssm:us-east-1:${account_id}:automation-definition/sis-first-run-launch-box:*",
+        "arn:aws:ssm:us-east-1:${account_id}:automation-definition/sis-first-run-launch-box:$DEFAULT",
         "arn:aws:ssm:us-east-1:${account_id}:document/sis-first-run-launch-box",
         "arn:aws:ssm:us-east-1:${account_id}:automation-execution/*"
       ]

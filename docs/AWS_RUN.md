@@ -619,6 +619,11 @@ those two and no other:
   different `instance_type` or `root_volume_gb` changes both on the next apply.
   (`ec2:Owner` is `amazon` as well as Canonical's id because Canonical's Ubuntu
   AMIs carry that alias; the first trial was denied without it, 2026-10-25.)
+- **No older release.** The box runs the tag's own bootstrap as root, so the
+  document refuses a tag older than `repo_ref` was when the base stack was
+  applied. Going back further takes an apply with `-var repo_ref=<tag>`.
+- **No older document.** A changed document is replaced, not updated: SSM would
+  keep the old version, and IAM can't tie `ssm:SendCommand` to a version.
 - **What a step does ships with the release.** The document runs the box's own
   `scripts/aws_scheduled_run.py box <step>`, so changing a step or adding a flag
   needs a release, not an apply. Changing `launch_box.py`, `box_step.sh` or the
@@ -646,10 +651,10 @@ Before step 4 every scheduled run goes the old way.
    git fetch --tags && git checkout <the release tag>
    tofu -chdir=infra/aws init
    ```
-3. Apply the base stack. This only adds the two documents and the launcher
-   role, and gives the box's role write access to `discovery/*` if it lacks it
-   (OMNI-321), so one apply serves both. Read the plan first: nothing may be
-   destroyed.
+3. Apply the base stack. Expect 6 to add (two documents, the marker that
+   replaces each when it changes, the launcher role and its policy) and nothing
+   destroyed. The box's role also gains write access to `discovery/*` if it
+   lacks it (OMNI-321), so one apply serves both.
    ```bash
    tofu -chdir=infra/aws plan -var create_instance=false -out=base.tfplan
    tofu -chdir=infra/aws apply base.tfplan
@@ -687,7 +692,8 @@ build. Then it waits up to 40 minutes for the bootstrap's last line
 (`sis bootstrap complete`), and a failed bootstrap ends the run before any
 spend. `--repo-ref vX.Y.Z` picks the release the box clones; the launch
 document takes no branch (the old way does, with `--allow-branch-ref`, OMNI-63).
-A box that can't be destroyed in two tries is reported
+A box that can't be destroyed in two tries, or a launch that can't be seen to
+have ended (it goes on inside AWS for up to 5 minutes), is reported
 as `instance destroyed: NO, take it down by hand`, and the script exits 1.
 
 On either kind of box it waits for SSM, and starts step 5c's loop in a tmux

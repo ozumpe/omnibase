@@ -1035,11 +1035,19 @@ class Box:
         raise TimeoutError(f"{self.instance_id} not online in SSM after {timeout_s:.0f}s")
 
     def wait_bootstrapped(self, timeout_s: float = 2400, every_s: float = 30) -> None:
-        """A new box's user_data: ~10 minutes, mostly poetry and the sandbox image."""
-        waited = 0.0
+        """A new box's user_data: ~10 minutes, mostly poetry and the sandbox image.
+
+        A step that gives no answer is asked again, :data:`POLL_RETRIES` times in
+        a row at most: it is broken, not a box still booting.
+        """
+        waited, unanswered = 0.0, 0
         while waited < timeout_s:
-            _, stdout = self.step(Step.BOOT, timeout_s=60)
+            status, stdout = self.step(Step.BOOT, timeout_s=60)
             state = boot_state(stdout)
+            unanswered = 0 if "SIS_BOOT" in stdout else unanswered + 1
+            if unanswered >= POLL_RETRIES:
+                raise RuntimeError(f"the boot step gave no answer {unanswered} times in a row "
+                                   f"({status}): {stdout.strip()[-1500:]}")
             if state == "done":
                 return
             if state == "failed":
@@ -1063,7 +1071,7 @@ class Box:
 
     def step(self, step: Step, run_id: str = "", cfg: RunConfig | None = None,
              timeout_s: int = 300) -> tuple[str, str]:
-        """Have the box do *step*; return (status, stdout)."""
+        """Have the box do *step*; return (status, output) as :meth:`_send` does."""
         if not self.documents:
             return self.run(step_commands(step, run_id, cfg), timeout_s)
         parameters = {"Step": [step.value]}
@@ -1071,18 +1079,21 @@ class Box:
             parameters["RunId"] = [run_id]
         if cfg is not None:
             parameters["Options"] = [box_options(cfg)]
-        return self._send(step_document(self.name), parameters, timeout_s)
+        return self._send(step_document(self.name), parameters, timeout_s,
+                          DocumentVersion=DEFAULT_VERSION)
 
     def run(self, commands: Sequence[str], timeout_s: int = 300) -> tuple[str, str]:
-        """The old way: run *commands* as root; return (status, stdout)."""
+        """The old way: run *commands* as root; return (status, output)."""
         return self._send("AWS-RunShellScript", {
             "commands": list(commands), "executionTimeout": [str(timeout_s)]}, timeout_s)
 
     def _send(self, document: str, parameters: dict[str, list[str]],
-              timeout_s: int) -> tuple[str, str]:
+              timeout_s: int, **version: str) -> tuple[str, str]:
+        """Send it, wait for it; return (status, output): stdout, and stderr too
+        when the command failed or stdout is empty, since it then says why."""
         sent = self.ssm.send_command(
             InstanceIds=[self.instance_id], DocumentName=document, Parameters=parameters,
-            TimeoutSeconds=60, Comment="OMNI-168 scheduled run")
+            TimeoutSeconds=60, Comment="OMNI-168 scheduled run", **version)
         command_id = sent["Command"]["CommandId"]
         for _ in range(timeout_s // 2 + 30):
             self.sleep(2)
@@ -1092,13 +1103,20 @@ class Box:
             except self.ssm.exceptions.InvocationDoesNotExist:
                 continue
             if inv["Status"] not in ("Pending", "InProgress", "Delayed"):
-                return str(inv["Status"]), str(inv.get("StandardOutputContent", ""))
+                status, output = str(inv["Status"]), str(inv.get("StandardOutputContent", ""))
+                errors = str(inv.get("StandardErrorContent", ""))
+                if errors and (status != "Success" or not output.strip()):
+                    output = "\n".join(filter(None, (output.rstrip("\n"), errors)))
+                return status, output
         raise TimeoutError(f"SSM command {command_id} did not finish")
 
 
 # --------------------------------------------------------------------------
 # The base stack's two documents (OMNI-249)
 # --------------------------------------------------------------------------
+
+DEFAULT_VERSION = "$DEFAULT"   # SSM's own name for a document's default version
+
 
 def launch_document(name: str) -> str:
     return f"{name}-launch-box"
@@ -1131,6 +1149,7 @@ def documents_ready(ssm: Any, name: str) -> bool:
 def default_repo_ref(variables: pathlib.Path = BOX_STACK.parent / "variables.tf") -> str:
     """The release tag of ``infra/aws``'s ``repo_ref`` default."""
     block = variables.read_text(encoding="utf-8").partition('variable "repo_ref"')[2]
+    block = block.partition("\n}\n")[0]   # never a later variable's default
     found = re.search(r'^  default\s*=\s*"([^"]+)"$', block, re.M)
     if found is None or not _RELEASE_TAG.match(found.group(1)):
         raise RuntimeError(f"{variables} has no release tag as repo_ref's default")
@@ -1343,10 +1362,17 @@ class EphemeralBox:
 class LaunchedBox:
     """OMNI-249: the run's own box, built by the launch document, terminated after.
 
-    The document launches at most one box, and only from a release tag.
+    The document launches at most one box, and only from a release tag. It runs
+    inside AWS, so it goes on when this process loses sight of it: until it is
+    known to have ended, no box is not yet proof that none is coming.
     """
 
     gone_word = "destroyed"
+    # How the Automation can end. Anything else, "Cancelling" too, may still launch.
+    ENDED = frozenset({"Success", "Failed", "TimedOut", "Cancelled", "Rejected", "Exited",
+                       "CompletedWithSuccess", "CompletedWithFailure"})
+    SETTLE_S = 15   # describe_instances lags a launch by a few seconds
+    SCRIPT_S = 300  # the launch step's timeoutSeconds (run_documents.tf)
 
     def __init__(self, run_id: str, repo_ref: str) -> None:
         if not _RUN_ID.match(run_id):
@@ -1356,7 +1382,10 @@ class LaunchedBox:
                           "document builds a box from nothing else (OMNI-249); to run a "
                           "branch, build the box yourself (docs/AWS_RUN.md step 1)")
         self.run_id, self.repo_ref = run_id, repo_ref
-        self.launched = False
+        self.launched = False                    # asked for, whether or not it worked
+        self._execution: str | None = None       # the Automation, once AWS names it
+        self._ended = False                      # it can launch nothing any more
+        self._instance: str | None = None        # the box it says it launched
 
     def check(self, box: Box) -> None:
         _refuse_beside_another(box)
@@ -1371,17 +1400,22 @@ class LaunchedBox:
         box.wait_bootstrapped()
 
     def _launch(self, box: Box, timeout_s: float = 420, every_s: float = 5) -> None:
-        execution = box.ssm.start_automation_execution(
-            DocumentName=launch_document(box.name),
-            Parameters={"RepoRef": [self.repo_ref], "RunId": [self.run_id]},
-        )["AutomationExecutionId"]
+        try:
+            self._execution = str(box.ssm.start_automation_execution(
+                DocumentName=launch_document(box.name), DocumentVersion=DEFAULT_VERSION,
+                Parameters={"RepoRef": [self.repo_ref], "RunId": [self.run_id]},
+            )["AutomationExecutionId"])
+        except Exception as exc:
+            # AWS said no (4xx): nothing started. A lost answer says nothing.
+            meta = (getattr(exc, "response", None) or {}).get("ResponseMetadata", {})
+            self._ended = 400 <= int(meta.get("HTTPStatusCode", 0)) < 500
+            raise
         waited, failures = 0.0, 0
         while waited < timeout_s:
             box.sleep(every_s)
             waited += every_s
             try:
-                now = box.ssm.get_automation_execution(
-                    AutomationExecutionId=execution)["AutomationExecution"]
+                now = self._look(box)
             except Exception:  # noqa: BLE001 - a poll may fail for a moment, as in _poll
                 failures += 1
                 if failures >= POLL_RETRIES:
@@ -1396,16 +1430,48 @@ class LaunchedBox:
                                    f"{str(now.get('FailureMessage', ''))[-1000:]}")
         raise TimeoutError(f"the launch document did not finish in {timeout_s:.0f}s")
 
+    def _look(self, box: Box) -> dict[str, Any]:
+        """The Automation as it is now; notes its end and the box it names."""
+        now: dict[str, Any] = box.ssm.get_automation_execution(
+            AutomationExecutionId=self._execution)["AutomationExecution"]
+        self._ended = str(now["AutomationExecutionStatus"]) in self.ENDED
+        named = (now.get("Outputs") or {}).get("launch.InstanceId") or []
+        if named and str(named[0]).startswith("i-"):
+            self._instance = str(named[0])
+        return now
+
+    def _settle(self, box: Box, every_s: float = 5) -> bool:
+        """Wait until the launch can bring no further box; False if that is unknown."""
+        waited = 0.0
+        while not self._ended and waited < self.SCRIPT_S + 60:
+            try:
+                if self._execution is not None:
+                    self._look(box)
+                elif box.of_run(self.run_id):
+                    return True   # no id to ask by, but the one box it makes is here
+            except Exception:  # noqa: BLE001 - asked again until the time is up
+                pass
+            if not self._ended:
+                box.sleep(every_s)
+                waited += every_s
+        if self._ended and self._instance is None:
+            box.sleep(self.SETTLE_S)
+        return self._ended
+
     def tear_down(self, box: Box) -> bool:
+        """Terminate the run's box; True only if none is left and none can follow."""
         if not self.launched:
             return True
+        settled = self._settle(box)
         last: Exception | None = None
         for _ in range(2):   # one retry, as for tofu destroy
             try:
-                ours = box.of_run(self.run_id)
+                ours = set(box.of_run(self.run_id))
+                if self._instance is not None:   # its tag may not show yet
+                    ours.add(self._instance)
                 if ours:
-                    box.terminate(ours)
-                return not box.of_run(self.run_id)
+                    box.terminate(sorted(ours))
+                return settled and not box.of_run(self.run_id)
             except Exception as exc:  # noqa: BLE001 - retried, then reported
                 last = exc
         raise RuntimeError(f"terminating the box failed twice: {last}")

@@ -130,12 +130,43 @@ resource "aws_iam_role_policy" "launcher" {
   })
 }
 
+# A changed document is replaced, never updated in place: SSM keeps an updated
+# document's old versions, and a caller could go on asking for the one without
+# the fix. IAM can't stop that for ssm:SendCommand, which has no condition for
+# the version. So the only version there is, is this one.
+resource "terraform_data" "launch_box" {
+  input = sha256(local.launch_box)
+}
+
+resource "terraform_data" "box_step" {
+  input = sha256(local.box_step)
+}
+
 resource "aws_ssm_document" "launch_box" {
   name            = "${var.name_prefix}-launch-box"
   document_type   = "Automation"
   document_format = "JSON"
+  content         = local.launch_box
 
-  content = jsonencode({
+  lifecycle {
+    replace_triggered_by = [terraform_data.launch_box]
+  }
+}
+
+resource "aws_ssm_document" "box_step" {
+  name            = "${var.name_prefix}-box-step"
+  document_type   = "Command"
+  document_format = "JSON"
+  target_type     = "/AWS::EC2::Instance"
+  content         = local.box_step
+
+  lifecycle {
+    replace_triggered_by = [terraform_data.box_step]
+  }
+}
+
+locals {
+  launch_box = jsonencode({
     schemaVersion = "0.3"
     description   = "Launch the scheduled run's one box from a release tag (OMNI-249)."
     # Fixed, not a parameter: the caller picks no role.
@@ -164,6 +195,8 @@ resource "aws_ssm_document" "launch_box" {
         Script  = file("${path.module}/launch_box.py")
         InputPayload = {
           RepoRef         = "{{ RepoRef }}"
+          MinRef          = var.repo_ref # no release older than the one this stack came from
+          ExecutionId     = "{{ automation:EXECUTION_ID }}"
           RunId           = "{{ RunId }}"
           Name            = var.name_prefix
           InstanceType    = var.instance_type
@@ -180,16 +213,10 @@ resource "aws_ssm_document" "launch_box" {
       }
       outputs = [{ Name = "InstanceId", Selector = "$.Payload.InstanceId", Type = "String" }]
     }]
+    outputs = ["launch.InstanceId"]
   })
-}
 
-resource "aws_ssm_document" "box_step" {
-  name            = "${var.name_prefix}-box-step"
-  document_type   = "Command"
-  document_format = "JSON"
-  target_type     = "/AWS::EC2::Instance"
-
-  content = jsonencode({
+  box_step = jsonencode({
     schemaVersion = "2.2"
     description   = "One named step of a scheduled run on its box (OMNI-249)."
     parameters = {

@@ -1194,8 +1194,11 @@ def test_the_runner_policy_reaches_the_box_only_through_the_two_documents() -> N
     launch, step = sr.launch_document(sr.DEFAULT_NAME), sr.step_document(sr.DEFAULT_NAME)
     assert [r for r in resources("ssm:SendCommand") if ":ssm:" in r] == [f"{ssm}:document/{step}"]
     assert set(resources("ssm:StartAutomationExecution")) == {
-        f"{ssm}:automation-definition/{launch}:*", f"{ssm}:document/{launch}",
+        f"{ssm}:automation-definition/{launch}:$DEFAULT", f"{ssm}:document/{launch}",
         f"{ssm}:automation-execution/*"}
+    # SendCommand has no ssm:DocumentVersion condition, and one there would deny
+    # every step; what keeps an old version away is that none exists.
+    assert "ssm:DocumentVersion" not in json.dumps(policy)
     # The launcher role, to SSM only: never the box's own role, never to EC2.
     [passed] = grants["iam:PassRole"]
     assert passed["Resource"].endswith(":role/sis-first-run-launcher")
@@ -1222,9 +1225,9 @@ def _launch_box() -> ModuleType:
     return module
 
 
-_EVENTS = {"RepoRef": "v1.2.3", "RunId": RUN, "Name": "sis-first-run",
-           "InstanceType": "m7i.xlarge", "VolumeGb": "40", "SecurityGroupId": "sg-1",
-           "InstanceProfile": "sis-first-run-instance",
+_EVENTS = {"RepoRef": "v1.2.3", "MinRef": "v1.2.3", "ExecutionId": "e-1", "RunId": RUN,
+           "Name": "sis-first-run", "InstanceType": "m7i.xlarge", "VolumeGb": "40",
+           "SecurityGroupId": "sg-1", "InstanceProfile": "sis-first-run-instance",
            "UserData": "git clone --branch @REPO_REF@ https://example.invalid/repo"}
 
 
@@ -1271,7 +1274,7 @@ def test_the_launch_document_builds_one_box_and_only_the_tag_is_the_callers(
     api = _LaunchAPI()
     assert _launch(api, monkeypatch) == {"InstanceId": "i-new"}
     [asked] = api.launched
-    assert asked["MinCount"] == asked["MaxCount"] == 1
+    assert asked["MinCount"] == asked["MaxCount"] == 1 and asked["ClientToken"] == "e-1"
     assert asked["UserData"] == "git clone --branch v1.2.3 https://example.invalid/repo"
     assert asked["MetadataOptions"]["HttpTokens"] == "required"
     [disk] = asked["BlockDeviceMappings"]
@@ -1300,13 +1303,30 @@ def test_a_launch_that_may_have_made_a_second_box_takes_its_own_back(
 
 @pytest.mark.parametrize("events", [
     {"RepoRef": "develop"}, {"RepoRef": "v1.2.3; curl x"}, {"RepoRef": "v1.2.3\n"},
-    {"RunId": "x"}])
+    {"RunId": "x"}, {"UserData": "git clone --branch v0.0.1"},
+    # An older release would run its own bootstrap as root, flaws and all.
+    {"RepoRef": "v1.2.2"}, {"RepoRef": "v0.10.1"}, {"MinRef": "v1.10.0", "RepoRef": "v1.9.9"},
+    {"MinRef": "develop"}])
 def test_the_launch_checks_the_callers_values_again(
         monkeypatch: pytest.MonkeyPatch, events: dict[str, str]) -> None:
     api = _LaunchAPI()
     with pytest.raises(ValueError, match="RepoRef|RunId"):
         _launch(api, monkeypatch, **events)
     assert api.launched == []
+
+
+def test_a_newer_release_than_the_base_stacks_can_be_launched(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _launch(_LaunchAPI(), monkeypatch, RepoRef="v1.10.0") == {"InstanceId": "i-new"}
+
+
+def test_a_changed_document_leaves_no_old_version_to_ask_for() -> None:
+    # Updated in place, SSM would keep the version without the fix, and the
+    # runner's keys could name it.
+    for name in ("launch_box", "box_step"):
+        assert f"replace_triggered_by = [terraform_data.{name}]" in _DOCUMENTS
+        assert f"input = sha256(local.{name})" in _DOCUMENTS
+    assert re.search(r"MinRef\s+= var\.repo_ref", _DOCUMENTS)
 
 
 def test_the_launcher_role_caps_the_box_and_only_ssm_may_take_it() -> None:
@@ -1319,7 +1339,7 @@ def test_the_launcher_role_caps_the_box_and_only_ssm_may_take_it() -> None:
     assert '"ec2:Owner" = ["099720109477", "amazon"]' in role
     assert "secretsmanager" not in role
     # The caller cannot choose the role, and the user_data is the module's own.
-    launch = _DOCUMENTS.split('resource "aws_ssm_document" "launch_box"')[1]
+    launch = _DOCUMENTS.split("  launch_box = jsonencode(")[1]
     assert "assumeRole = aws_iam_role.launcher.arn" in launch
     assert 'templatefile("${path.module}/modules/box/user_data.sh.tftpl"' in launch
     module = (_INFRA / "modules" / "box" / "main.tf").read_text(encoding="utf-8")
@@ -1328,7 +1348,7 @@ def test_the_launcher_role_caps_the_box_and_only_ssm_may_take_it() -> None:
 
 
 def _document_pattern(parameter: str) -> str:
-    block = _DOCUMENTS.split('resource "aws_ssm_document" "box_step"')[1]
+    block = _DOCUMENTS.split("  box_step = jsonencode(")[1]
     block = block.split(f"      {parameter} = {{")[1]
     found = re.search(r'allowedPattern = "([^"]+)"', block)
     assert found is not None
@@ -1342,14 +1362,20 @@ def test_the_document_and_the_driver_agree_on_steps_and_options() -> None:
     assert steps is not None
     assert re.findall(r'"(\w+)"', steps.group(1)) == [s.value for s in sr.Step]
     assert f'run_id   = "{sr._RUN_ID.pattern}"' in _DOCUMENTS
+    ref = _DOCUMENTS.split("      RepoRef = {")[1]
+    found = re.search(r'allowedPattern = "([^"]+)"', ref)
+    assert found is not None
+    assert found.group(1).replace("\\\\", "\\") == sr._RELEASE_TAG.pattern
+    assert f"timeoutSeconds = {sr.LaunchedBox.SCRIPT_S}" in ref
 
 
 @pytest.mark.parametrize("options", [
     "--contract=roman;id", "--contract=$(id)", "--contract=`id`", "--contract='x'",
     "--contract=a|b", "--contract=a&b", "--contract=*", "--a=1  --b=2", "id",
-    "--contract=a\\b", "--contract=a>b", "--contract=a\nid"])
+    "--contract=a\\b", "--contract=a>b", "--contract=a\nid", "--contract=a\n", "--",
+    "--contract=~", "--contract={a,b}", "--contract=a?", "--contract=[a]"])
 def test_options_admit_no_shell(options: str) -> None:
-    assert not re.match(_document_pattern("Options"), options)
+    assert not re.fullmatch(_document_pattern("Options"), options)
 
 
 def test_the_options_say_everything_the_run_was_asked_for(
@@ -1392,8 +1418,12 @@ def test_a_step_runs_the_boxs_own_copy_with_the_options_as_arguments(
     done = _step_script(tmp_path, "start", "import sys\nBOX_STEPS = ()\nprint(sys.argv[1:])\n",
                         "--contract=roman --discovery")
     assert done.returncode == 0, done.stderr
-    assert done.stdout.strip() == str(["box", "start", "--run-id", RUN, "--contract=roman",
-                                       "--discovery"])
+    assert done.stdout.strip() == str(["box", "start", "--contract=roman", "--discovery",
+                                       "--run-id", RUN])
+    # Only start takes options.
+    done = _step_script(tmp_path, "tail", "import sys\nBOX_STEPS = ()\nprint(sys.argv[1:])\n",
+                        "--contract=roman")
+    assert done.stdout.strip() == str(["box", "tail", "--run-id", RUN])
     # The marker the script looks for is in the real one.
     assert re.search(r"^BOX_STEPS = ", _PATH.read_text(encoding="utf-8"), re.M)
 
@@ -1435,7 +1465,7 @@ class _ClientError(Exception):
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
-        self.response = {"Error": {"Code": code}}
+        self.response: dict[str, dict[str, Any]] = {"Error": {"Code": code}}
 
 
 @pytest.mark.parametrize(("code", "ready"), [
@@ -1491,7 +1521,7 @@ class _DocSSM:
         return {"InstanceInformationList": [{"PingStatus": "Online"}]}
 
     def start_automation_execution(self, **kw: Any) -> dict[str, Any]:
-        assert kw == {"DocumentName": "sis-first-run-launch-box",
+        assert kw == {"DocumentName": "sis-first-run-launch-box", "DocumentVersion": "$DEFAULT",
                       "Parameters": {"RepoRef": ["v1.2.3"], "RunId": [RUN]}}
         self.ec2.exists = True
         return {"AutomationExecutionId": "e-1"}
@@ -1502,6 +1532,7 @@ class _DocSSM:
 
     def send_command(self, **kw: Any) -> dict[str, Any]:
         assert kw["DocumentName"] == "sis-first-run-box-step"
+        assert kw["DocumentVersion"] == "$DEFAULT"
         assert set(kw["Parameters"]) <= {"Step", "RunId", "Options"}
         [step] = kw["Parameters"]["Step"]
         self.sent.append(step)
@@ -1534,6 +1565,106 @@ def test_a_launch_that_fails_leaves_no_box() -> None:
     out = _launched(ec2, _DocSSM(ec2, launch="Failed"))
     assert not out.started and "not launched (Failed): why" in out.error
     assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+class _LateSSM(_DocSSM):
+    """The driver loses sight of a launch that goes on inside AWS (PR 335 review).
+
+    *start*: what the start call raises, though AWS took it. *blind*: how many
+    looks at the execution fail. The box appears at look *lands*, or never.
+    """
+
+    def __init__(self, ec2: _DocEC2, *, start: Exception | None = None, blind: int = 0,
+                 lands: int | None = None, outputs: bool = True) -> None:
+        super().__init__(ec2)
+        self.start, self.blind, self.lands, self.outputs = start, blind, lands, outputs
+        self.looks = 0
+
+    def start_automation_execution(self, **_: Any) -> dict[str, Any]:
+        if self.start is not None:
+            raise self.start
+        return {"AutomationExecutionId": "e-1"}
+
+    def tick(self) -> None:
+        self.looks += 1
+        if self.looks == self.lands:
+            self.ec2.exists = True
+
+    def get_automation_execution(self, **_: Any) -> dict[str, Any]:
+        self.tick()
+        if self.looks <= self.blind:
+            raise RuntimeError("throttled")
+        done = self.lands is not None and self.looks >= self.lands
+        return {"AutomationExecution": {
+            "AutomationExecutionStatus": "Success" if done else "InProgress",
+            "Outputs": {"launch.InstanceId": ["i-new"]} if done and self.outputs else {}}}
+
+
+@pytest.mark.parametrize("outputs", [True, False])
+def test_a_box_that_lands_after_the_polls_failed_is_still_taken_down(outputs: bool) -> None:
+    # The tear-down saw no box yet and reported it destroyed; it came up seconds
+    # later and stayed.
+    ec2 = _DocEC2()
+    ssm = _LateSSM(ec2, blind=sr.POLL_RETRIES, lands=sr.POLL_RETRIES + 3, outputs=outputs)
+    out = _launched(ec2, ssm)
+    assert "throttled" in out.error and not out.started
+    assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+def test_a_launch_never_seen_to_end_is_not_reported_destroyed() -> None:
+    ec2 = _DocEC2()
+    out = _launched(ec2, _LateSSM(ec2, blind=10**6))
+    assert not out.instance_stopped
+    assert "instance destroyed: NO, take it down by hand" in sr.report(_cfg(), out)
+
+
+@pytest.mark.parametrize("lands", [4, None])
+def test_a_start_whose_answer_was_lost_is_looked_for_by_tag(lands: int | None) -> None:
+    ec2 = _DocEC2()
+    ssm = _LateSSM(ec2, start=TimeoutError("read timed out"), lands=lands)
+    box = sr.Box(ec2, ssm, sleep=lambda s: ssm.tick(), documents=True)
+    out = sr.run_once(box, _cfg(), say=lambda m: None, lifecycle=sr.LaunchedBox(RUN, "v1.2.3"))
+    assert "read timed out" in out.error
+    assert ec2.ended == (["i-new"] if lands else [])
+    assert out.instance_stopped is (lands is not None)
+
+
+def test_a_start_that_aws_refused_leaves_nothing_to_wait_for() -> None:
+    ec2, refused = _DocEC2(), _ClientError("AccessDeniedException")
+    refused.response["ResponseMetadata"] = {"HTTPStatusCode": 400}
+    ssm = _LateSSM(ec2, start=refused)
+    out = _launched(ec2, ssm)
+    assert not out.started and out.instance_stopped and ssm.looks == 0
+
+
+class _BrokenStepSSM(_DocSSM):
+    def __init__(self, ec2: _DocEC2, step: str) -> None:
+        super().__init__(ec2)
+        self.broken = step
+
+    def get_command_invocation(self, **_: Any) -> dict[str, Any]:
+        if self.sent[-1] == self.broken:
+            return {"Status": "Failed", "StandardOutputContent": "",
+                    "StandardErrorContent": "error: unrecognized arguments: --x"}
+        return super().get_command_invocation()
+
+
+@pytest.mark.parametrize(("step", "asked"), [("boot", sr.POLL_RETRIES), ("start", 1)])
+def test_a_step_that_fails_says_why_and_ends_the_run(step: str, asked: int) -> None:
+    # stderr was dropped: a broken boot step read as "still booting" for 40 minutes.
+    ec2 = _DocEC2()
+    ssm = _BrokenStepSSM(ec2, step)
+    out = _launched(ec2, ssm)
+    assert "unrecognized arguments: --x" in out.error and "(Failed)" in out.error
+    assert ssm.sent.count(step) == asked and out.instance_stopped
+
+
+def test_the_default_release_is_repo_refs_own(tmp_path: pathlib.Path) -> None:
+    variables = tmp_path / "variables.tf"
+    variables.write_text('variable "repo_ref" {\n  type = string\n}\n\n'
+                         'variable "other" {\n  default = "v9.9.9"\n}\n')
+    with pytest.raises(RuntimeError, match="no release tag"):
+        sr.default_repo_ref(variables)
 
 
 def test_the_launch_document_takes_no_branch() -> None:
