@@ -352,9 +352,9 @@ discovery:
   # Characters of a document the extractor is shown; the rest is cut.
   # env: SIS_DISCOVERY_TEXT_DOC_CHARS   flag: --discovery-text-doc-chars
   forbidden_text_doc_chars: 12000
-  # Output token limit of one extraction.
+  # Output token limit of one extraction, thinking included.
   # env: SIS_DISCOVERY_TEXT_OUTPUT_LIMIT   flag: --discovery-text-output-limit
-  forbidden_text_output_limit: 1000
+  forbidden_text_output_limit: 8000
 
 researcher:
   # LLM vendor of the sensor researcher. Unset: the proposer's provider.
