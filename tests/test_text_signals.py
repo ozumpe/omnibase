@@ -363,3 +363,14 @@ def test_documents_left_unread_on_budget_are_neither_recorded_nor_seen(
     outcome = go(tmp_path, FakeModel({}), bounds=tight)
     assert outcome.documents == 0 and outcome.stopped_on_budget
     assert not outcome.captured and not (tmp_path / "seen.jsonl").exists()
+
+
+def test_default_text_output_limit_covers_thinking_within_spend_cap() -> None:
+    # OMNI-345: Opus 5.6 always thinks and thinking counts toward max_tokens.
+    bounds = text_signals.Bounds.from_config()
+    assert bounds.output_tokens >= 8000
+    full_doc = Document(url="https://x", published=published(6), text="a" * bounds.doc_chars)
+    shown = text_signals.prompt(text_signals.SCHEMAS[CONTRACT], full_doc, bounds.doc_chars)
+    worst = text_signals.call_bound_usd(len(shown), bounds.output_tokens,
+                                        llm.DEFAULT_ANTHROPIC_MODEL)
+    assert worst <= bounds.spend_usd
