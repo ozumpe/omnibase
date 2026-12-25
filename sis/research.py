@@ -20,11 +20,12 @@ as data. The model's answer is parsed as JSON, every field is checked,
 flattened to one line and cut to length before it reaches Jira, where it is
 rendered as plain text.
 
-**Bounded.** ``discovery.research_spend_usd`` (default $1.00) caps a run's
+**Bounded.** ``discovery.research_spend_usd`` (default $5.00) caps a run's
 model and search spend; before each call its worst case must fit, and the
-run reserves the cap under the loop's hard spend cap first
-(:func:`sis.brakes.reserve_saved`). A run that reaches the cap stops, files
-what it has and says so. Searches and fetches are capped too.
+run reserves it under the loop's hard spend cap first
+(:func:`sis.brakes.reserve_saved`), or what that cap has left if it is less.
+A run that reaches the cap stops, files what it has and says so. Searches and
+fetches are capped too.
 
 **Once per new week.** A run researches only unexplained worklist weeks it
 has not researched before (``runtime/discovery/researched.jsonl``); with none,
@@ -641,6 +642,20 @@ def describe(outcome: Outcome) -> str:
     return "\n".join(lines)
 
 
+def affordable(saved: Mapping[str, Any] | None, cap: float, cfg: Any) -> float:
+    """What a run may spend: *cap*, or what the hard spend cap has left if less. Pure.
+
+    A research cap above the run's whole budget would otherwise never fit it,
+    and research would never run. Less than a cent is nothing.
+    """
+    from sis import brakes
+
+    spent = float(brakes.settle_saved(saved or {}, cfg).get("spent_usd", 0.0))
+    # A hair under what is left, so the reservation's own sum never rounds over.
+    left = min(cap, cfg.budget_usd - spent - 1e-9)
+    return left if left >= 0.01 else 0.0
+
+
 def run(contract_name: str, *, web: WebResearch, tracker: ProposalTracker,
         client: llm.ToolLLMClient | None = None, worklist: pathlib.Path = WORKLIST,
         researched: pathlib.Path = RESEARCHED, project: str | None = None,
@@ -676,11 +691,13 @@ def run(contract_name: str, *, web: WebResearch, tracker: ProposalTracker,
             return Outcome(note="no new unexplained week serious enough: nothing researched, "
                                 "nothing spent")
         saved = store.load_state("ceo")
-        reserved = brakes.reserve_saved(saved, limits.spend_usd, cfg)
+        spend = affordable(saved, limits.spend_usd, cfg)
+        limits = dataclasses.replace(limits, spend_usd=spend)
+        reserved = brakes.reserve_saved(saved, spend, cfg) if spend > 0 else None
         if reserved is None or not store.save_state("ceo", reserved):
             raise ResearchRefused(
-                f"the research budget ${limits.spend_usd:.2f} does not fit under the hard "
-                "spend cap (or the breaker is open): nothing was spent")
+                "the hard spend cap has nothing left for research (or the breaker is open): "
+                "nothing was spent")
         outcome = Outcome()
         answered = False
         try:

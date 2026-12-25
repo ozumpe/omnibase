@@ -304,11 +304,11 @@ discovery:
   # Unset: unassigned.
   # env: SIS_DISCOVERY_PROPOSAL_ASSIGNEE   flag: --discovery-proposal-assignee
   strict_proposal_assignee: null
-  # What one research run may spend on the model and on searches, checked on a worst
-  # case before each call. A run that would pass it files what it has and says it
-  # stopped on budget.
+  # What one research run may spend on the model and on searches, or what
+  # brakes.budget_usd has left if less, checked on a worst case before each call. A run
+  # that would pass it files what it has and says it stopped on budget.
   # env: SIS_DISCOVERY_RESEARCH_SPEND_USD   flag: --discovery-research-spend-usd
-  forbidden_research_spend_usd: 1.0
+  forbidden_research_spend_usd: 5.0
   # How serious a change must be before a paid search for a new sensor: an unexplained
   # week is researched only when its miss is at least this many times its shock
   # threshold. A week the futility stop named is researched whatever its miss (1.0:
