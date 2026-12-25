@@ -136,8 +136,15 @@ touch the code a rule is about. History (what changed when) belongs in
   shared lock, so a read never sees half a capture (OMNI-159). Each capture
   must be fetched after the last, or it is refused: two at one instant, or a
   clock stepped back, would leave revisions a replay cannot order (OMNI-160).
-  It cannot
-  catch a forgery consistent with itself; the human promotion into `specs/`
+  Captures are hash-chained (OMNI-192): a capture line carries the sha256 of
+  its own value lines and of the capture line before it, so a past line that
+  is edited, deleted or reordered fails the read, which names the capture
+  where the chain breaks. The first chained capture is marked as the genesis
+  and seals everything captured before chains existed; after it, a capture
+  without a chain is refused. It cannot
+  catch a forgery consistent with itself (the newest captures cut off, or
+  everything from some block on written again with new hashes; a signature or
+  an outside anchor could, OMNI-191); the human promotion into `specs/`
   is the guard there. No trace is written under `specs/` (checked by inode,
   so `SPECS/` on a Mac is caught too). EIA's terms were
   checked by Olaf on 2026-10-13 (public domain, an acknowledgment dated by

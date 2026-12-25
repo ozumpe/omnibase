@@ -435,6 +435,11 @@ readings = sensor.read(datetime(2026, 10, 1, tzinfo=timezone.utc),
 
 - **Capture refused because its time is not after the last capture:** check the
   machine's clock against the last capture's `fetched_at`. Fix the clock and retry.
+- **"the trace's hash chain breaks at capture X":** a line in or before that
+  capture was edited, deleted or moved after it was written. Restore as below.
+- **"is not chained, and the one before it is":** a release from before
+  OMNI-192 captured into a chained trace. Restore the version before that
+  capture, then capture with the current release. Never capture with an older one.
 - **Trace refused on read** (cut-off line, bad JSON, inconsistent block): there
   is no automatic repair.
   1. Stop captures and keep a byte-for-byte copy.

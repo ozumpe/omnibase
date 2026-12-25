@@ -19,6 +19,11 @@ release renames that heading to the new tag.
 - OMNI-202 (L74): `sis/canary.py`, `sis/metrics.py` and `sis/paths.py` are
   FORBIDDEN, like the judges that decide with them; a test walks each judge's
   imports.
+- OMNI-192: captures in the sensor trace are hash-chained. A past value that
+  is edited, deleted or reordered fails the read, naming the capture where the
+  chain breaks. An existing trace still reads; its next capture starts the
+  chain and seals what came before. After that, never capture into it with an
+  older release.
 - OMNI-342: a sandbox kill after a timeout waits until docker reports the
   container stopped, sending the kill again if needed, and warns if it
   still runs after 15 s (fixes a CI flake where the worker reported a

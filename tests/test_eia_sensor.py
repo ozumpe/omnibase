@@ -15,6 +15,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import re
 import sys
 import threading
 import time
@@ -459,6 +460,104 @@ def test_an_edited_trace_fails_the_read(tmp_path: pathlib.Path,
     sensor = _captured(tmp_path)
     _edit(sensor, change)
     with pytest.raises(TraceRefused):
+        sensor.read(*AUTUMN_2022, by=TimeAxis.EVENT)
+
+
+# --- the hash chain (OMNI-192) ------------------------------------------------------
+
+
+def _thrice(tmp_path: pathlib.Path, *, unchained: int = 0) -> tuple[EIASensor, ReplayClock]:
+    """Three captures: lines 1-5, 6-7 and 8-9. The first *unchained* are from before chains."""
+    sensor, clock = _sensor(
+        tmp_path, _AUTUMN, *([_stocks(["20221202", 30001], ["20221125", 29943],
+                                      ["20220930", 24675], ["20220805", value]),
+                              _ca(["20221003", 6.213])] for value in (29192, 29200, 29201)))
+    for number in range(3):
+        if number:
+            clock.advance_to(SECOND + datetime.timedelta(days=number))
+        sensor.capture()
+        if number < unchained:
+            _edit(sensor, lambda lines: [json.dumps(
+                {k: v for k, v in json.loads(line).items() if k != "chain"}, sort_keys=True)
+                for line in lines])
+    return sensor, clock
+
+
+def test_each_capture_is_chained_to_the_one_before_it(tmp_path: pathlib.Path) -> None:
+    sensor, _ = _thrice(tmp_path)
+    heads = _lines(sensor, "capture")
+    assert [head["chain"]["genesis"] for head in heads] == [True, False, False]
+    raw = [line for line in sensor.trace.read_text(encoding="utf-8").splitlines(keepends=True)
+           if json.loads(line)["kind"] == "capture"]
+    # The bytes in the file are what is hashed: sha256sum of a line checks it.
+    assert [head["chain"]["previous"] for head in heads] == [
+        hashlib.sha256(text.encode()).hexdigest() for text in ("", raw[0], raw[1])]
+    assert sensor.read(*AUTUMN_2022, by=TimeAxis.EVENT)
+
+
+def _first_block(lines: list[str]) -> list[str]:
+    return lines[:1 + sum(c["appended"] for c in json.loads(lines[0])["counts"].values())]
+
+
+def _without_a_value(lines: list[str]) -> list[str]:
+    """The first block less its last value, its count made to agree."""
+    head, last = json.loads(lines[0]), json.loads(_first_block(lines)[-1])
+    head["counts"][last["series"]]["appended"] -= 1
+    size = len(_first_block(lines))
+    return [json.dumps(head, sort_keys=True), *lines[1:size - 1], *lines[size:]]
+
+
+@pytest.mark.parametrize("unchained", [0, 1, 2], ids=["all chained", "one before", "two before"])
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda lines: _with(lines, 1, value=24676.0), id="a value edited"),
+    pytest.param(lambda lines: [lines[0], lines[2], lines[1], *lines[3:]], id="values reordered"),
+    pytest.param(_without_a_value, id="a value deleted and its count with it"),
+    pytest.param(lambda lines: lines[len(_first_block(lines)):], id="a whole capture deleted"),
+    pytest.param(lambda lines: _with(lines, 0, provenance={"sha256": "0" * 64}),
+                 id="where it came from edited"),
+])
+def test_a_past_line_cannot_change_without_breaking_the_chain(
+        tmp_path: pathlib.Path, unchained: int, change: Callable[[list[str]], list[str]]) -> None:
+    """Each edit passes every per-block check; history from before the chain is sealed too."""
+    sensor, clock = _thrice(tmp_path, unchained=unchained)
+    assert sensor.read(*AUTUMN_2022, by=TimeAxis.EVENT)
+    _edit(sensor, change)
+    before = sensor.trace.read_bytes()
+    with pytest.raises(TraceRefused, match="hash chain breaks at capture 'eia-"):
+        sensor.read(*AUTUMN_2022, by=TimeAxis.EVENT)
+    clock.advance_to(SECOND + datetime.timedelta(days=9))
+    with pytest.raises(TraceRefused, match="hash chain breaks"):
+        sensor.capture()                             # nor is anything added to it
+    assert sensor.trace.read_bytes() == before
+
+
+def test_the_first_broken_block_is_the_one_named(tmp_path: pathlib.Path) -> None:
+    sensor, _ = _thrice(tmp_path)
+    names = [head["capture"] for head in _lines(sensor, "capture")]
+    second = [i for i, line in enumerate(_lines(sensor)) if line["kind"] == "capture"][1]
+    _edit(sensor, lambda lines: _with(lines, second + 1, value=29999.0))
+    with pytest.raises(TraceRefused, match=f"{re.escape(names[1])}.*its values are not"):
+        sensor.read(*AUTUMN_2022, by=TimeAxis.EVENT)
+
+
+def test_a_trace_from_before_chains_reads_and_its_next_capture_is_the_genesis(
+        tmp_path: pathlib.Path) -> None:
+    sensor, clock = _thrice(tmp_path, unchained=3)
+    assert not any("chain" in head for head in _lines(sensor, "capture"))
+    assert sensor.read(*AUTUMN_2022, by=TimeAxis.EVENT)
+    old = sensor.trace.read_bytes()
+    clock.advance_to(SECOND + datetime.timedelta(days=9))
+    sensor.capture()
+    chain = _lines(sensor, "capture")[-1]["chain"]
+    assert chain["genesis"] and chain["previous"] == hashlib.sha256(old).hexdigest()
+
+
+def test_a_trace_that_drops_its_chain_is_refused(tmp_path: pathlib.Path) -> None:
+    sensor, _ = _thrice(tmp_path)
+    last = [i for i, line in enumerate(_lines(sensor)) if line["kind"] == "capture"][-1]
+    _edit(sensor, lambda lines: [*lines[:last], json.dumps(
+        {k: v for k, v in json.loads(lines[last]).items() if k != "chain"}), *lines[last + 1:]])
+    with pytest.raises(TraceRefused, match="is not chained, and the one before it is"):
         sensor.read(*AUTUMN_2022, by=TimeAxis.EVENT)
 
 
