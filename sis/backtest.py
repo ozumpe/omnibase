@@ -191,8 +191,14 @@ class TailBudget:
             raise ValueError(f"tail budget: share must be in [0, 1], got {self.share!r}")
 
     def allowed(self, episodes: int) -> int:
-        """How many of *episodes* may be beyond it. Pure."""
-        return math.floor(self.share * episodes + 1e-9)
+        """How many of *episodes* may be beyond it. Pure.
+
+        At least one unless the share is 0: over a short held-out set the share
+        rounds down to none, and one bad week would be a veto again.
+        """
+        if self.share == 0.0:
+            return 0
+        return max(1, math.floor(self.share * episodes + 1e-9))
 
 
 @dataclass(frozen=True)
@@ -789,8 +795,7 @@ def build_script(
                 print("NOBASELINE", skill["baseline"])
                 sys.exit({EXIT_NO_BASELINE})
         tail = skill["tail"] if skill is not None else None
-        cand_errors, base_errors = [], []
-        inc_error = 0.0
+        cand_errors, base_errors, inc_errors = [], [], []
         scored = far = 0
         worst = None
 
@@ -888,9 +893,22 @@ def build_script(
             if not _number(base):
                 print("NOBASELINE", skill["baseline"], "returned something other than a number")
                 sys.exit({EXIT_NO_BASELINE})
-            miss = abs(actual - expected)
+            miss, base_miss = abs(actual - expected), abs(base - expected)
+            if not _number(miss):
+                # Two finite numbers can be further apart than a float holds:
+                # the candidate's answer, not a broken harness.
+                print("MISMATCH", json.dumps({{
+                    "backtest": shown,
+                    "split": bt["split"],
+                    "comparator": "skill",
+                    "detail": "the forecast's error overflowed",
+                }}))
+                sys.exit({EXIT_MISMATCH})
+            if not _number(base_miss):
+                print("NOBASELINE", skill["baseline"], "forecast error overflowed")
+                sys.exit({EXIT_NO_BASELINE})
             cand_errors.append(miss)
-            base_errors.append(abs(base - expected))
+            base_errors.append(base_miss)
             if tail is not None and miss > tail["beyond"] * abs(expected):
                 far += 1
             if expected:
@@ -910,9 +928,8 @@ def build_script(
                         _no_incumbent(f"a call failed ({{type(exc).__name__}})")
                     inc_remaining -= _time.monotonic() - _inc_t0
                     inc_answer = canon.canonical(reply.value) if reply.ok else None
-                if not _number(inc_answer):
-                    inc_answer = base
-                inc_error += abs(inc_answer - expected)
+                inc_miss = abs(inc_answer - expected) if _number(inc_answer) else base_miss
+                inc_errors.append(inc_miss if _number(inc_miss) else base_miss)
             scored += 1
 
         if worst is not None and math.isfinite(worst):
@@ -957,13 +974,23 @@ def build_script(
 
         if inc:
             inc.close()
-        if inc is not None and scored and not cand_error < inc_error:
-            # The model it would replace does as well or better on the same
-            # held-out weeks; neither error is said (M31).
-            print("NOGAIN", json.dumps({{"episodes": scored}}))
-            sys.exit({EXIT_NO_GAIN})
+        gain_unsure = False
+        if inc is not None and scored:
+            if not cand_error < sum(inc_errors):
+                # The model it would replace does as well or better on the same
+                # held-out weeks; neither error is said (M31).
+                print("NOGAIN", json.dumps({{"episodes": scored}}))
+                sys.exit({EXIT_NO_GAIN})
+            if skill["confidence"] is not None:
+                # Lower on average: confirmed like the baseline's margin (OMNI-216).
+                gain = stats.paired_comparison(cand_errors, inc_errors, margin=0.0,
+                                               confidence=skill["confidence"])
+                gain_unsure = gain.verdict is not stats.ComparisonVerdict.ACCEPT
         if inconclusive:
             _no_skill({{"verdict": "inconclusive"}})
+        if gain_unsure:
+            print("NOGAIN", json.dumps({{"episodes": scored, "verdict": "inconclusive"}}))
+            sys.exit({EXIT_NO_GAIN})
 
         print({verdict!r})
         """
@@ -1021,7 +1048,7 @@ def _stochastic_script(
     skill_plan = _skill_plan(skill)
     return textwrap.dedent(
         f"""\
-        import sys, json, copy, math, importlib.util
+        import sys, json, copy, math, statistics, importlib.util
 
         def _load(path, name):
             spec = importlib.util.spec_from_file_location(name, path)
@@ -1210,7 +1237,7 @@ def _stochastic_script(
             pits.append(scoring.pit(samples, expected))
             if expected:
                 # The middle of the forecast, for the private log (OMNI-216).
-                middle = sorted(samples)[len(samples) // 2]
+                middle = statistics.median(samples)
                 worst = max(worst or 0.0, abs(middle - expected) / abs(expected))
             if shocks is not None:
                 context = canon.canonical(context_fn(*copy.deepcopy(args)))

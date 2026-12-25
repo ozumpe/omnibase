@@ -118,8 +118,8 @@ def test_the_worst_miss_line_is_taken_out_of_the_output() -> None:
 
 
 @pytest.mark.parametrize(("share", "episodes", "allowed"), [
-    (0.01, 354, 3), (0.01, 99, 0), (0.0, 354, 0), (1.0, 8, 8), (0.07, 100, 7)])
-def test_a_share_is_rounded_down_to_whole_weeks(share: float, episodes: int,
+    (0.01, 354, 3), (0.01, 99, 1), (0.01, 200, 2), (0.0, 354, 0), (1.0, 8, 8), (0.07, 100, 7)])
+def test_a_share_is_rounded_down_but_never_to_one_strike(share: float, episodes: int,
                                                 allowed: int) -> None:
     assert TailBudget(0.1, share).allowed(episodes) == allowed
 
@@ -175,3 +175,30 @@ def test_the_worst_miss_reaches_the_private_log_only_as_a_number() -> None:
         assert episodic._opt_miss(bad) is None
     row = json.loads(json.dumps(_event(outcome="inconclusive", worst_miss=0.12).__dict__))
     assert row["worst_miss"] == 0.12
+
+
+def test_a_retrain_the_interval_cannot_confirm_is_inconclusive(tmp_path: pathlib.Path) -> None:
+    (tmp_path / "a").mkdir(), (tmp_path / "b").mkdir()
+    # A hair better on average than the merged model, by luck on a few weeks.
+    unsure = _gate(tmp_path / "a", "102.0 + n - (0.5 if n % 7 == 0 else -0.05)",
+                   incumbent="102.0 + n")
+    assert _gate_of(unsure) == "backtest_inconclusive" and unsure is not None
+    assert "merged model" in unsure.reason
+    better = _gate(tmp_path / "b", "101.0 + n", incumbent="102.0 + n")
+    assert better is not None and better.passed
+
+
+@pytest.mark.parametrize("confidence", [None, 0.95])
+def test_an_error_too_large_for_a_float_is_the_candidates(
+        tmp_path: pathlib.Path, confidence: float | None) -> None:
+    fixture = _write_fixture(tmp_path / "f.json", [0])
+    weeks = tuple(Backtest(name=f"w{i}", fixture=fixture,
+                           expect=_write_expect(tmp_path / f"e{i}.json", 1e308))
+                  for i in range(3))
+    ctx = _ctx(tmp_path, replace(default_contract(), backtests=weeks,
+                                 skill=replace(SKILL, confidence=confidence)),
+               candidate_source=_candidate("-1e308"),
+               oracle_source="def base(n):\n    return 1.0\n")
+    result = gauntlet._gate_backtest(ctx)
+    assert _gate_of(result) == "backtest" and result is not None
+    assert "overflowed" in result.reason

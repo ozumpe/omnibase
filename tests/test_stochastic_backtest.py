@@ -186,12 +186,12 @@ _BASE: dict[str, Any] = {
 
 
 @pytest.mark.parametrize(("extra", "digest"), [
-    ({}, "39ff81b96df9300721c46c305f4ac7dd5aac7c00dc02c5d74d70a74dff1b7484"),
+    ({}, "167b52e8c2308fc17c25aec134aedaee6c612cd8d7896129b874de1bca5f1e4d"),
     ({"skill": BacktestSkill("persistence", 0.1)},
-     "4f688ecadd9e60058528dba0c3060a3a18c55cfdfefd0bf9abe971d6d429b02b"),
+     "d84d0797dac8c4de5ed70a62ebce2cc4ab41ba9b403d87a0465923416fc72a62"),
     ({"skill": BacktestSkill("persistence", 0.1),
       "incumbent": {"source": "/h/i.py", "root": "/r", "worker": "w", "timeout": 30.0}},
-     "901e294e56258c9ba01c6ed0b6933e07ed07b6d2b88324ab4083ac8d2db1237c"),
+     "cd204129d5f8bdf4299d1980433e658f4f784aee45d05c21f88e46cc04219569"),
 ])
 def test_a_deterministic_script_changes_only_on_purpose(
     extra: dict[str, Any], digest: str,

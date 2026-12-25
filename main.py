@@ -29,7 +29,7 @@ from typing import Any
 
 import ray
 
-from sis import config, contract, episodic, gauntlet, loop, org, run_lock
+from sis import config, contract, episodic, gauntlet, loop, memorised, org, run_lock
 
 
 def contract_banner(contract_name: str | None) -> str:
@@ -267,6 +267,12 @@ def main() -> None:
     # Before bootstrap, not at the first cycle: `--loop` may idle for a long
     # time before a breach starts one, and a refusal belongs at startup (OMNI-49).
     gauntlet.ensure_canary_allows_proposer(canary_backend)
+    # Likewise a contract the model may not be judged on (OMNI-226).
+    judged = next((c for c in contract.REGISTERED_CONTRACTS
+                   if c.name == (contract_name or settings.contracts.default)), None)
+    if (why := memorised.refusal(judged, memorised.configured_rule())) is not None:
+        print(f"[sis] refused: {why}", file=sys.stderr)
+        raise SystemExit(2)
     print(contract_banner(contract_name), file=sys.stderr)
 
     # One loop per box (OMNI-151, M28), before any cluster, actor or spend: two

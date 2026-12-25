@@ -137,7 +137,7 @@ touch the code a rule is about. History (what changed when) belongs in
   must be fetched after the last, or it is refused: two at one instant, or a
   clock stepped back, would leave revisions a replay cannot order (OMNI-160).
   Captures are hash-chained (OMNI-192): a capture line carries the sha256 of
-  its own value lines and of the capture line before it, so a past line that
+  the rest of itself, of its own value lines and of the capture line before it, so a line that
   is edited, deleted or reordered fails the read, which names the capture
   where the chain breaks. The first chained capture is marked as the genesis
   and seals everything captured before chains existed; after it, a capture
@@ -410,7 +410,7 @@ touch the code a rule is about. History (what changed when) belongs in
     **Accuracy is judged over all held-out episodes together, safety one strike
     at a time** (OMNI-216). A forecast may be wrong sometimes, so with a
     `TailBudget` no single episode is a veto: at most `share` of them (rounded
-    down) may miss by more than `beyond`, and the episode's comparator is not
+    down, but at least one) may miss by more than `beyond`, and the episode's comparator is not
     asked. With `confidence`, `scoring.paired_comparison`'s interval must
     confirm the margin: accept, reject, or `backtest_inconclusive` (the mean
     clears the margin, the interval cannot confirm it), a neutral outcome
@@ -431,7 +431,11 @@ touch the code a rule is about. History (what changed when) belongs in
     **A retrain must also beat the model it would replace** (OMNI-237): on a
     model-error cycle the SWE passes the merged module to `validate` as
     `incumbent_source`, and the candidate's held-out error must be strictly
-    below the incumbent's on the same episodes. The incumbent runs in a sandbox
+    below the incumbent's on the same episodes, confirmed at the skill's
+    `confidence` when it has one (else `backtest_inconclusive`, OMNI-216). A
+    merged model that is itself inconclusive stands: a cycle on it is a
+    retrain, whoever asked. An inconclusive retrain is tried again like a
+    rejected one, within the run's cycles, spend and holdout budget. The incumbent runs in a sandbox
     worker of its own, never in the harness; a worker that will not start, or
     an episode it answers with no number (raised, timed out, not a number), is
     scored as the baseline's answer, so a broken incumbent is never the
@@ -448,15 +452,17 @@ touch the code a rule is about. History (what changed when) belongs in
     `embedded_data` gate, right after syntax, refuses a module judged on
     held-out history whose literals could hold more than
     `proposer.embedded_numbers_max` numbers (100; the largest stub has 41),
-    digits in strings and unbroken text included. It looks at the module only
+    digits in strings and unbroken text included; one of more than 6 digits
+    counts once per 6, and the prompt says so. It looks at the module only
     and never compares it with the fixture, which would say which numbers were
     right. A static count can be evaded, so (2) does not depend on it.
-    (2) `proposer.training_cutoffs` holds each model's training cutoff.
+    (2) `proposer.training_cutoffs` holds each model's training cutoff
+    (for Gemini, which publishes none on its API pages, the month of its last update).
     Under `proposer.memorised_weeks: warn` (default) the verdict uses every
     held-out week and each cycle prints how many are after the cutoff; under
     `refuse` only those weeks are judged, and a cycle with fewer than
     `brakes.holdout_rotation_min_weeks`, or a model without a cutoff, is
-    refused before spend. For `claude-opus-5-6` (October 2026) none of
+    refused before spend, and at startup by `main.py`. For `claude-opus-5-6` (October 2026) none of
     `ca_price_wholesale`'s 354 weeks is after it, so `refuse` waits for a
     rotation. (3) No sandboxed program can open a connection: docker's
     `--network none`, tested in the gates' worker, a gate command and the
@@ -710,9 +716,9 @@ touch the code a rule is about. History (what changed when) belongs in
     canonicaliser (`sis/canonical.py`), the hot-deploy sandbox
     worker (`sis/sandbox_worker.py`, `sis/sandbox_worker_main.py`), what `develop`'s
     blue serves (`sis/develop_platform.py`, OMNI-133), what those judges decide
-    with (`sis/canary.py`, `sis/metrics.py`, `sis/paths.py`, OMNI-202; a test
-    fails when a judge's verdict comes to rest on a module that is not
-    FORBIDDEN), the agent's own review
+    with (`sis/canary.py`, `sis/metrics.py`, `sis/paths.py`, `sis/loadgen.py`, OMNI-202; a
+    test fails when FORBIDDEN code imports a module that is not, unless the
+    import is on its list with a reason), the agent's own review
     (`sis/review.py`, OMNI-131), who may merge a verified feature into
     `develop` (`sis/promotion.py`, OMNI-132), the contract layer (`sis/contract.py`, `sis/backtest.py`, `sis/invariant.py`,
     `sis/slo.py`, `sis/clock.py`), the ports with the `Sensor` and the shape

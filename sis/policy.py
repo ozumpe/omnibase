@@ -67,6 +67,7 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     "sis/canary.py",
     "sis/metrics.py",
     "sis/paths.py",
+    "sis/loadgen.py",         # the live traffic a Serve canary is judged on
     # The agent's own review of a finished feature (OMNI-131): a loop able to
     # edit its reviewer could approve itself, or drop the rules it applies.
     "sis/review.py",

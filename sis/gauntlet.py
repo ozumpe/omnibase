@@ -2989,8 +2989,10 @@ def validate(
                     # future one that forgets from reaching the org untyped.
                     failure = dataclasses.replace(failure, verdict=Verdict.of(
                         _REJECT_GATE.get(gate_name, gate_name.value), failure.reason))
-                return _seeded(_at_gate(_attribute(failure, gate_name, ctx), gate_name),
-                               run_seed)
+                failed = _at_gate(_attribute(failure, gate_name, ctx), gate_name)
+                if failed.worst_miss is None:     # measured, then a later gate failed
+                    failed = dataclasses.replace(failed, worst_miss=ctx.worst_miss)
+                return _seeded(failed, run_seed)
 
         return Result(
             passed=True, reason="all gates passed" + _missing_input_note(ctx.unexplained_shocks),

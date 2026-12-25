@@ -323,7 +323,8 @@ def _build_prompt(current_source: str, spec: FeatureContract,
 
 
 _TABLE_BAR = ("The module's literals may hold at most {limit} numbers, digits in text "
-              "included: fit a few coefficients, never embed a table of values.")
+              "included, and one of more than 6 digits counts once per 6: fit a few "
+              "coefficients, round them to 6 significant digits, never embed a table of values.")
 
 
 def _backtest_bar(spec: FeatureContract) -> str:
@@ -367,7 +368,7 @@ def _backtest_bar(spec: FeatureContract) -> str:
             f"the module above{confirmed}. Matching the baseline is a rejection: the module must "
             "carry information the baseline ignores.")
     lines.append(_TABLE_BAR.format(limit=memorised.configured_limit()))
-    lines.append("A rejection names the rule and the episode that failed it, never a "
+    lines.append("A rejection names the rule that failed, never which held-out episode, a "
                  "recorded value or by how much it was missed.")
     return "\n".join(lines) + "\n"
 

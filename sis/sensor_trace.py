@@ -160,6 +160,13 @@ def _encode(lines: Iterable[Mapping[str, Any]]) -> bytes:
                    for line in lines).encode("utf-8")
 
 
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object whose keys are each there once: json keeps the last of two."""
+    if len(found := dict(pairs)) != len(pairs):
+        raise ValueError("a key is there twice")
+    return found
+
+
 def _decode(raw: bytes, where: pathlib.Path) -> list[dict[str, Any]]:
     try:
         text = raw.decode("utf-8")
@@ -171,9 +178,10 @@ def _decode(raw: bytes, where: pathlib.Path) -> list[dict[str, Any]]:
     lines: list[dict[str, Any]] = []
     for number, entry in enumerate(text.splitlines(), start=1):
         try:
-            line = json.loads(entry)
+            line = json.loads(entry, object_pairs_hook=_object)
         except ValueError:
-            raise TraceRefused(f"{where}: line {number} is not JSON") from None
+            raise TraceRefused(
+                f"{where}: line {number} is not JSON, or names a key twice") from None
         if not isinstance(line, dict) or line.get("kind") not in ("capture", "reading",
                                                                   "absent"):
             raise TraceRefused(f"{where}: line {number} is not a capture, reading or absence")
@@ -312,11 +320,12 @@ def _sha256(lines: Iterable[Mapping[str, Any]]) -> str:
         raise TraceRefused("a line of the trace holds a number that is not finite") from None
 
 
-def _link(prior: Sequence[Mapping[str, Any]],
+def _link(prior: Sequence[Mapping[str, Any]], head: Mapping[str, Any],
           values: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """The ``chain`` of a capture line that adds *values* after *prior* (OMNI-192). Pure.
+    """The ``chain`` of the capture line *head*, adding *values* after *prior*. Pure (OMNI-192).
 
-    ``values`` seals the block's own lines and ``previous`` the capture line
+    ``head`` seals the rest of its own line (where the values came from),
+    ``values`` the block's own lines and ``previous`` the capture line
     before it, whose own chain seals its values in turn. The first chained
     capture, the genesis, has no such line: its ``previous`` seals every line
     before it, so history captured before chains existed is held too.
@@ -324,6 +333,7 @@ def _link(prior: Sequence[Mapping[str, Any]],
     last = next((line for line in reversed(prior) if line["kind"] == "capture"), None)
     genesis = last is None or "chain" not in last
     return {"genesis": genesis, "values": _sha256(values),
+            "head": _sha256([{k: v for k, v in head.items() if k != "chain"}]),
             "previous": _sha256(prior if genesis or last is None else [last])}
 
 
@@ -342,13 +352,15 @@ def _check_chain(lines: Sequence[Mapping[str, Any]]) -> None:
                 raise TraceRefused(f"capture {head.get('capture')!r} (line {start + 1}) is not "
                                    "chained, and the one before it is")
             continue
-        expected = _link(lines[:start], lines[start + 1:end])
+        expected = _link(lines[:start], head, lines[start + 1:end])
         chained = True
-        if head["chain"] == expected:
-            continue
         found = head["chain"] if isinstance(head["chain"], dict) else {}
+        if _sha256([found]) == _sha256([expected]):   # as text: 1 is not true
+            continue
         what = ("its values are not the ones it was captured with"
                 if found.get("values") != expected["values"]
+                else "its capture line is not the one that was written"
+                if found.get("head") != expected["head"]
                 else "what comes before it is not what it was captured after")
         raise TraceRefused(f"the trace's hash chain breaks at capture {head.get('capture')!r} "
                            f"(line {start + 1}): {what}")
@@ -541,8 +553,8 @@ def capture_lines(
     head = {"kind": "capture", "capture": capture, "source": rules.source,
             "fetched_at": fetched_at.isoformat(), "provenance": dict(provenance),
             "counts": counts, "rejections": kept,
-            "missing": sorted(set(rules.series) - set(counts)),
-            "chain": _link(prior, values)}
+            "missing": sorted(set(rules.series) - set(counts))}
+    head["chain"] = _link(prior, head, values)
     return [head, *values]
 
 

@@ -91,6 +91,12 @@ DEFAULT_TRAINING_CUTOFFS = (
     "claude-opus-5-6=2026-10-31", "claude-opus-5-5=2026-06-30", "claude-opus-5=2026-05-31",
     "claude-opus-4-8=2026-01-31", "claude-sonnet-5-5=2026-06-30", "claude-sonnet-5=2026-01-31",
     "claude-haiku-5-5=2026-06-30", "claude-fable-5-1=2026-06-30", "claude-fable-5=2026-01-31",
+    "claude-sonnet-4-6=2026-01-31", "claude-haiku-4-5=2025-07-31",
+    # Google publishes no training cutoff on its API pages: the end of the
+    # month each model was last updated, after which it cannot have read.
+    "gemini-4-carbon=2026-11-30", "gemini-4-neon=2026-11-30", "gemini-4-hydrogen=2026-11-30",
+    "gemini-3.1-pro-preview=2026-02-28", "gemini-3.8-flash=2026-09-30",
+    "gemini-3-flash-preview=2025-12-31",
 )
 
 
@@ -388,7 +394,8 @@ SCHEMA: tuple[Key, ...] = (
     Key("proposer", "embedded_numbers_max", ConfigTier.FORBIDDEN, Kind.INT, 100,
         "SIS_EMBEDDED_NUMBERS_MAX",
         "Numbers a module judged on held-out history may carry in its literals, "
-        "text included. More is a table of remembered values, refused before it runs.",
+        "text included. More is a table of remembered values, refused before it runs. "
+        "A number of more than 6 digits counts once per 6.",
         positive=True),
     Key("proposer", "memorised_weeks", ConfigTier.FORBIDDEN, Kind.STR, "warn",
         "SIS_MEMORISED_WEEKS",

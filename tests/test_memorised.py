@@ -197,6 +197,8 @@ def test_no_sandboxed_program_can_open_a_connection(
     from sis.sandbox_worker import SandboxWorker
 
     skip_without_docker()
+    if CA_PRICE_WHOLESALE is None:
+        pytest.skip("ca_price_wholesale is not declared in this checkout")
     monkeypatch.setenv("SIS_SANDBOX", "docker")
     config.reset_config_cache()
     script = _CALL_OUT + "print(call_out())\n"
@@ -210,13 +212,39 @@ def test_no_sandboxed_program_can_open_a_connection(
             env = gauntlet._sandbox_env(home=str(scratch), pythonpath=str(exam))
             said = gauntlet._run([gauntlet._PY, "-c", script], str(exam), env).stdout.strip()
         else:
-            assert CA_PRICE_WHOLESALE is not None
             code, said = workbench.run(script, CA_PRICE_WHOLESALE, timeout=60)
             assert code == 0, said
             said = said.strip()
     finally:
         config.reset_config_cache()
     assert said == "REFUSED ENETUNREACH lo", said
+
+
+def test_every_priced_model_has_a_cutoff() -> None:
+    from sis import cost
+
+    cutoffs = memorised.parse_cutoffs(config.DEFAULT_TRAINING_CUTOFFS)
+    assert set(cost.PRICING) <= set(cutoffs), set(cost.PRICING) - set(cutoffs)
+
+
+def test_the_loop_refuses_at_startup(real_proposer: pytest.MonkeyPatch,
+                                     capsys: pytest.CaptureFixture[str]) -> None:
+    # A loop may idle for weeks before the breach whose cycle would refuse.
+    import main
+
+    if CA_PRICE_WHOLESALE is None:
+        pytest.skip("ca_price_wholesale is not declared in this checkout")
+    real_proposer.setenv("SIS_MEMORISED_WEEKS", "refuse")
+    real_proposer.setenv("SIS_CONTRACT", CA_PRICE_WHOLESALE.name)
+    real_proposer.setattr("sys.argv", ["main.py", "--loop"])
+
+    def _no_bootstrap() -> None:
+        raise AssertionError("bootstrap reached: the refusal came too late")
+
+    real_proposer.setattr(org, "bootstrap", _no_bootstrap)
+    with pytest.raises(SystemExit) as stopped:
+        main.main()
+    assert stopped.value.code == 2 and "0 of 354" in capsys.readouterr().err
 
 
 def test_the_cycle_asks_before_it_spends() -> None:

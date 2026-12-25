@@ -54,40 +54,60 @@ def test_brake_thresholds_are_human_only() -> None:
         assert classify(path) is ChangeTier.FORBIDDEN, path
 
 
-def test_everything_a_judge_decides_with_is_forbidden() -> None:
-    """OMNI-202 (L74): develop_platform was FORBIDDEN while the canary logic its
-    verdict came from was STRICT. Every ``sis`` module the gauntlet or the
-    develop judge reaches by import must be FORBIDDEN too."""
+# FORBIDDEN code that imports STRICT code, edge by edge: none of these decides a
+# verdict. A new edge is a decision for a person: guard the module, or list it.
+_NOT_JUDGING = {
+    # Writing a file, and naming who ran a command.
+    ("config", "atomic"), ("contract_author", "atomic"), ("contract_author", "operator"),
+    ("adoption", "atomic"), ("adoption", "operator"), ("adoption", "run_lock"),
+    # Reading the record of past cycles.
+    ("futility", "episodic"), ("holdout", "episodic"), ("site_export", "episodic"),
+    ("adoption", "episodic"),
+    # The feature branch's name.
+    ("adapters", "feature"), ("promotion", "feature"),
+    # What is offered for adoption; the staged column is judged by guarded code.
+    ("adoption", "scout"), ("adoption", "text_signals"),
+}
+
+
+def _sis_imports(source: str) -> set[str]:
+    """The ``sis`` modules (or names) *source* imports, relative imports too."""
     import ast
 
+    names: set[str] = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            names |= {a.name.split(".")[1] for a in node.names if a.name.startswith("sis.")}
+        elif isinstance(node, ast.ImportFrom):
+            module = node.module or ""
+            if node.level == 0:
+                if module != "sis" and not module.startswith("sis."):
+                    continue
+                module = module.removeprefix("sis").removeprefix(".")
+            names |= {module.split(".")[0]} if module else {a.name for a in node.names}
+    return names
+
+
+def test_every_way_to_import_a_module_is_seen() -> None:
+    for line in ("import sis.canary", "from sis import canary", "from sis.canary import x",
+                 "from . import canary", "from .canary import x", "import sis.canary.x"):
+        assert _sis_imports(line) == {"canary"}, line
+    assert _sis_imports("import json\nfrom sister import canary") == set()
+
+
+def test_everything_a_judge_decides_with_is_forbidden() -> None:
+    """OMNI-202 (L74): develop_platform was FORBIDDEN while the canary logic its
+    verdict came from was STRICT. FORBIDDEN code imports only FORBIDDEN code,
+    but for the edges listed above."""
     from sis.paths import PROJECT_ROOT
 
-    # Reached only through the adapters, the LLM port and config, and no gate's
-    # verdict comes from them: file writes, the record of cycles, a feature's plan.
-    not_judging = {"atomic", "episodic", "feature"}
-
-    def imported(module: str) -> set[str]:
-        tree = ast.parse((PROJECT_ROOT / "sis" / f"{module}.py").read_text(encoding="utf-8"))
-        names: set[str] = set()
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Import):
-                names |= {a.name.removeprefix("sis.") for a in node.names
-                          if a.name.startswith("sis.")}
-            elif isinstance(node, ast.ImportFrom) and node.module == "sis":
-                names |= {a.name for a in node.names}
-            elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("sis."):
-                names.add(str(node.module).removeprefix("sis."))
-        return {n for n in names if (PROJECT_ROOT / "sis" / f"{n}.py").exists()}
-
-    reached: set[str] = set()
-    todo = {"gauntlet", "develop_platform"}
-    while todo:
-        module = todo.pop()
-        reached.add(module)
-        todo |= imported(module) - reached - not_judging
-    assert {"canary", "metrics", "paths", "backtest", "scoring"} <= reached
-    loose = {m for m in reached if classify(f"sis/{m}.py") is not ChangeTier.FORBIDDEN}
-    assert not loose, loose
+    modules = {p.stem for p in (PROJECT_ROOT / "sis").glob("*.py")}
+    guarded = {m for m in modules if classify(f"sis/{m}.py") is ChangeTier.FORBIDDEN}
+    assert {"gauntlet", "develop_platform", "canary", "metrics", "paths", "loadgen"} <= guarded
+    loose = {(m, n) for m in guarded
+             for n in _sis_imports((PROJECT_ROOT / "sis" / f"{m}.py").read_text(encoding="utf-8"))
+             if n in modules - guarded}
+    assert loose == _NOT_JUDGING, loose ^ _NOT_JUDGING
 
 
 def test_target_is_soft() -> None:

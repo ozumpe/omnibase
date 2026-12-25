@@ -531,6 +531,32 @@ def test_a_past_line_cannot_change_without_breaking_the_chain(
     assert sensor.trace.read_bytes() == before
 
 
+@pytest.mark.parametrize("change", [
+    {"provenance": {"sha256": "0" * 64}}, {"rejections": [{"reason": "x"}]}])
+def test_the_newest_capture_line_is_sealed_too(
+        tmp_path: pathlib.Path, change: dict[str, Any]) -> None:
+    # No later capture covers it yet, so it carries a hash of itself.
+    sensor, _ = _thrice(tmp_path)
+    last = [i for i, line in enumerate(_lines(sensor)) if line["kind"] == "capture"][-1]
+    _edit(sensor, lambda lines: _with(lines, last, **change))
+    with pytest.raises(TraceRefused, match="its capture line is not the one"):
+        sensor.read(*AUTUMN_2022, by=TimeAxis.EVENT)
+
+
+def test_a_number_is_not_the_genesis_mark_nor_a_key_there_twice(tmp_path: pathlib.Path) -> None:
+    sensor, _ = _thrice(tmp_path)
+    last = [i for i, line in enumerate(_lines(sensor)) if line["kind"] == "capture"][-1]
+    chain = {**_lines(sensor)[last]["chain"], "genesis": 0}
+    whole = sensor.trace.read_bytes()
+    _edit(sensor, lambda lines: _with(lines, last, chain=chain))
+    with pytest.raises(TraceRefused, match="hash chain breaks"):
+        sensor.read(*AUTUMN_2022, by=TimeAxis.EVENT)
+    sensor.trace.write_bytes(whole)
+    _edit(sensor, lambda lines: ['{"source": "other", ' + lines[0][1:], *lines[1:]])
+    with pytest.raises(TraceRefused, match="names a key twice"):
+        sensor.read(*AUTUMN_2022, by=TimeAxis.EVENT)
+
+
 def test_the_first_broken_block_is_the_one_named(tmp_path: pathlib.Path) -> None:
     sensor, _ = _thrice(tmp_path)
     names = [head["capture"] for head in _lines(sensor, "capture")]

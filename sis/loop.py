@@ -595,7 +595,10 @@ def futility_basis(contract: FeatureContract) -> str:
 # A retrain cycle that ended in one of these is not over: a review sent its
 # head back, a gate rejected the attempt, or a step was committed. The next
 # tick carries it on (OMNI-256) rather than letting a batch run stop as idle.
-RETRAIN_CONTINUES = frozenset({"feature_step", "rolled_back", "review_requested"})
+# "inconclusive" too (OMNI-216): the interval could not confirm this proposal,
+# which says as little about the retrain as a rejected one.
+RETRAIN_CONTINUES = frozenset({"feature_step", "rolled_back", "review_requested",
+                               "inconclusive"})
 
 
 @dataclass(frozen=True)

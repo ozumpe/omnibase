@@ -16,9 +16,9 @@ release renames that heading to the new tag.
 - OMNI-344 (H23): the backtest gate can judge `ca_price_wholesale_dist`. Its
   script was longer than Linux allows for one command-line argument, so the
   gate never started; harness scripts now go in on standard input.
-- OMNI-202 (L74): `sis/canary.py`, `sis/metrics.py` and `sis/paths.py` are
-  FORBIDDEN, like the judges that decide with them; a test walks each judge's
-  imports.
+- OMNI-202 (L74): `sis/canary.py`, `sis/metrics.py`, `sis/paths.py` and
+  `sis/loadgen.py` are FORBIDDEN, like the judges that decide with them; a
+  test walks what all FORBIDDEN code imports.
 - OMNI-192: captures in the sensor trace are hash-chained. A past value that
   is edited, deleted or reordered fails the read, naming the capture where the
   chain breaks. An existing trace still reads; its next capture starts the
@@ -30,7 +30,9 @@ release renames that heading to the new tag.
   uses a holdout judgement), and a tail budget (at most 1% of weeks off by
   more than 10%) replaces the 15% tolerance on every week. The same
   inconclusive verdict applies to `ca_price_wholesale_dist`, which used to call
-  it a rejection. The worst miss is recorded as `worst_miss` in the private
+  it a rejection. A retrain must beat the merged model at the same
+  confidence, an inconclusive one is tried again, and a merged model that is
+  itself inconclusive is only replaced by one that beats it. The worst miss is recorded as `worst_miss` in the private
   episodic log only.
 - OMNI-226: a new `embedded_data` gate refuses a forecast that carries more
   than 100 numbers in its literals (`proposer.embedded_numbers_max`). Each
