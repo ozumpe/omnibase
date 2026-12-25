@@ -582,6 +582,17 @@ touch the code a rule is about. History (what changed when) belongs in
     a later turn that raises loses none of it. A turn cut off mid-way is
     discarded and the model told. `proposer.workbench_runs=0` keeps the
     one-shot proposal; the stub and Class 1 always do.
+  - **A forecast is screened on its training split's last weeks before a
+    held-out judgement is spent** (`sis/pretest.py`, gate `pretest`,
+    OMNI-325). The last 8 scored weeks of the split are a validation tail,
+    asked as the held-out fixture asks its weeks; the candidate must beat the
+    merged model there and be no worse than the baseline. The proposer's
+    prompt and workbench show the split only as known before the tail's first
+    question. A rejection is the `pretest` gate's, before the backtest, so it
+    spends no holdout judgement. No screen, and nothing hidden, when the split
+    is too short (under 34 scored weeks) or the held-out episodes show a
+    series the split lacks: the licensed LA spot price, a private sensor
+    column. A screen, not a verdict: only the held-out judgement promotes.
   - **Candidate output is compared only as plain values, and never shares an
     input object with the other side** (OMNI-46/47). `sis/canonical.py`
     rebuilds output from exact builtins before every `==` — differential,
@@ -700,7 +711,8 @@ touch the code a rule is about. History (what changed when) belongs in
     target list is itself a config key: "name the config as a target, then
     rewrite the spend cap" is inert only because `classify` checks the guardrail
     list first. Asserted in `tests/test_config.py`.
-- **The one write path into `specs/` is human-approved** (`sis/contract_author.py`,
+- **The one write path into `specs/` is human-approved** (bar one sensor
+  column, below) (`sis/contract_author.py`,
   OMNI-21/26): a spec drafts into `runtime/contract_staging/` (loop-writable, no
   gate reads it), and `promote()` raises `RequiresHumanApproval` with no
   override. **What is promoted is what was reviewed** (OMNI-68): staging writes
@@ -712,6 +724,11 @@ touch the code a rule is about. History (what changed when) belongs in
   domain laws. A discrimination check runs the drafted exam against a null
   implementation before a human sees it, so an exam that asserts nothing is
   flagged rather than silently approved.
+  The exception (OMNI-325, `docs/SENSOR_ADOPTION.md`): with
+  `policy.sensor_adoption: auto_new_approved` (host-only), `sis/adoption.py`
+  promotes a staged change that is exactly one new input column from an
+  approved source, re-checked from disk by `sis/fixture_columns.py`, and
+  removes it again after a failed judgement. Anything else stops at a human.
 - Branches: `feature/*` → `develop` → `main`. Never push to `develop`/`main` directly
   (see workflow below).
 - Secrets: `secrets.local.yml` (gitignored) locally; AWS Secrets Manager in cloud

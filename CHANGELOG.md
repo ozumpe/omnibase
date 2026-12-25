@@ -26,6 +26,12 @@ release renames that heading to the new tag.
   approved source and page; `python -m sis.adoption settle` records the first
   holdout verdict on it and, after a failed one, restores the contract (in
   `human`, stages the restore), keeping the spent judgements.
+- OMNI-325 (story 4): a `pretest` gate before the backtest screens a forecast
+  on its training split's last 8 weeks, which the proposer's prompt and
+  workbench no longer show; a rejection there spends no holdout judgement.
+  Skipped, hiding nothing, when the held-out episodes show a series the
+  split lacks (so not for `ca_price_wholesale`, whose fixture shows the LA
+  spot price).
 
 - OMNI-321: `scripts/aws_scheduled_run.py run --discovery` runs the worklist,
   research, text signals and the scout after a clean loop exit, keeping their

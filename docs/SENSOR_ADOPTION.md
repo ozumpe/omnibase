@@ -20,6 +20,13 @@ Built so far (both modules FORBIDDEN):
   live contract less the column), keeping the spent judgements in the
   lineage. In `human` the revert is staged for you to promote.
 
+- Story 4: the `pretest` gate (`sis/pretest.py`) screens a candidate on the
+  training split's last 8 weeks, which the proposer is not shown, before a
+  held-out judgement is spent. It does not screen `ca_price_wholesale` today:
+  its held-out fixture shows the licensed LA spot price, which the split
+  lacks, so the tail could not judge a model that reads it. The same goes
+  for a private sensor column.
+
 Two differences from the flow below, both open for later:
 - The column is written to `specs/` and then judged, rather than judged
   from staging (step 4): judging a staged fixture needs the gauntlet to read

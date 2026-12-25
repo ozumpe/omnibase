@@ -61,7 +61,7 @@ HISTORY_DIR = RUNTIME_DIR / "history"
 # acceptance gate's name before OMNI-17; ``tampering`` and ``timeout`` are
 # not here, since they can happen at any gate (see :func:`judged_holdout`).
 BEFORE_BACKTEST = frozenset({"ast", "noop", "mypy", "interface", "acceptance",
-                             "pytest", "invariant"})
+                             "pytest", "invariant", "pretest"})
 
 # What follows a backtest pass: the gates after it in a profile, and every
 # judgement made of a candidate that passed the gauntlet (the policy check,

@@ -39,7 +39,7 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
-from sis import config, llm, workbench
+from sis import config, llm, pretest, workbench
 from sis.backtest import TrainingSplit
 from sis.contract import Contract, FeatureContract, OptimizationContract, default_contract
 from sis.paths import PROJECT_ROOT
@@ -303,8 +303,11 @@ def _build_prompt(current_source: str, spec: FeatureContract,
                      f"{oracle}\n")
     if spec.backtests:
         parts.append(_backtest_bar(spec))
-    if spec.training is not None:
-        parts.append(_training_section(spec.training))
+    split = pretest.shown(spec)
+    if split is not None:
+        # Less the pretest gate's validation tail when it screens (OMNI-325):
+        # the tail's answers stay out of sample.
+        parts.append(_training_section(split))
     parts.append(
         f"\nThe current module, which fails a gate (fix it):\n\n{current_source}\n"
         if current_source.strip() else "\nThere is no module yet: write it from scratch.\n")

@@ -29,7 +29,7 @@ gauntlet → canary → human merge → promote/rollback → log → circuit bre
 
 ## Architecture in one screen
 - CEO/CTO/PM + SWE/QA/DevOps/Designer are Ray actors; `Workspace` and `SelfModel` hold shared state.
-- Actors coordinate through artifacts (Confluence, Jira, Git), not in-memory chat.
+- Actors coordinate through artifacts (Confluence, Jira, Git).
 - External systems sit behind ports in `sis/ports.py`, in-memory by default, real ones in `sis/adapters_real.py` (`SIS_ADAPTERS=real`): Document Store, Work Tracker, Version Control, Cloud, Telemetry, Notifier (SNS), Sensor.
 - **LLMs** go through the `sis/llm.py` port: any provider with an adapter (`anthropic`, `gemini`, `openai`-compatible), chosen per role (`proposer.*`, `reviewer.*`); a model without a price row in `sis/cost.py` is refused (OMNI-275).
 - **Sensor:** a `Reading` has a unit, `event_time` and `known_at`; every read names its `TimeAxis`. A replay never shows a value before its `known_at`.
@@ -37,9 +37,9 @@ gauntlet → canary → human merge → promote/rollback → log → circuit bre
 - `EIASensor` captures EIA's bulk file into an append-only trace (`scripts/capture_sensor.py`, `runtime/sensor_traces/eia.jsonl`).
 - `sis/events.py` derives a weekly refinery-outage flag from PADD 5 utilisation into `runtime/sensor_traces/events.jsonl` (OMNI-227); training splits may show it as context (`--events`), no gate reads it.
 - **The LA spot price is licensed** (Thomson Reuters via EIA): model it, never redistribute it. Fixtures that need it are private (`specs/<name>/private/`, gitignored, sha256 in `private.json`).
-- A forecasting contract may have a training split (`specs/<name>/training.json`, OMNI-205): public history known before its first held-out question. The proposer sees it; the backtest gate reads it only to fit a shock threshold (OMNI-320).
+- A forecasting contract may have a training split (`specs/<name>/training.json`, OMNI-205): public history known before its first held-out question. The proposer sees it less the pretest gate's 8-week tail (OMNI-325); the backtest gate fits a shock threshold on it (OMNI-320).
 - Scenarios (`specs/scenarios.py`) are seeded and can only refute a candidate, never promote one (D4).
-- Prediction error and skill against climatology are computed and reported by `sis/prediction_error.py`, which acts on nothing. Each capture appends the scored weeks to the episodic store (`sis/error_series.py`). Phase B's two triggers are decided in `sis/model_error.py` and start cycles only with `--loop-trigger model-error`.
+- `sis/prediction_error.py` reports prediction error and skill against climatology, acting on nothing. Each capture appends the scored weeks to the episodic store (`sis/error_series.py`). Phase B's two triggers are decided in `sis/model_error.py` and start cycles only with `--loop-trigger model-error`.
 - Episodic store (`sis/episodic.py`) records every cycle: spec → diff → verdict → outcome. Backends: jsonl (default), duckdb, none.
 
 ## Hard rules
@@ -49,22 +49,22 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A Serve replica never runs its candidate.** It forwards to a sandbox worker. `--canary serve` stays refused with any non-stub proposer until a human lifts it (OMNI-49).
 - **The contract picks the gates** (`Contract.gate_profile()`):
   - Class 1 (make it faster): syntax → no-op → mypy → interface → acceptance → invariants → backtest → differential + paired benchmark.
-  - Class 2 (build a feature): syntax → mypy → interface → acceptance → invariants → backtest → optional SLO.
-- **The benchmark decides on total cost over five short runs on fresh workers** (OMNI-223). No input is timed twice. Timed batches run no per-call Python. Each worker gets its own CPU. Before touching it, read the benchmark section of `docs/ENGINE_RULES.md`.
+  - Class 2 (a feature): syntax → mypy → interface → acceptance → invariants → pretest → backtest → optional SLO.
+- **The benchmark decides on total cost over five short runs on fresh workers** (OMNI-223). No input is timed twice. Timed batches run no per-call Python. Each worker gets its own CPU. Read `docs/ENGINE_RULES.md` first.
 - **A forecast must beat its baseline on held-out history** (`BacktestSkill`), and a retrain must also beat the merged model it replaces (OMNI-237). A rejection shows neither error.
 - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`, D5). Spent: the next cycle is refused before spend, as a neutral stop that pages.
-- **Rotation takes only fresh weeks** (`build_fixture.py --rotate`, OMNI-225): weeks after the held-out set become the new one, the old set joins the training split, one human promotion.
+- **Rotation takes only fresh weeks** (`build_fixture.py --rotate`, OMNI-225); the old held-out set joins the training split.
 - **A forecasting proposer may run code on its training split only** (`sis/workbench.py`, OMNI-206): docker only, never the held-out fixture, bounded by `proposer.workbench_*`.
 - **Output is compared as plain values**, and each side gets its own copy of the input (`sis/canonical.py`).
 - **The exam is read-only to the candidate.** Exam files are hashed and checked after every gate, and a gate needs a positive verdict token, not just exit 0.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder, scenarios, prediction error, scoring, holdout budget, futility stop, brakes, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pins, and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, pretest, scenarios, prediction error, scoring, holdout budget, futility stop, brakes, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pins, and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.
-- **The only write path into `specs/` is human-approved** (`sis/contract_author.py`, `promote` with a reviewed digest). Automating it is OMNI-215.
+- **Only a human writes `specs/`** (`sis/contract_author.py` `promote`, reviewed digest), bar one sensor column under `policy.sensor_adoption: auto_new_approved` (OMNI-325).
 - **The loop never merges, unless the host sets `policy.feature_promotion: ai`** (OMNI-132, env/CLI only). `merge_pr()` raises in every adapter; `merge_feature_pr` merges a reviewed, verified loop PR into develop only, never `main`. Promotion follows only an *observed* merge (`DevOps.observe_merge`).
 - **Brakes:** hard spend cap, cost per accepted improvement, circuit breaker.
   - Their logic is FORBIDDEN (`sis/brakes.py`); the CEO actor holding their state is STRICT; only a human sets `brakes.*`.
