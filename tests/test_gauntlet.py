@@ -739,6 +739,7 @@ def test_the_harness_runs_through_the_bounded_reader(
                           env={"HOME": str(tmp_path)})
     result = gauntlet._run_harness(ctx, ["-c", "pass"], "sis-worker-x")  # type: ignore[arg-type]
     assert result.stdout == "ok"
+    assert "pass" not in seen["cmd"], "a script is no argument: Linux caps one (OMNI-344)"
     assert seen["cwd"] == tmp_path / gauntlet._HARNESS
     assert seen["timeout"] == gauntlet._timeout_seconds()
 
