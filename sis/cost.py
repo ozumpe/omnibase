@@ -11,16 +11,18 @@ from __future__ import annotations
 from typing import Any
 
 # model id -> (input $/1M, output $/1M). Verified against published rates
-# 2026-07-25; the Claude 5 family's rows on 2026-10-27. Where a model has more
+# 2026-07-25; the Claude 5 family's rows on 2026-10-27, Opus 5.6's on
+# 2026-12-25. Where a model has more
 # than one rate, the higher is used so the spend cap never *under*-counts:
 # Sonnet 5's standard rate rather than its intro price, Haiku 5.5's rate for
 # prompts over 100K tokens. Gemini rows checked 2026-12-18 against Google's
 # paid tier: 3.1 Pro at its rate for prompts over 200K tokens, 3.8 Flash at
-# its rate from 2027-01-01. Gemini's cache reads bill ~0.05x of input, so the
-# 0.1x below over-counts them slightly.
+# its rate from 2027-01-01. Cache reads on Gemini and on Opus 5.5 / 5.6 bill
+# ~0.05x of input, so the 0.1x below over-counts them slightly.
 PRICING: dict[str, tuple[float, float]] = {
     "claude-fable-5-1": (10.0, 50.0),
     "claude-fable-5": (10.0, 50.0),
+    "claude-opus-5-6": (4.0, 20.0),
     "claude-opus-5-5": (4.0, 20.0),
     "claude-opus-5": (5.0, 25.0),
     "claude-opus-4-8": (5.0, 25.0),
@@ -81,7 +83,7 @@ def cost_usd(
     *,
     cache_creation_tokens: int = 0,
     cache_read_tokens: int = 0,
-    model: str = "claude-opus-4-8",
+    model: str = "claude-opus-5-6",
 ) -> float:
     """Dollar cost of one request given its token counts."""
     in_price, out_price = price(model)
@@ -89,7 +91,7 @@ def cost_usd(
     return billed_input / 1_000_000 * in_price + output_tokens / 1_000_000 * out_price
 
 
-def cost_from_usage(usage: Any, model: str = "claude-opus-4-8") -> float:
+def cost_from_usage(usage: Any, model: str = "claude-opus-5-6") -> float:
     """Dollar cost from an Anthropic ``message.usage`` object (duck-typed)."""
     return cost_usd(
         int(getattr(usage, "input_tokens", 0) or 0),

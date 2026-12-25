@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-343: the default Anthropic model is `claude-opus-5-6` ($4 / $20 per
+  MTok, was `claude-opus-4-8` at $5 / $25) for the proposer, the agent's
+  review, the sensor researcher and text signals. It needs an organization
+  without zero data retention. The review's token limit is 8000 (was 4000),
+  since thinking counts toward it and this model always thinks.
+  `discovery.search_model` stays on Haiku 4.5.
 - OMNI-341: the weekly AWS run can build `ca_price_wholesale_dist` (Phase C).
   It is a forecaster for the model-error trigger (after the twin, which stays
   the default); a stochastic predictor is scored by the median of its
