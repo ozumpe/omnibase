@@ -303,7 +303,8 @@ def _build_prompt(current_source: str, spec: FeatureContract,
         laws = "\n".join(f"- {inv.name}: `{inv.check}` must hold for every input "
                          f"`{inv.strategy}` generates" for inv in spec.invariants)
         parts.append(f"Domain laws, checked on generated inputs:\n{laws}\n")
-    if (spec.invariants or spec.skill is not None) and spec.oracle_path is not None:
+    if (spec.invariants or spec.skill is not None or spec.bounds
+            or spec.shocks is not None) and spec.oracle_path is not None:
         oracle = (PROJECT_ROOT / spec.oracle_path).read_text(encoding="utf-8")
         parts.append(f"\nThe module that defines those laws, inputs and baselines:\n\n"
                      f"{oracle}\n")
@@ -389,9 +390,12 @@ def _sampled_bar(spec: FeatureContract) -> str:
             "in the module above says a known input explains it, so getting those "
             "weeks right matters most.")
     if spec.bounds:
-        names = ", ".join(f"`{bound.name}`" for bound in spec.bounds)
-        lines.append(f"- the scenario bounds {names} defined in the module above must "
-                     "hold for your samples.")
+        rules = "; ".join(
+            f"`{bound.name}` ({', '.join(b.describe() for b in bound.bounds)})"
+            for bound in spec.bounds
+        )
+        lines.append(f"- the scenario bounds defined in the module above must hold for "
+                     f"your samples: {rules}.")
     lines.append("A rejection names the rule that failed, never a recorded value or by "
                  "how much it was missed.")
     return "\n".join(lines) + "\n"

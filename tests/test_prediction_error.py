@@ -638,10 +638,12 @@ def test_ask_in_sandbox_records_predictor_worker_failures_but_reraises_harness_f
 # --- a sampled predictor (Phase C): each week asked once per seed, median scored ------
 
 def test_sample_seeds_are_distinct_reproducible_and_differ_by_week() -> None:
-    week = datetime.datetime(2022, 9, 26, tzinfo=datetime.UTC)
+    week = datetime.datetime(2022, 9, 26, 4, tzinfo=datetime.UTC)
+    eastern = week.astimezone(datetime.timezone(datetime.timedelta(hours=-4)))
     seeds = prediction_error.sample_seeds(week, 32)
     assert len(set(seeds)) == 32 and all(0 <= s < 2**31 for s in seeds)
     assert prediction_error.sample_seeds(week, 32) == seeds
+    assert prediction_error.sample_seeds(eastern, 32) == seeds
     assert prediction_error.sample_seeds(week + datetime.timedelta(weeks=1), 32) != seeds
 
 
@@ -676,3 +678,50 @@ def test_a_sampled_predictor_is_asked_with_each_seed_in_the_sandbox() -> None:
                            "    return _point(state) +")
     mixed = prediction_error.ask_in_sandbox(flaky, "predict_next_week", asked, samples=8)
     assert [isinstance(a, BaseException) for a in mixed] == [False, True, False]
+
+
+def test_sampled_fallback_uses_per_call_timeout_and_skips_rest_of_failed_week(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sis import sandbox_worker
+
+    asked = prediction_error.questions(*_readings())[:3]
+    bad_seed = prediction_error.sample_seeds(asked[1].week, 4)[0]
+    timeouts: list[float] = []
+    single_calls: list[int] = []
+
+    class FakeWorker:
+        def __init__(self, source: str, entry: str, *, call_timeout_s: float = 120.0) -> None:
+            del source, entry
+            timeouts.append(call_timeout_s)
+
+        def start(self) -> FakeWorker:
+            return self
+
+        def __enter__(self) -> FakeWorker:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+        def call(self, batch: list[list[Any]]) -> Any:
+            if len(batch) > 1:
+                raise sandbox_worker.WorkerError("timed out", harness=False)
+            seed = int(batch[0][1])
+            single_calls.append(seed)
+            if seed == bad_seed:
+                raise sandbox_worker.WorkerError("hung draw", harness=False)
+            from types import SimpleNamespace
+
+            return SimpleNamespace(results=(SimpleNamespace(ok=True, value=4.0, error=None),))
+
+    monkeypatch.setattr(sandbox_worker, "SandboxWorker", FakeWorker)
+    out = prediction_error.ask_in_sandbox("def f(s, seed): return 4.0", "f", asked,
+                                          timeout_s=15.0, samples=4)
+    assert out[0] == 4.0 and isinstance(out[1], sandbox_worker.WorkerError) and out[2] == 4.0
+    assert timeouts[0] == 60.0 and all(t == 15.0 for t in timeouts[1:])
+    # 4 draws for week 0, 1 failed draw for week 1 (3 skipped), 4 draws for week 2.
+    assert len(single_calls) == 9

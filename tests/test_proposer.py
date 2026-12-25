@@ -217,7 +217,7 @@ def test_a_sampled_contract_is_told_its_distributional_bar() -> None:
     assert "10% below that of the baseline `persistence_samples`" in prompt
     assert "central 50%, 90% intervals" in prompt and "3 standard errors" in prompt
     assert "`shock_context`" in prompt and "counts 3 times" in prompt
-    assert "`supply_shock`" in prompt
+    assert "`supply_shock` (median(after) > median(before))" in prompt
     assert "within 15% of the recorded value" not in prompt
     assert "mean absolute error" not in prompt.split("held out", 1)[1].split("Training", 1)[0]
     assert "private/" not in prompt
