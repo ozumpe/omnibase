@@ -61,6 +61,12 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     "sis/sandbox_worker.py",
     "sis/sandbox_worker_main.py",
     "sis/develop_platform.py",
+    # What those two judge with (OMNI-202, L74): the canary's verdict and its
+    # percentiles, and where the exam's files are. A judge is only as strong
+    # as the weakest module its verdict comes from.
+    "sis/canary.py",
+    "sis/metrics.py",
+    "sis/paths.py",
     # The agent's own review of a finished feature (OMNI-131): a loop able to
     # edit its reviewer could approve itself, or drop the rules it applies.
     "sis/review.py",

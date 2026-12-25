@@ -666,7 +666,10 @@ touch the code a rule is about. History (what changed when) belongs in
     what its refusals mean (`sis/verdict.py`, OMNI-208), its output
     canonicaliser (`sis/canonical.py`), the hot-deploy sandbox
     worker (`sis/sandbox_worker.py`, `sis/sandbox_worker_main.py`), what `develop`'s
-    blue serves (`sis/develop_platform.py`, OMNI-133), the agent's own review
+    blue serves (`sis/develop_platform.py`, OMNI-133), what those judges decide
+    with (`sis/canary.py`, `sis/metrics.py`, `sis/paths.py`, OMNI-202; a test
+    fails when a judge's verdict comes to rest on a module that is not
+    FORBIDDEN), the agent's own review
     (`sis/review.py`, OMNI-131), who may merge a verified feature into
     `develop` (`sis/promotion.py`, OMNI-132), the contract layer (`sis/contract.py`, `sis/backtest.py`, `sis/invariant.py`,
     `sis/slo.py`, `sis/clock.py`), the ports with the `Sensor` and the shape

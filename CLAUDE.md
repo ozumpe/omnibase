@@ -60,7 +60,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, pretest, scenarios, prediction error, scoring, holdout budget, futility stop, brakes, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pins, and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, canary and metrics, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, pretest, scenarios, prediction error, scoring, holdout budget, futility stop, brakes, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pins, and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.

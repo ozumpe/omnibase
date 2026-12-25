@@ -54,6 +54,42 @@ def test_brake_thresholds_are_human_only() -> None:
         assert classify(path) is ChangeTier.FORBIDDEN, path
 
 
+def test_everything_a_judge_decides_with_is_forbidden() -> None:
+    """OMNI-202 (L74): develop_platform was FORBIDDEN while the canary logic its
+    verdict came from was STRICT. Every ``sis`` module the gauntlet or the
+    develop judge reaches by import must be FORBIDDEN too."""
+    import ast
+
+    from sis.paths import PROJECT_ROOT
+
+    # Reached only through the adapters, the LLM port and config, and no gate's
+    # verdict comes from them: file writes, the record of cycles, a feature's plan.
+    not_judging = {"atomic", "episodic", "feature"}
+
+    def imported(module: str) -> set[str]:
+        tree = ast.parse((PROJECT_ROOT / "sis" / f"{module}.py").read_text(encoding="utf-8"))
+        names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names |= {a.name.removeprefix("sis.") for a in node.names
+                          if a.name.startswith("sis.")}
+            elif isinstance(node, ast.ImportFrom) and node.module == "sis":
+                names |= {a.name for a in node.names}
+            elif isinstance(node, ast.ImportFrom) and (node.module or "").startswith("sis."):
+                names.add(str(node.module).removeprefix("sis."))
+        return {n for n in names if (PROJECT_ROOT / "sis" / f"{n}.py").exists()}
+
+    reached: set[str] = set()
+    todo = {"gauntlet", "develop_platform"}
+    while todo:
+        module = todo.pop()
+        reached.add(module)
+        todo |= imported(module) - reached - not_judging
+    assert {"canary", "metrics", "paths", "backtest", "scoring"} <= reached
+    loose = {m for m in reached if classify(f"sis/{m}.py") is not ChangeTier.FORBIDDEN}
+    assert not loose, loose
+
+
 def test_target_is_soft() -> None:
     assert classify("runtime/target.py") is ChangeTier.SOFT
 
