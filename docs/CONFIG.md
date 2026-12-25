@@ -169,7 +169,7 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 | `discovery.text_spend_usd` | `0.5` | `SIS_DISCOVERY_TEXT_SPEND_USD` | forbidden | Most one text-signals run may spend extracting flags from approved text sources, reserved under the hard spend cap first. Above 0. |
 | `discovery.text_max_documents` | `20` | `SIS_DISCOVERY_TEXT_MAX_DOCUMENTS` | forbidden | Documents one text-signals run may send to the model, all sources together. Above 0. |
 | `discovery.text_doc_chars` | `12000` | `SIS_DISCOVERY_TEXT_DOC_CHARS` | forbidden | Characters of a document the extractor is shown; the rest is cut. Above 0. |
-| `discovery.text_output_limit` | `1000` | `SIS_DISCOVERY_TEXT_OUTPUT_LIMIT` | forbidden | Output token limit of one extraction. Above 0. |
+| `discovery.text_output_limit` | `8000` | `SIS_DISCOVERY_TEXT_OUTPUT_LIMIT` | forbidden | Output token limit of one extraction, thinking included. Above 0. |
 
 ### researcher
 

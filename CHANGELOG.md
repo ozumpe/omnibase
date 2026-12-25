@@ -13,16 +13,6 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
-- OMNI-249 (L57): the scheduled run's AWS keys no longer need a shell on the
-  box or the right to launch one. The base stack gains two SSM documents:
-  one launches the box from a release tag, none older than the base stack's
-  (one box, one size, one encrypted 40 GB `gp3` disk), the other runs a
-  named step of the box's own release. The runner policy allows only those.
-  The driver keeps the old way until the policy is swapped
-  (`docs/AWS_RUN.md`, "Moving to the locked-down keys").
-- OMNI-344 (H23): the backtest gate can judge `ca_price_wholesale_dist`. Its
-  script was longer than Linux allows for one command-line argument, so the
-  gate never started; harness scripts now go in on standard input.
 - OMNI-202 (L74): `sis/canary.py`, `sis/metrics.py`, `sis/paths.py` and
   `sis/loadgen.py` are FORBIDDEN, like the judges that decide with them; a
   test walks what all FORBIDDEN code imports.
@@ -39,8 +29,8 @@ release renames that heading to the new tag.
   inconclusive verdict applies to `ca_price_wholesale_dist`, which used to call
   it a rejection. A retrain must beat the merged model at the same
   confidence, an inconclusive one is tried again, and a merged model that is
-  itself inconclusive is only replaced by one that beats it. The worst miss is recorded as `worst_miss` in the private
-  episodic log only.
+  itself inconclusive is only replaced by one that beats it. The worst miss is
+  recorded as `worst_miss` in the private episodic log only.
 - OMNI-226: a new `embedded_data` gate refuses a forecast that carries more
   than 100 numbers in its literals (`proposer.embedded_numbers_max`). Each
   cycle says how many held-out weeks are after the proposing model's training
@@ -48,6 +38,36 @@ release renames that heading to the new tag.
   judges on those alone. For Claude Opus 5.6 that is 0 of 354 today, so the
   default is `warn`. Docker tests check that neither a gate nor the workbench
   can open a connection.
+
+## v0.12.0 — 2026-12-25
+
+First Phase C release (epic OMNI-311), cut before the 2026-12-25 AWS run.
+New: stochastic contracts are judged on CRPS, calibration and shock-weighted
+weeks (OMNI-314, 315, 320), and the first one, `ca_price_wholesale_dist`
+(OMNI-316), can be built and judged on the weekly AWS run (OMNI-341,
+OMNI-344). Sensor discovery (OMNI-321) has a worklist, a web researcher, a
+scout, text flags and an adoption step (OMNI-322..326); discovery on the AWS
+run is off by default, and adopting a series still needs a human by default.
+The default Anthropic model is Claude Opus 5.6 (OMNI-343), with a larger
+token limit for text signals to match (OMNI-345). The scheduled run's AWS
+keys can be locked to two fixed documents (OMNI-249), which changes nothing
+until the base stack is applied and the runner policy swapped. Also: the
+post-v0.11.0 review's fixes (OMNI-288..309) and `docs/CONFIG.md`, a reference
+for every setting (OMNI-339).
+
+- OMNI-345: raise `discovery.text_output_limit` from 1000 to 8000 so
+  `claude-opus-5-6`'s always-on thinking does not truncate text-signal JSON
+  extractions (matches `review.MAX_TOKENS` and `discovery.research_turn_limit`).
+- OMNI-249 (L57): the scheduled run's AWS keys no longer need a shell on the
+  box or the right to launch one. The base stack gains two SSM documents:
+  one launches the box from a release tag, none older than the base stack's
+  (one box, one size, one encrypted 40 GB `gp3` disk), the other runs a
+  named step of the box's own release. The runner policy allows only those.
+  The driver keeps the old way until the policy is swapped
+  (`docs/AWS_RUN.md`, "Moving to the locked-down keys").
+- OMNI-344 (H23): the backtest gate can judge `ca_price_wholesale_dist`. Its
+  script was longer than Linux allows for one command-line argument, so the
+  gate never started; harness scripts now go in on standard input.
 - OMNI-342: a sandbox kill after a timeout waits until docker reports the
   container stopped, sending the kill again if needed, and warns if it
   still runs after 15 s (fixes a CI flake where the worker reported a
