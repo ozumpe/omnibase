@@ -547,8 +547,9 @@ deliberately. It deletes the secret immediately, so re-upload it
 A scheduled Claude task can do step 5 through AWS APIs only (no SSH, no SSM
 plugin), on one of two kinds of box (`--box`):
 
-- **`ephemeral`** (OMNI-169): the run builds its own box with `tofu apply` on
-  `infra/aws/box`, and destroys it afterwards on every way out.
+- **`ephemeral`** (OMNI-169): the run has its own box launched
+  ([how](#what-the-keys-can-do-omni-249)), and destroys it afterwards on every
+  way out.
 - **`stopped`** (the default, OMNI-168): a box that you built with step 1 and
   left **stopped**. The run starts it and stops it again.
 
@@ -573,7 +574,8 @@ under `timeout` with what is left, and `--limit-minutes` must cover the loop
 and that (the runner refuses less than 30 minutes for the loop). The box also
 gets the Anthropic key for search, whatever the proposer. **Before the first
 `--discovery` run, re-apply the base stack
-on your Mac** (`tofu -chdir=infra/aws apply`): the box's role gains write access
+on your Mac** (`tofu -chdir=infra/aws apply -var create_instance=false`; the
+[OMNI-249 move](#moving-to-the-locked-down-keys-omni-249) includes it): the box's role gains write access
 to `discovery/*`.
 
 **Setting up ephemeral runs (once, laptop).** Split the stack in two: the base
@@ -590,36 +592,106 @@ stays yours, the box becomes the task's.
    keeps only `infra/aws/scheduled_runner_policy.template.json`, with
    `${account_id}` where your account goes; the script fills it in from
    `--account-id` or from `aws.account_id` (quoted) in `secrets.local.yml`
-   (OMNI-273). The scheduled run itself never reads either file: it asks STS
-   for the account. The policy can
-   launch an instance only with the tags `Name=sis-first-run` and
-   `sis:created-by=scheduled-run`, only of the box's size (`m7i.xlarge`, the
-   `instance_type` default; OMNI-172), only from Canonical's images and into
-   the egress-only group, and terminate only that tagged box. It can pass the box
-   its one role and write the box stack's state under `tofu/` in the
-   artifacts bucket. It can create no role or user, and it cannot read the
-   secret itself. Canonical's Ubuntu AMIs carry the owner alias `amazon`, and
-   IAM evaluates `ec2:Owner` as that alias, so the image statement allows
-   `amazon` as well as Canonical's account id: with the account id alone,
-   the first trial's `RunInstances` was denied on the image (2026-10-25).
-   The alias is AWS's own, which no ordinary account can publish under, so
-   it admits Amazon's and Canonical's images, not anyone's. Changing the
-   instance size means changing the policy's `ec2:InstanceType` too, or the
-   launch is denied. What the keys can still reach is below.
+   (OMNI-273). The scheduled run itself never reads either file. The box needs
+   a release that has OMNI-249. Moving an
+   existing setup over is [below](#moving-to-the-locked-down-keys-omni-249).
 
-An ephemeral run downloads OpenTofu 1.10.6 and refuses it unless its sha256 is
-the one pinned in the script. It keeps the box stack's state at
+#### What the keys can do (OMNI-249)
+
+They hold no shell and can launch nothing themselves. The base stack has two
+SSM documents (`infra/aws/run_documents.tf`), and the policy lets the keys start
+those two and no other:
+
+| Document | What it does | What the caller picks |
+|---|---|---|
+| `sis-first-run-launch-box` | launches the box (`infra/aws/launch_box.py`), as the role `sis-first-run-launcher` | a release tag and the run id |
+| `sis-first-run-box-step` | runs one step on the box, as root (`infra/aws/box_step.sh`): `boot`, `start`, `tail` or `interrupt` | the step, the run id, and for `start` flags such as `--contract=roman`, in a charset without shell characters |
+
+- **Why a launch document.** IAM has no condition on user data. Whoever may call
+  `ec2:RunInstances` with the box's role can boot a machine whose user data
+  sends the secret anywhere, so closing only the shell would not have been
+  enough. The document's user data is fixed, except for the tag.
+- **One box, one size.** IAM has no condition on the number of instances
+  either, so the document asks for exactly one, refuses beside any box with the
+  Name tag, looks again after the launch and terminates its own if there are
+  two. The launcher role caps the rest: `m7i.xlarge`, one encrypted `gp3` disk
+  of at most 40 GB, Canonical's or Amazon's images, the egress-only group. A
+  different `instance_type` or `root_volume_gb` changes both on the next apply.
+  (`ec2:Owner` is `amazon` as well as Canonical's id because Canonical's Ubuntu
+  AMIs carry that alias; the first trial was denied without it, 2026-10-25.)
+- **What a step does ships with the release.** The document runs the box's own
+  `scripts/aws_scheduled_run.py box <step>`, so changing a step or adding a flag
+  needs a release, not an apply. Changing `launch_box.py`, `box_step.sh` or the
+  user data does need one.
+- **What the keys can still do:** start runs, each bounded by the run's own
+  limits (at most $10 of LLM spend); start and stop the tagged box; terminate
+  a box a scheduled run built, never one you built; read the artifacts bucket,
+  which includes the licensed private fixtures. They can't write to it.
+
+The driver uses the documents when it can see both. If it can't, because the
+base stack or the policy is older, it takes the old way (tofu on
+`infra/aws/box`, and `AWS-RunShellScript`) and says so in its first line. So
+swapping the policy is what moves a run over, and swapping it back undoes it.
+
+#### Moving to the locked-down keys (OMNI-249)
+
+Once, on the machine that holds the base stack's state, with admin
+credentials. Do steps 3 to 5 in one sitting, not just before a scheduled run.
+Before step 4 every scheduled run goes the old way.
+
+1. Merge the change to `develop` and cut a release from it. Runs are unaffected:
+   the old policy keeps the driver on the old way.
+2. Check out that release and pull its providers:
+   ```bash
+   git fetch --tags && git checkout <the release tag>
+   tofu -chdir=infra/aws init
+   ```
+3. Apply the base stack. This only adds the two documents and the launcher
+   role, and gives the box's role write access to `discovery/*` if it lacks it
+   (OMNI-321), so one apply serves both. Read the plan first: nothing may be
+   destroyed.
+   ```bash
+   tofu -chdir=infra/aws plan -var create_instance=false -out=base.tfplan
+   tofu -chdir=infra/aws apply base.tfplan
+   ```
+4. Swap the policy. The first two commands show what is attached now; note the
+   old policy's ARN, or save the inline policy's text, for the way back.
+   ```bash
+   aws iam list-attached-user-policies --user-name <the runner user>
+   aws iam list-user-policies --user-name <the runner user>
+   poetry run python scripts/runner_policy.py --account-id <account-id>
+   aws iam create-policy --policy-name sis-scheduled-runner-documents \
+     --policy-document file://infra/aws/scheduled_runner_policy.local.json
+   aws iam attach-user-policy --user-name <the runner user> \
+     --policy-arn arn:aws:iam::<account-id>:policy/sis-scheduled-runner-documents
+   aws iam detach-user-policy --user-name <the runner user> --policy-arn <the old ARN>
+   ```
+   An inline policy is removed with `aws iam delete-user-policy` instead. The
+   keys are locked down only once the old policy is gone.
+5. Make a watched run. Its first line must name the two documents, and it must
+   end with `instance destroyed: yes`:
+   ```bash
+   python scripts/aws_scheduled_run.py run --contract ca_price_wholesale --box ephemeral
+   ```
+   If it fails, attach the old policy again and detach the new one: the next
+   run goes the old way, whatever the base stack holds.
+
+#### What a run does
+
+On the old way, an ephemeral run downloads OpenTofu 1.10.6 and refuses it unless its
+sha256 is the one pinned in the script, and keeps the box stack's state at
 `s3://sis-first-run-artifacts-<account>/tofu/box.tfstate`, with S3's own lock
-beside it, so a second run cannot apply at the same time. It refuses to start
+beside it, so a second run cannot apply at the same time. Either way it refuses to start
 if any instance already carries the Name tag: it never adopts a box it did not
 build. Then it waits up to 40 minutes for the bootstrap's last line
 (`sis bootstrap complete`), and a failed bootstrap ends the run before any
-spend. `--repo-ref vX.Y.Z` picks the release the box clones (a branch needs
-`--allow-branch-ref`, OMNI-63). A `tofu destroy` that fails twice is reported
+spend. `--repo-ref vX.Y.Z` picks the release the box clones; the launch
+document takes no branch (the old way does, with `--allow-branch-ref`, OMNI-63).
+A box that can't be destroyed in two tries is reported
 as `instance destroyed: NO, take it down by hand`, and the script exits 1.
 
 On either kind of box it waits for SSM, and starts step 5c's loop in a tmux
-session `sis` with one `ssm send-command`: the environment of step 5a, then
+session `sis` with one step (`start`): the environment of step 5a, then
 the private fixtures of a contract that has them, fetched and checked as in
 step 5a (OMNI-177), then the earlier runs' episodic logs for the holdout
 budget (OMNI-207), then this week's EIA capture into the bucket's canonical
@@ -661,22 +733,18 @@ What it will not do:
   did not build** (`ephemeral`). That box may be yours, so the run is refused
   (exit 3) and nothing changes. A second loop on the box is refused too (M28).
 - **Read the run's credentials.** The box reads the Anthropic key from the
-  secret with its instance role, inside tmux, as in step 5a. Its keys could,
-  though: see below.
+  secret with its instance role, inside tmux, as in step 5a. Under the runner
+  policy the caller's keys can't reach them either
+  ([what they can do](#what-the-keys-can-do-omni-249)).
 - **Merge or close a PR, apply or destroy the base, or re-seed a target.**
   Those stay yours. The base's OpenTofu state lives on the laptop. A new
   release needs only `--repo-ref` on an ephemeral run, and step 1 on a stopped
   box.
 
-The caller's AWS keys get the runner policy (step 3 above) and
-nothing else. Everything in it is scoped to the one tagged instance, its role,
-its group and the artifacts bucket, apart from the read-only describes.
-`ssm:SendCommand` with `AWS-RunShellScript` is a root shell on a box that can
-read the run's secret, and so is launching a box with that role: whoever holds
-these keys can read the Anthropic, GitHub and Atlassian credentials. Narrowing
-them to the runner's own steps is L57 (OMNI-249). Until then keep the keys
-scoped to these grants, and do not add `ec2:ModifyInstanceAttribute`, which could rewrite a
-box's user data. Nobody watches a scheduled run as it happens: the
+The caller's AWS keys get the runner policy (step 3 above) and nothing else.
+Add nothing to it: `ec2:RunInstances`, `ec2:ModifyInstanceAttribute` (which
+could rewrite a box's user data), `ssm:StartSession`, or `ssm:SendCommand` with
+any other document would each give back a way to the run's secret. Nobody watches a scheduled run as it happens: the
 pager ([step 3](#3-confirm-the-pager-laptop--dont-click-the-link)) and the
 brakes (spend cap, breaker, max cycles, time limit) do, and every PR still
 waits for your merge.

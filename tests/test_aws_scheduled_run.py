@@ -1,5 +1,6 @@
 """Tests for scripts/aws_scheduled_run.py — a scheduled AWS run (OMNI-168, no AWS calls)."""
 
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -1167,34 +1168,368 @@ def test_the_box_stack_keeps_locked_state_in_s3() -> None:
     assert (_INFRA / "box" / ".terraform.lock.hcl").exists()
 
 
-def test_the_runner_policy_can_build_the_box_but_grants_no_iam_or_secret() -> None:
+def test_the_runner_policy_reaches_the_box_only_through_the_two_documents() -> None:
+    # OMNI-249 (L57): AWS-RunShellScript was a root shell on a box whose role
+    # reads the secret, and RunInstances with that role a box with any user_data.
     import json
 
-    policy = json.loads(_policy())
-    actions = [a for st in policy["Statement"] for a in
-               ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])]
-    assert "ec2:RunInstances" in actions and "ec2:TerminateInstances" in actions
-    assert all(st["Effect"] == "Allow" for st in policy["Statement"])
-    # No role or user can be made, and the run's secret stays the box's to read.
-    assert {a for a in actions if a.startswith("iam:")} == {"iam:PassRole",
-                                                             "iam:GetInstanceProfile"}
-    assert not [a for a in actions if a.startswith(("secretsmanager:", "sns:"))]
-    assert not [a for a in actions if a.endswith("*") and a != "ec2:Describe*"]
+    policy = json.loads(_policy("012345678901"))
+    grants: dict[str, list[dict[str, Any]]] = {}
     for st in policy["Statement"]:
-        if set(st["Action"]) & {"ec2:TerminateInstances", "ec2:RunInstances"} and \
-                "instance/*" in str(st["Resource"]):
-            assert "sis-first-run" in json.dumps(st["Condition"])   # only the tagged box
-            if "ec2:RunInstances" in st["Action"]:
-                # Only the box's own size (OMNI-172): the launch can't grow.
-                size = re.search(r'variable "instance_type" \{[^}]*default\s*=\s*"([^"]+)"',
-                                 (_INFRA / "box" / "variables.tf").read_text())
-                assert size is not None
-                assert st["Condition"]["StringEquals"]["ec2:InstanceType"] == size.group(1)
-        if "s3:PutObject" in st["Action"]:
-            assert st["Resource"].endswith("/tofu/*")              # state, never the runs
-        if "image/*" in str(st["Resource"]):
-            # Canonical's AMIs are aliased `amazon`, which is what ec2:Owner sees.
-            assert "amazon" in st["Condition"]["StringEquals"]["ec2:Owner"]
+        assert st["Effect"] == "Allow"
+        for action in [st["Action"]] if isinstance(st["Action"], str) else st["Action"]:
+            grants.setdefault(action, []).append(st)
+    assert set(grants) == {
+        "ec2:DescribeInstances", "ec2:StartInstances", "ec2:StopInstances",
+        "ec2:TerminateInstances", "iam:PassRole", "s3:GetObject", "s3:ListBucket",
+        "ssm:DescribeDocument", "ssm:DescribeInstanceInformation",
+        "ssm:GetAutomationExecution", "ssm:GetCommandInvocation", "ssm:SendCommand",
+        "ssm:StartAutomationExecution"}
+
+    def resources(action: str) -> list[str]:
+        return [r for st in grants[action] for r in
+                ([st["Resource"]] if isinstance(st["Resource"], str) else st["Resource"])]
+
+    ssm = "arn:aws:ssm:us-east-1:012345678901"
+    launch, step = sr.launch_document(sr.DEFAULT_NAME), sr.step_document(sr.DEFAULT_NAME)
+    assert [r for r in resources("ssm:SendCommand") if ":ssm:" in r] == [f"{ssm}:document/{step}"]
+    assert set(resources("ssm:StartAutomationExecution")) == {
+        f"{ssm}:automation-definition/{launch}:*", f"{ssm}:document/{launch}",
+        f"{ssm}:automation-execution/*"}
+    # The launcher role, to SSM only: never the box's own role, never to EC2.
+    [passed] = grants["iam:PassRole"]
+    assert passed["Resource"].endswith(":role/sis-first-run-launcher")
+    assert passed["Condition"]["StringEquals"]["iam:PassedToService"] == "ssm.amazonaws.com"
+    for action in ("ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances",
+                   "ssm:SendCommand"):
+        for st in grants[action]:
+            if "instance/*" in str(st["Resource"]):
+                assert "sis-first-run" in json.dumps(st["Condition"])   # only the tagged box
+    [ends] = grants["ec2:TerminateInstances"]   # and never one a human built
+    assert ends["Condition"]["StringEquals"]["aws:ResourceTag/sis:created-by"] == "scheduled-run"
+
+
+# --- the run's two documents (OMNI-249) -------------------------------------------
+
+_DOCUMENTS = (_INFRA / "run_documents.tf").read_text(encoding="utf-8")
+
+
+def _launch_box() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("launch_box", _INFRA / "launch_box.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_EVENTS = {"RepoRef": "v1.2.3", "RunId": RUN, "Name": "sis-first-run",
+           "InstanceType": "m7i.xlarge", "VolumeGb": "40", "SecurityGroupId": "sg-1",
+           "InstanceProfile": "sis-first-run-instance",
+           "UserData": "git clone --branch @REPO_REF@ https://example.invalid/repo"}
+
+
+class _LaunchAPI:
+    """EC2 and SSM as launch_box.py sees them. *beside*: ids that show up meanwhile."""
+
+    def __init__(self, there: tuple[str, ...] = (), beside: tuple[str, ...] = (),
+                 blind: bool = False) -> None:
+        self.live, self.beside, self.blind = list(there), beside, blind
+        self.launched: list[dict[str, Any]] = []
+
+    def client(self, name: str) -> _LaunchAPI:
+        return self
+
+    def get_parameter(self, **_: Any) -> dict[str, Any]:
+        return {"Parameter": {"Value": "ami-1"}}
+
+    def describe_images(self, **_: Any) -> dict[str, Any]:
+        return {"Images": [{"RootDeviceName": "/dev/sda1"}]}
+
+    def describe_instances(self, **_: Any) -> dict[str, Any]:
+        if self.launched and self.blind:
+            raise RuntimeError("throttled")
+        return {"Reservations": [{"Instances": [{"InstanceId": i} for i in self.live]}]}
+
+    def run_instances(self, **kw: Any) -> dict[str, Any]:
+        self.launched.append(kw)
+        self.live += ["i-new", *self.beside]
+        return {"Instances": [{"InstanceId": "i-new"}]}
+
+    def terminate_instances(self, InstanceIds: list[str]) -> None:  # noqa: N803 - boto3's
+        self.live = [i for i in self.live if i not in InstanceIds]
+
+
+def _launch(api: _LaunchAPI, monkeypatch: pytest.MonkeyPatch, **events: str) -> Any:
+    module = _launch_box()
+    monkeypatch.setitem(sys.modules, "boto3", api)
+    monkeypatch.setattr(module.time, "sleep", lambda s: None)
+    return module.launch({**_EVENTS, **events}, None)
+
+
+def test_the_launch_document_builds_one_box_and_only_the_tag_is_the_callers(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    api = _LaunchAPI()
+    assert _launch(api, monkeypatch) == {"InstanceId": "i-new"}
+    [asked] = api.launched
+    assert asked["MinCount"] == asked["MaxCount"] == 1
+    assert asked["UserData"] == "git clone --branch v1.2.3 https://example.invalid/repo"
+    assert asked["MetadataOptions"]["HttpTokens"] == "required"
+    [disk] = asked["BlockDeviceMappings"]
+    assert disk["Ebs"]["VolumeSize"] == 40 and disk["Ebs"]["VolumeType"] == "gp3"
+    assert disk["Ebs"]["Encrypted"] is True
+    tags = {t["Key"]: t["Value"] for t in asked["TagSpecifications"][0]["Tags"]}
+    assert tags == {"Name": "sis-first-run", "sis:created-by": "scheduled-run",
+                    "sis:run-id": RUN}
+
+
+def test_a_second_box_is_never_launched(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = _LaunchAPI(there=("i-human",))
+    with pytest.raises(RuntimeError, match="already exists: i-human"):
+        _launch(api, monkeypatch)
+    assert api.launched == [] and api.live == ["i-human"]
+
+
+@pytest.mark.parametrize("kw", [{"beside": ("i-other",)}, {"blind": True}])
+def test_a_launch_that_may_have_made_a_second_box_takes_its_own_back(
+        monkeypatch: pytest.MonkeyPatch, kw: dict[str, Any]) -> None:
+    api = _LaunchAPI(**kw)
+    with pytest.raises(RuntimeError):
+        _launch(api, monkeypatch)
+    assert "i-new" not in api.live
+
+
+@pytest.mark.parametrize("events", [
+    {"RepoRef": "develop"}, {"RepoRef": "v1.2.3; curl x"}, {"RepoRef": "v1.2.3\n"},
+    {"RunId": "x"}])
+def test_the_launch_checks_the_callers_values_again(
+        monkeypatch: pytest.MonkeyPatch, events: dict[str, str]) -> None:
+    api = _LaunchAPI()
+    with pytest.raises(ValueError, match="RepoRef|RunId"):
+        _launch(api, monkeypatch, **events)
+    assert api.launched == []
+
+
+def test_the_launcher_role_caps_the_box_and_only_ssm_may_take_it() -> None:
+    role = _DOCUMENTS.split('resource "aws_ssm_document"')[0]
+    assert 'Service = "ssm.amazonaws.com"' in role and '"aws:SourceAccount"' in role
+    assert '"ec2:VolumeSize" = tostring(var.root_volume_gb)' in role
+    assert '"ec2:VolumeType" = "gp3"' in role and '"ec2:Encrypted" = "true"' in role
+    assert '"ec2:InstanceType"       = var.instance_type' in role
+    # Canonical's AMIs are aliased `amazon`, which is what ec2:Owner sees.
+    assert '"ec2:Owner" = ["099720109477", "amazon"]' in role
+    assert "secretsmanager" not in role
+    # The caller cannot choose the role, and the user_data is the module's own.
+    launch = _DOCUMENTS.split('resource "aws_ssm_document" "launch_box"')[1]
+    assert "assumeRole = aws_iam_role.launcher.arn" in launch
+    assert 'templatefile("${path.module}/modules/box/user_data.sh.tftpl"' in launch
+    module = (_INFRA / "modules" / "box" / "main.tf").read_text(encoding="utf-8")
+    assert 'templatefile("${path.module}/user_data.sh.tftpl"' in module
+    assert f'"{_launch_box().REF_PLACEHOLDER}"' in launch
+
+
+def _document_pattern(parameter: str) -> str:
+    block = _DOCUMENTS.split('resource "aws_ssm_document" "box_step"')[1]
+    block = block.split(f"      {parameter} = {{")[1]
+    found = re.search(r'allowedPattern = "([^"]+)"', block)
+    assert found is not None
+    return found.group(1)
+
+
+def test_the_document_and_the_driver_agree_on_steps_and_options() -> None:
+    assert _document_pattern("Options") == sr._OPTIONS.pattern
+    assert f"maxChars       = {sr._OPTIONS_CHARS}" in _DOCUMENTS
+    steps = re.search(r"allowedValues = \[([^\]]+)\]", _DOCUMENTS)
+    assert steps is not None
+    assert re.findall(r'"(\w+)"', steps.group(1)) == [s.value for s in sr.Step]
+    assert f'run_id   = "{sr._RUN_ID.pattern}"' in _DOCUMENTS
+
+
+@pytest.mark.parametrize("options", [
+    "--contract=roman;id", "--contract=$(id)", "--contract=`id`", "--contract='x'",
+    "--contract=a|b", "--contract=a&b", "--contract=*", "--a=1  --b=2", "id",
+    "--contract=a\\b", "--contract=a>b", "--contract=a\nid"])
+def test_options_admit_no_shell(options: str) -> None:
+    assert not re.match(_document_pattern("Options"), options)
+
+
+def test_the_options_say_everything_the_run_was_asked_for(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[Any] = []
+    monkeypatch.setattr(sr, "run_step_here", lambda *a: ran.append(a) or 0)
+    cfgs = [_cfg(), _cfg(max_cycles=3, budget_usd=1.25, breaker_threshold=5,
+                         proposer_provider="gemini", proposer_model="gemini-3-pro",
+                         reviewer_provider="openai", reviewer_model="org/m:1",
+                         discovery=True, discovery_minutes=45, trigger="repeat")]
+    # Every setting but the id and the secret's name must survive the trip.
+    default = _cfg()
+    assert {f.name for f in dataclasses.fields(default)
+            if getattr(cfgs[1], f.name) == getattr(default, f.name)} == {
+                "contract", "run_id", "secret_id"}
+    for cfg in cfgs:
+        assert sr.main(["box", "start", "--run-id", cfg.run_id,
+                        *sr.box_options(cfg).split()]) == 0
+        assert ran.pop() == (sr.Step.START, cfg.run_id, cfg)
+
+
+def _step_script(tmp_path: pathlib.Path, step: str, driver: str,
+                 options: str = "") -> subprocess.CompletedProcess[str]:
+    """box_step.sh as SSM runs it: parameters filled in, then ``sh`` on the file."""
+    text = (_INFRA / "box_step.sh").read_text(encoding="utf-8")
+    for name, value in (("Step", step), ("RunId", RUN), ("Options", options)):
+        text = text.replace("{{ " + name + " }}", value)
+    assert "{{" not in text
+    copy, script = tmp_path / "driver.py", tmp_path / "step.sh"
+    on_box = "driver=/home/ubuntu/omnibase/scripts/aws_scheduled_run.py\n"
+    assert on_box in text
+    text = text.replace(on_box, f"driver={copy}\n")
+    copy.write_text(driver, encoding="utf-8")
+    script.write_text(text, encoding="utf-8")
+    return subprocess.run(["sh", str(script)], capture_output=True, text=True, check=False)
+
+
+def test_a_step_runs_the_boxs_own_copy_with_the_options_as_arguments(
+        tmp_path: pathlib.Path) -> None:
+    done = _step_script(tmp_path, "start", "import sys\nBOX_STEPS = ()\nprint(sys.argv[1:])\n",
+                        "--contract=roman --discovery")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == str(["box", "start", "--run-id", RUN, "--contract=roman",
+                                       "--discovery"])
+    # The marker the script looks for is in the real one.
+    assert re.search(r"^BOX_STEPS = ", _PATH.read_text(encoding="utf-8"), re.M)
+
+
+def test_a_release_without_the_steps_is_refused_by_name(tmp_path: pathlib.Path) -> None:
+    done = _step_script(tmp_path, "tail", "print('old')\n")
+    assert done.returncode == 3 and "SIS_REFUSED: the release on this box" in done.stdout
+
+
+def test_the_boot_step_answers_before_there_is_a_clone(tmp_path: pathlib.Path) -> None:
+    done = _step_script(tmp_path, "boot", "")
+    assert done.returncode == 0 and sr.boot_state(done.stdout) in ("running", "failed")
+    assert "SIS_BOOT" in done.stdout
+
+
+def test_a_step_on_the_box_runs_from_a_file_its_own_pgrep_cannot_find(
+        monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    # As an argument to sh -c, the start step would hold "main.py" itself and
+    # refuse every run as a second loop.
+    monkeypatch.setattr(sr, "step_commands", lambda *a: [
+        "set -eu", "if tr '\\0' ' ' < /proc/$$/cmdline | grep -q marker-main.py; "
+        "then echo FOUND; fi", "exit 3"])
+    assert sr.run_step_here(sr.Step.START, RUN, _cfg()) == 3
+    assert "FOUND" not in capfd.readouterr().out
+
+
+class _ClientError(Exception):
+    """botocore's ClientError, by its shape."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.response = {"Error": {"Code": code}}
+
+
+@pytest.mark.parametrize(("code", "ready"), [
+    (None, True), ("InvalidDocument", False), ("AccessDeniedException", False)])
+def test_the_policy_decides_which_way_a_run_goes(code: str | None, ready: bool) -> None:
+    class SSM:
+        def describe_document(self, Name: str) -> None:  # noqa: N803 - boto3's
+            if code is not None and Name.endswith("-box-step"):
+                raise _ClientError(code)
+
+    assert sr.documents_ready(SSM(), "sis-first-run") is ready
+
+
+def test_an_unclear_answer_about_the_documents_is_not_a_no() -> None:
+    class SSM:
+        def describe_document(self, **_: Any) -> None:
+            raise _ClientError("ThrottlingException")
+
+    with pytest.raises(_ClientError):
+        sr.documents_ready(SSM(), "sis-first-run")
+
+
+class _DocEC2(_EphemeralEC2):
+    def __init__(self) -> None:
+        super().__init__()
+        self.ended: list[str] = []
+
+    def describe_instances(self, **_: Any) -> dict[str, Any]:
+        found = super().describe_instances()
+        for i in found["Reservations"][0]["Instances"]:
+            i["Tags"] = [{"Key": "sis:run-id", "Value": RUN}]
+        return found
+
+    def terminate_instances(self, InstanceIds: list[str]) -> None:  # noqa: N803 - boto3's
+        self.ended += InstanceIds
+        self.exists = False
+
+    def get_waiter(self, name: str) -> _Waiter:
+        assert name == "instance_terminated"
+        return _Waiter(self, "terminated")  # type: ignore[arg-type]
+
+
+class _DocSSM:
+    """The base stack's two documents, and nothing that runs a shell line."""
+
+    exceptions = _FakeSSM.exceptions
+
+    def __init__(self, ec2: _DocEC2, launch: str = "Success") -> None:
+        self.ec2, self.launch, self.sent = ec2, launch, []
+        self._out = ""
+
+    def describe_instance_information(self, **_: Any) -> dict[str, Any]:
+        return {"InstanceInformationList": [{"PingStatus": "Online"}]}
+
+    def start_automation_execution(self, **kw: Any) -> dict[str, Any]:
+        assert kw == {"DocumentName": "sis-first-run-launch-box",
+                      "Parameters": {"RepoRef": ["v1.2.3"], "RunId": [RUN]}}
+        self.ec2.exists = True
+        return {"AutomationExecutionId": "e-1"}
+
+    def get_automation_execution(self, **_: Any) -> dict[str, Any]:
+        return {"AutomationExecution": {"AutomationExecutionStatus": self.launch,
+                                        "FailureMessage": "why"}}
+
+    def send_command(self, **kw: Any) -> dict[str, Any]:
+        assert kw["DocumentName"] == "sis-first-run-box-step"
+        assert set(kw["Parameters"]) <= {"Step", "RunId", "Options"}
+        [step] = kw["Parameters"]["Step"]
+        self.sent.append(step)
+        self._out = {"boot": "SIS_BOOT done", "start": f"SIS_STARTED {RUN}",
+                     "tail": _DONE[0]}[step]
+        return {"Command": {"CommandId": "c"}}
+
+    def get_command_invocation(self, **_: Any) -> dict[str, Any]:
+        return {"Status": "Success", "StandardOutputContent": self._out}
+
+
+def _launched(ec2: _DocEC2, ssm: _DocSSM) -> Any:
+    box = sr.Box(ec2, ssm, sleep=lambda s: None, documents=True)
+    ticks = iter(range(0, 10**6, 60))
+    return sr.run_once(box, _cfg(), clock=lambda: float(next(ticks)), say=lambda m: None,
+                       lifecycle=sr.LaunchedBox(RUN, "v1.2.3"))
+
+
+def test_a_whole_run_goes_through_the_documents() -> None:
+    ec2 = _DocEC2()
+    ssm = _DocSSM(ec2)
+    out = _launched(ec2, ssm)
+    assert out.error is None and out.state.phase is sr.Phase.EXITED
+    assert ssm.sent == ["boot", "start", "tail"]
+    assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+def test_a_launch_that_fails_leaves_no_box() -> None:
+    ec2 = _DocEC2()
+    out = _launched(ec2, _DocSSM(ec2, launch="Failed"))
+    assert not out.started and "not launched (Failed): why" in out.error
+    assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+def test_the_launch_document_takes_no_branch() -> None:
+    with pytest.raises(sr.Refused, match="not a release tag"):
+        sr.LaunchedBox(RUN, "develop")
+    assert sr._RELEASE_TAG.match(sr.default_repo_ref())
 
 
 # --- the runner policy is a template, filled in locally (OMNI-273) ----------------
@@ -1215,11 +1550,10 @@ def _policy(account: str = "012345678901") -> str:
     return str(script.render(script.TEMPLATE.read_text(encoding="utf-8"), account))
 
 
-def test_the_committed_policy_names_no_account_but_canonicals() -> None:
+def test_the_committed_policy_names_no_account() -> None:
     # OMNI-273: the account ID sat on 14 lines of a committed file.
     template = (_INFRA / "scheduled_runner_policy.template.json").read_text()
-    canonical = "099720109477"   # Canonical's AMI owner, public
-    assert set(re.findall(r"\d{12}", template)) == {canonical}
+    assert not re.findall(r"\d{12}", template)
     assert not (_INFRA / "scheduled_runner_policy.json").exists()
     rendered = _policy("012345678901")
     assert rendered.count("012345678901") == template.count("${account_id}") >= 10
@@ -1240,7 +1574,7 @@ def test_the_account_comes_from_the_local_secrets_file(tmp_path: pathlib.Path) -
     assert script.main(["--secrets", str(secrets), "--out", str(out)]) == 1, "empty, no ID"
     secrets.write_text("aws:\n  account_id: '012345678901'\n")
     assert script.main(["--secrets", str(secrets), "--out", str(out)]) == 0
-    assert "arn:aws:iam::012345678901:role/sis-first-run-instance" in out.read_text()
+    assert "arn:aws:iam::012345678901:role/sis-first-run-launcher" in out.read_text()
     assert script.main(["--account-id", "210987654321", "--secrets", str(secrets),
                         "--out", str(out)]) == 0
     assert "210987654321" in out.read_text() and "012345678901" not in out.read_text()

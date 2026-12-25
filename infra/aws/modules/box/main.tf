@@ -38,28 +38,22 @@ resource "aws_instance" "sis" {
     encrypted   = true
   }
 
-  # Six lines on purpose; the real bootstrap lives in the repo where it is
-  # versioned and reviewed (scripts/aws_bootstrap.sh).
+  # Short on purpose; the real bootstrap lives in the repo where it is
+  # versioned and reviewed (scripts/aws_bootstrap.sh). A file, because the
+  # base stack's launch document builds a box from the same text (OMNI-249).
   #
-  # DPkg::Lock::Timeout is not a nicety: Ubuntu's cloud images run
+  # DPkg::Lock::Timeout in it is not a nicety: Ubuntu's cloud images run
   # unattended-upgrades on the apt-daily timer at boot, which is exactly when
   # user_data runs. Without it, apt loses the race, `set -e` aborts, and the
   # box comes up with no repo and a truncated log — the classic user_data
   # failure. Waiting is the whole fix; apt >= 2.1.10 (24.04 ships 2.7) honours
   # this for its own locks as well as dpkg's.
-  user_data = <<-EOT
-    #!/bin/bash
-    set -euo pipefail
-    exec > /var/log/sis-bootstrap.log 2>&1
-    apt-get -o DPkg::Lock::Timeout=600 update
-    apt-get -o DPkg::Lock::Timeout=600 install -y git
-    git clone --branch ${var.repo_ref} ${var.repo_url} /home/ubuntu/omnibase
-    chown -R ubuntu:ubuntu /home/ubuntu/omnibase
-    echo 'export SIS_NOTIFY_SNS_TOPIC_ARN=${var.alerts_topic_arn}' > /etc/profile.d/sis-run.sh
-    echo 'export ARTIFACTS_BUCKET=${var.artifacts_bucket}' >> /etc/profile.d/sis-run.sh
-    echo 'export SIS_ARTIFACTS_BUCKET=${var.artifacts_bucket}' >> /etc/profile.d/sis-run.sh
-    bash /home/ubuntu/omnibase/scripts/aws_bootstrap.sh
-  EOT
+  user_data = templatefile("${path.module}/user_data.sh.tftpl", {
+    repo_ref         = var.repo_ref
+    repo_url         = var.repo_url
+    alerts_topic_arn = var.alerts_topic_arn
+    artifacts_bucket = var.artifacts_bucket
+  })
 
   # A new repo_ref (every release bumps its default) must build a new box from
   # the new tag. Without this, a changed user_data only stops and starts the

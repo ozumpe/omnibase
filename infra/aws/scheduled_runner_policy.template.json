@@ -2,124 +2,92 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ReadEC2ForTofuAndTheDriver",
+      "Sid": "SeeTheRunBox",
       "Effect": "Allow",
-      "Action": "ec2:Describe*",
+      "Action": "ec2:DescribeInstances",
       "Resource": "*"
     },
     {
-      "Sid": "LaunchOnlyTheTaggedRunBox",
+      "Sid": "LaunchOnlyThroughTheDocument",
       "Effect": "Allow",
-      "Action": ["ec2:RunInstances"],
-      "Resource": "arn:aws:ec2:us-east-1:${account_id}:instance/*",
-      "Condition": {
-        "StringEquals": {
-          "aws:RequestTag/Name": "sis-first-run",
-          "aws:RequestTag/sis:created-by": "scheduled-run",
-          "ec2:InstanceType": "m7i.xlarge"
-        }
-      }
-    },
-    {
-      "Sid": "LaunchFromCanonicalUbuntuOnly",
-      "Effect": "Allow",
-      "Action": ["ec2:RunInstances"],
-      "Resource": "arn:aws:ec2:us-east-1::image/*",
-      "Condition": {"StringEquals": {"ec2:Owner": ["099720109477", "amazon"]}}
-    },
-    {
-      "Sid": "LaunchIntoTheEgressOnlyGroup",
-      "Effect": "Allow",
-      "Action": ["ec2:RunInstances"],
-      "Resource": "arn:aws:ec2:us-east-1:${account_id}:security-group/*",
-      "Condition": {"StringEquals": {"aws:ResourceTag/Name": "sis-first-run-egress-only"}}
-    },
-    {
-      "Sid": "LaunchSideResources",
-      "Effect": "Allow",
-      "Action": ["ec2:RunInstances"],
+      "Action": "ssm:StartAutomationExecution",
       "Resource": [
-        "arn:aws:ec2:us-east-1:${account_id}:subnet/*",
-        "arn:aws:ec2:us-east-1:${account_id}:network-interface/*",
-        "arn:aws:ec2:us-east-1:${account_id}:volume/*"
+        "arn:aws:ssm:us-east-1:${account_id}:automation-definition/sis-first-run-launch-box:*",
+        "arn:aws:ssm:us-east-1:${account_id}:document/sis-first-run-launch-box",
+        "arn:aws:ssm:us-east-1:${account_id}:automation-execution/*"
       ]
     },
     {
-      "Sid": "TagOnlyAtLaunch",
+      "Sid": "LetTheDocumentUseItsLauncherRole",
       "Effect": "Allow",
-      "Action": ["ec2:CreateTags"],
-      "Resource": [
-        "arn:aws:ec2:us-east-1:${account_id}:instance/*",
-        "arn:aws:ec2:us-east-1:${account_id}:volume/*"
-      ],
-      "Condition": {"StringEquals": {"ec2:CreateAction": "RunInstances"}}
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::${account_id}:role/sis-first-run-launcher",
+      "Condition": {"StringEquals": {"iam:PassedToService": "ssm.amazonaws.com"}}
     },
     {
-      "Sid": "StartStopTerminateOnlyTheRunBox",
+      "Sid": "StartAndStopOnlyTheRunBox",
       "Effect": "Allow",
-      "Action": ["ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances"],
+      "Action": ["ec2:StartInstances", "ec2:StopInstances"],
       "Resource": "arn:aws:ec2:us-east-1:${account_id}:instance/*",
       "Condition": {"StringEquals": {"aws:ResourceTag/Name": "sis-first-run"}}
     },
     {
-      "Sid": "GiveTheBoxItsRole",
+      "Sid": "TerminateOnlyAScheduledRunsBox",
       "Effect": "Allow",
-      "Action": "iam:PassRole",
-      "Resource": "arn:aws:iam::${account_id}:role/sis-first-run-instance",
-      "Condition": {"StringEquals": {"iam:PassedToService": "ec2.amazonaws.com"}}
+      "Action": "ec2:TerminateInstances",
+      "Resource": "arn:aws:ec2:us-east-1:${account_id}:instance/*",
+      "Condition": {
+        "StringEquals": {
+          "aws:ResourceTag/Name": "sis-first-run",
+          "aws:ResourceTag/sis:created-by": "scheduled-run"
+        }
+      }
     },
     {
-      "Sid": "ReadTheBoxProfile",
-      "Effect": "Allow",
-      "Action": "iam:GetInstanceProfile",
-      "Resource": "arn:aws:iam::${account_id}:instance-profile/sis-first-run-instance"
-    },
-    {
-      "Sid": "FindTheUbuntuAMI",
-      "Effect": "Allow",
-      "Action": ["ssm:GetParameter", "ssm:GetParameters"],
-      "Resource": "arn:aws:ssm:us-east-1::parameter/aws/service/canonical/*"
-    },
-    {
-      "Sid": "RunShellOnlyOnTheRunBox",
+      "Sid": "StepsOnlyOnTheRunBox",
       "Effect": "Allow",
       "Action": "ssm:SendCommand",
       "Resource": "arn:aws:ec2:us-east-1:${account_id}:instance/*",
       "Condition": {"StringEquals": {"ssm:resourceTag/Name": "sis-first-run"}}
     },
     {
-      "Sid": "OnlyTheRunShellScriptDocument",
+      "Sid": "OnlyTheBoxStepDocument",
       "Effect": "Allow",
       "Action": "ssm:SendCommand",
-      "Resource": "arn:aws:ssm:us-east-1::document/AWS-RunShellScript"
+      "Resource": "arn:aws:ssm:us-east-1:${account_id}:document/sis-first-run-box-step"
     },
     {
-      "Sid": "ReadCommandResultsAndAgentState",
+      "Sid": "SeeWhetherTheDocumentsAreThere",
       "Effect": "Allow",
-      "Action": [
-        "ssm:GetCommandInvocation",
-        "ssm:ListCommandInvocations",
-        "ssm:DescribeInstanceInformation"
-      ],
+      "Action": "ssm:DescribeDocument",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:${account_id}:document/sis-first-run-launch-box",
+        "arn:aws:ssm:us-east-1:${account_id}:document/sis-first-run-box-step"
+      ]
+    },
+    {
+      "Sid": "ReadTheLaunchsResult",
+      "Effect": "Allow",
+      "Action": "ssm:GetAutomationExecution",
+      "Resource": "arn:aws:ssm:us-east-1:${account_id}:automation-execution/*"
+    },
+    {
+      "Sid": "ReadStepResultsAndAgentState",
+      "Effect": "Allow",
+      "Action": ["ssm:GetCommandInvocation", "ssm:DescribeInstanceInformation"],
       "Resource": "*"
     },
     {
       "Sid": "ListRunArtifacts",
       "Effect": "Allow",
-      "Action": ["s3:ListBucket"],
+      "Action": "s3:ListBucket",
       "Resource": "arn:aws:s3:::sis-first-run-artifacts-${account_id}"
     },
     {
       "Sid": "ReadRunArtifactObjects",
       "Effect": "Allow",
-      "Action": ["s3:GetObject"],
+      "Action": "s3:GetObject",
       "Resource": "arn:aws:s3:::sis-first-run-artifacts-${account_id}/*"
-    },
-    {
-      "Sid": "WriteOnlyTheBoxStackStateAndLock",
-      "Effect": "Allow",
-      "Action": ["s3:PutObject", "s3:DeleteObject"],
-      "Resource": "arn:aws:s3:::sis-first-run-artifacts-${account_id}/tofu/*"
     }
   ]
 }

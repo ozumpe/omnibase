@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-249 (L57): the scheduled run's AWS keys no longer need a shell on the
+  box or the right to launch one. The base stack gains two SSM documents:
+  one launches the box from a release tag (one box, one size, one encrypted
+  40 GB `gp3` disk), the other runs a named step of the box's own release. The
+  runner policy allows only those. The driver keeps the old way until the
+  policy is swapped (`docs/AWS_RUN.md`, "Moving to the locked-down keys").
 - OMNI-342: a sandbox kill after a timeout waits until docker reports the
   container stopped, sending the kill again if needed, and warns if it
   still runs after 15 s (fixes a CI flake where the worker reported a
