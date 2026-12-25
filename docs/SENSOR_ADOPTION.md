@@ -1,4 +1,4 @@
-# Sensor adoption (OMNI-325): design, being built
+# Sensor adoption (OMNI-325): design, built
 
 Built so far (both modules FORBIDDEN):
 - Story 1: the column step and its check (`sis/fixture_columns.py`), and the
@@ -26,6 +26,12 @@ Built so far (both modules FORBIDDEN):
   its held-out fixture shows the licensed LA spot price, which the split
   lacks, so the tail could not judge a model that reads it. The same goes
   for a private sensor column.
+- Story 5: `tests/test_adoption_end_to_end.py` plants a driver and a decoy
+  in synthetic data; the decoy is adopted first, loses its judgement in the
+  real backtest gate and comes out; the driver is adopted and stays; the two
+  verdicts use two judgements of one shared budget. The scout's ranking is
+  tested on its own (`tests/test_scout.py`), so this test starts from its
+  candidates.
 
 Two differences from the flow below, both open for later:
 - The column is written to `specs/` and then judged, rather than judged

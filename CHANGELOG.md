@@ -32,6 +32,8 @@ release renames that heading to the new tag.
   Skipped, hiding nothing, when the held-out episodes show a series the
   split lacks (so not for `ca_price_wholesale`, whose fixture shows the LA
   spot price).
+- OMNI-325 (story 5): an end-to-end test on synthetic data adopts a planted
+  driver and takes a decoy out again, judged by the real backtest gate.
 
 - OMNI-321: `scripts/aws_scheduled_run.py run --discovery` runs the worklist,
   research, text signals and the scout after a clean loop exit, keeping their
