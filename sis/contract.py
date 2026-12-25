@@ -39,6 +39,7 @@ from sis.backtest import (
     Backtest,
     BacktestSkill,
     ShockWeighting,
+    TailBudget,
     TrainingSplit,
     check_sampled_runs,
     check_skill,
@@ -484,6 +485,7 @@ class OptimizationContract:
             self.skill, self.backtests, contract=self.name, has_oracle=True,
             min_holdout=(MIN_STOCHASTIC_HOLDOUT
                          if self.determinism is Determinism.STOCHASTIC else 1),
+            stochastic=self.determinism is Determinism.STOCHASTIC,
         )
         check_holdout_budget(self.holdout_budget, contract=self.name)
         check_stochastic(self, contract=self.name)
@@ -646,6 +648,7 @@ class FeatureContract:
             has_oracle=self.oracle_path is not None,
             min_holdout=(MIN_STOCHASTIC_HOLDOUT
                          if self.determinism is Determinism.STOCHASTIC else 1),
+            stochastic=self.determinism is Determinism.STOCHASTIC,
         )
         check_training(self.training, self.backtests, contract=self.name)
         check_shocks(self.shocks, self, contract=self.name)
@@ -773,11 +776,12 @@ CA_PRICE_PERSISTENCE = FeatureContract(
 
 # The first gated omnitrack contract (OMNI-163): next week's California retail
 # price from the wholesale price, stocks and the season, and it must beat
-# persistence. Every held-out week from 2020 is an episode. Each must be within
-# 15%, a sanity bound only: both persistence and the spike's model miss the
-# autumn-2022 jump by about 12%, so no per-week tolerance separates them. What
-# does is the skill check, a mean absolute error at least 10% below
-# persistence's (the spike's model: 21% below, as of the fixture).
+# persistence. Every held-out week from 2020 is an episode, and no week alone is
+# a veto (OMNI-216): the mean absolute error must be at least 10% below
+# persistence's, confirmed by a paired 95% interval (the spike's model: 22%
+# below), and at most 1% of the weeks (3 of 354) may be off by more than 10%.
+# Persistence and the spike's model each have one such week, the autumn-2022
+# jump at about 12%.
 #
 # The fixture shows the licensed LA spot price, so its episodes are private
 # (``specs/ca_price_wholesale/private/``, gitignored) and git holds their
@@ -806,8 +810,9 @@ def ca_price_wholesale(index: str = CA_PRICE_WHOLESALE_INDEX) -> FeatureContract
             Invariant(name="deterministic", strategy="fuel_scenario_states",
                       check="deterministic"),
         ),
-        backtests=private_backtests(index, tolerance=0.15),
-        skill=BacktestSkill(baseline="persistence", margin=0.10),
+        backtests=private_backtests(index),
+        skill=BacktestSkill(baseline="persistence", margin=0.10, confidence=0.95,
+                            tail=TailBudget(beyond=0.10, share=0.01)),
         training=_training(CA_PRICE_WHOLESALE_TRAINING),
         # The LA spot price for Monday is known a day after the retail price
         # (scripts/build_fixture.py asks then; a test holds the two equal).

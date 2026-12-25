@@ -24,6 +24,14 @@ release renames that heading to the new tag.
   chain breaks. An existing trace still reads; its next capture starts the
   chain and seals what came before. After that, never capture into it with an
   older release.
+- OMNI-216: a forecast is judged over all held-out weeks together. For
+  `ca_price_wholesale` a paired 95% interval must confirm the 10% margin over
+  persistence, else the verdict is `backtest_inconclusive` (neutral, but it
+  uses a holdout judgement), and a tail budget (at most 1% of weeks off by
+  more than 10%) replaces the 15% tolerance on every week. The same
+  inconclusive verdict applies to `ca_price_wholesale_dist`, which used to call
+  it a rejection. The worst miss is recorded as `worst_miss` in the private
+  episodic log only.
 - OMNI-342: a sandbox kill after a timeout waits until docker reports the
   container stopped, sending the kill again if needed, and warns if it
   still runs after 15 s (fixes a CI flake where the worker reported a

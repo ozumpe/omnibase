@@ -697,6 +697,7 @@ class SWE(Role):
         # futility strike and acts on no firing (OMNI-254).
         result.setdefault("proposed", bool(paid.get("proposed")))
         result.setdefault("gauntlet_seed", paid.get("gauntlet_seed"))
+        result.setdefault("worst_miss", paid.get("worst_miss"))
         # A revision of a retrain is a retrain though the driver did not say
         # so (OMNI-295): QA must judge it against the merged model too.
         result.setdefault("retrain", bool(paid.get("retrain")))
@@ -925,6 +926,7 @@ class SWE(Role):
                 incumbent_source=replaces)
             # The fresh seed it ran with, for the private episodic log (OMNI-338).
             paid["gauntlet_seed"] = report.seed
+            paid["worst_miss"] = report.worst_miss  # likewise (OMNI-216)
 
         if not report.passed:
             judged = verdict_mod.failure_of(report)

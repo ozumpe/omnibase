@@ -175,7 +175,7 @@ def test_an_episode_seed_collision_is_stepped_past() -> None:
     assert len(set(episode_seeds([5, 5, 5], "week", "holdout"))) == 3
 
 
-# --- deterministic contracts take exactly the old path -------------------
+# --- a stochastic contract changes nothing for a deterministic one ---------
 
 _PLAN = [{"name": "2022-08-01", "split": "holdout", "compare": "within_tolerance",
           "tolerance": 0.05, "fixture": "/x/f.json", "expect": "/x/e.json"}]
@@ -186,18 +186,18 @@ _BASE: dict[str, Any] = {
 
 
 @pytest.mark.parametrize(("extra", "digest"), [
-    ({}, "0fa1307a06d79e594bc9ab67d69b638583a58abfd1bd123bae27d228a9d4495e"),
+    ({}, "39ff81b96df9300721c46c305f4ac7dd5aac7c00dc02c5d74d70a74dff1b7484"),
     ({"skill": BacktestSkill("persistence", 0.1)},
-     "f1535e0331ce87403635071125ef1501430be4356591e13380d9901f9a008cb7"),
+     "4f688ecadd9e60058528dba0c3060a3a18c55cfdfefd0bf9abe971d6d429b02b"),
     ({"skill": BacktestSkill("persistence", 0.1),
       "incumbent": {"source": "/h/i.py", "root": "/r", "worker": "w", "timeout": 30.0}},
-     "af9cb2f3ee1db6304527de2057ef55daef0effe4cd0e4ee211220fa715b8c50b"),
+     "901e294e56258c9ba01c6ed0b6933e07ed07b6d2b88324ab4083ac8d2db1237c"),
 ])
-def test_a_deterministic_script_is_byte_identical_to_before_phase_c(
+def test_a_deterministic_script_changes_only_on_purpose(
     extra: dict[str, Any], digest: str,
 ) -> None:
-    # Digests of build_script's output on develop before OMNI-313: the same
-    # script means the same verdicts.
+    # Digests of build_script's output, last changed on purpose for OMNI-216:
+    # the same script means the same verdicts.
     script = build_script(**_BASE, **extra)
     assert hashlib.sha256(script.encode()).hexdigest() == digest
 
@@ -418,6 +418,19 @@ def test_a_stochastic_merged_model_that_times_out_judges_nothing(
     assert result is not None and not result.passed
     assert result.reason.startswith("harness: the merged model"), result.reason
     assert gate_from_reason(result.reason) == "harness"
+
+
+def test_a_sampler_the_interval_cannot_confirm_is_inconclusive_not_rejected(
+    tmp_path: pathlib.Path,
+) -> None:
+    # OMNI-216: as Class 1's benchmark does. Right on six weeks and far off on
+    # two, it is better than "far" on average, and eight weeks cannot confirm it.
+    uneven = _SHARP.replace("return _R[n] +", "return _R[n] + (6.0 if n in (3, 8) else 0.0) +")
+    result = _gate(tmp_path, uneven)
+    assert result is not None and result.verdict is not None
+    assert result.verdict.gate == "backtest_inconclusive", result.reason
+    assert "WORST" not in " ".join([result.reason, *result.errors])
+    assert result.worst_miss is not None and result.worst_miss > 0.3
 
 
 def test_scoring_is_copied_into_the_exam_not_imported_from_the_repo() -> None:

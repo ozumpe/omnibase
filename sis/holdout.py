@@ -143,7 +143,7 @@ def judged_holdout(event: EpisodicEvent) -> bool:
     gate = event.reject_gate
     if gate is None:
         return False
-    if gate == "backtest" or gate in AFTER_BACKTEST:
+    if gate in ("backtest", "backtest_inconclusive") or gate in AFTER_BACKTEST:
         return True
     at = gate_named(reason)
     if gate == "harness":

@@ -34,13 +34,16 @@ KINDS: frozenset[str] = frozenset(get_args(Kind))
 # Gates whose refusal is benign, and the cycle status each is recorded under:
 # no bug filed, no breaker count, spend still recorded. "noop": nothing to
 # improve (M3). "benchmark_inconclusive": the measurement could not separate
-# the candidate from the margin (OMNI-41). "canary_inconclusive": the live
+# the candidate from the margin (OMNI-41). "backtest_inconclusive": the
+# forecast beat its baseline (or the merged model) on held-out history and the
+# paired interval could not confirm it (OMNI-216). "canary_inconclusive": the live
 # canary's paired interval could not tell (OMNI-50, M20). "review_requested":
 # the feature's own review asked for changes (OMNI-131), which the next cycle
 # revises.
 NEUTRAL_OUTCOMES: dict[str, str] = {
     "noop": "no_change",
     "benchmark_inconclusive": "inconclusive",
+    "backtest_inconclusive": "inconclusive",
     "canary_inconclusive": "inconclusive",
     "review_requested": "review_requested",
 }
@@ -192,6 +195,7 @@ def legacy_gate(reason: str | None) -> str | None:
         ("tampered:", "tampering"),
         ("interface:", "interface"),
         ("backtest failed", "backtest"),
+        ("backtest inconclusive", "backtest_inconclusive"),
         ("pretest failed", "pretest"),
         ("slo exceeded", "slo"),
         ("slo workload raised", "slo_error"),

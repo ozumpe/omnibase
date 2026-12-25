@@ -406,7 +406,25 @@ touch the code a rule is about. History (what changed when) belongs in
     may name a baseline in its oracle (persistence) and a margin, and the
     candidate's mean absolute error over the held-out episodes must be at least
     that far below the baseline's. A per-episode tolerance cannot separate the
-    two, because both miss a jump week alike. The baseline runs in the harness
+    two, because both miss a jump week alike.
+    **Accuracy is judged over all held-out episodes together, safety one strike
+    at a time** (OMNI-216). A forecast may be wrong sometimes, so with a
+    `TailBudget` no single episode is a veto: at most `share` of them (rounded
+    down) may miss by more than `beyond`, and the episode's comparator is not
+    asked. With `confidence`, `scoring.paired_comparison`'s interval must
+    confirm the margin: accept, reject, or `backtest_inconclusive` (the mean
+    clears the margin, the interval cannot confirm it), a neutral outcome
+    like the Class 1 benchmark's: no bug, no breaker count, not convergence,
+    but one holdout judgement, and it neither finishes a feature nor settles
+    an adopted column. What is certainly wrong (the tail, the margin, a better
+    merged model) is said before "inconclusive". One strike stay: the
+    interface, types, determinism, plausible output on generated states,
+    tampering, and a held-out answer that raised or is not a plain finite
+    number. The worst miss is kept as `worst_miss` in the private episodic log
+    and decides nothing; no reason, prompt, ticket or page says it (M31). The
+    pretest gate's eight weeks use the means alone. A stochastic contract
+    always uses the interval and has no tail budget: CRPS, calibration and
+    shock weighting judge its distribution. The baseline runs in the harness
     on its own copy of the arguments, and a rejection shows neither error (M31).
     Nor anything the candidate wrote on a held-out episode: its exception's
     message and class name are replaced by a fixed sentence (OMNI-236, H14).
@@ -421,8 +439,8 @@ touch the code a rule is about. History (what changed when) belongs in
     runs on a retrain, so a tie loses (OMNI-253), and QA's re-run of the
     gauntlet passes it too. Its first user is `ca_price_wholesale` (OMNI-163): next week's California
     price from the LA spot price, stocks and the season, judged on every week
-    from 2020 (each within 15%, and a mean absolute error at least 10% below
-    persistence's). Its fixture is private, so the contract is registered only
+    from 2020 (a mean absolute error at least 10% below persistence's, confirmed
+    at 95%, and at most 1% of the weeks off by more than 10%). Its fixture is private, so the contract is registered only
     once `specs/ca_price_wholesale/private.json` is promoted; a malformed one
     makes only this contract unavailable, with the reason (OMNI-176).
   - **A stochastic contract changes only the backtest's comparator** (OMNI-313,

@@ -290,10 +290,14 @@ human-approved (`sis/contract_author.py`). Paths are repo-relative.
 | Backtest | name, fixture, expect | required | Episode name, input JSON, expected-output JSON. |
 | Backtest | split | holdout | `train` may inform a proposal, `holdout` only judges. |
 | Backtest | compare | within_tolerance | Comparator name, or a scoring rule. |
-| Backtest | tolerance | 0.05 | Allowed difference. |
+| Backtest | tolerance | 0.05 | Allowed difference. Not asked of held-out episodes under a `TailBudget`. |
 | Backtest | fixture_sha256, expect_sha256 | unset | Pins a private fixture's bytes. |
 | BacktestSkill | baseline | required | Baseline predictor. |
 | BacktestSkill | margin | required | 0.10: mean error at least 10% below the baseline's. |
+| BacktestSkill | confidence | unset | 0.95: a paired interval must confirm the margin, else the verdict is inconclusive. Unset: the means decide. |
+| BacktestSkill | tail | unset | How many held-out answers may be far off (`TailBudget`). |
+| TailBudget | beyond | required | 0.10: a miss of more than 10% of the recorded value is far off. |
+| TailBudget | share | required | 0.01: at most 1% of the held-out episodes, rounded down. |
 | ShockWeighting | context | required | Oracle function saying whether a known input explains a week's move. |
 | ShockWeighting | weight | required | Weight of an explained shock week; others weigh 1. |
 | ShockWeighting | quantile | 0.9 | Move size, as a training-split quantile, that counts as a shock. |
