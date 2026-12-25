@@ -113,8 +113,10 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # from it (OMNI-35): a loop able to edit either could choose its own exam.
     "sis/replay.py",
     "sis/fixture_builder.py",
-    # One new input column for a held-out fixture, and its check (OMNI-325).
+    # One new input column for a held-out fixture, its check, and the step
+    # that picks and stages it (OMNI-325).
     "sis/fixture_columns.py",
+    "sis/adoption.py",
     # Which discovered data sources a human approved, and the check that a
     # source's licence still reads as approved (OMNI-323). A loop able to edit
     # it could approve its own inputs. The approved list itself is

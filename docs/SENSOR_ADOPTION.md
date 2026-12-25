@@ -1,8 +1,15 @@
 # Sensor adoption (OMNI-325): design, being built
 
-Built so far: story 1's column step and check (`sis/fixture_columns.py`,
-FORBIDDEN) and the budget carried over through
-`specs/<contract>/holdout_lineage.json` (`sis/holdout.py`).
+Built so far (both modules FORBIDDEN):
+- Story 1: the column step and its check (`sis/fixture_columns.py`), and the
+  budget carried over through `specs/<contract>/holdout_lineage.json`
+  (`sis/holdout.py`).
+- Story 2: `python -m sis.adoption stage --contract NAME` picks a candidate,
+  adds it to the fixture (and the training split unless the source is
+  private or licensed), checks the whole change and stages it; a human
+  promotes it with `python -m sis.contract_author promote`. `reject` and
+  `adopted` record the outcome in `runtime/discovery/adoptions.jsonl`, keyed
+  by the held-out weeks, so a rejected series is not tried again on them.
 
 Sensor discovery 4. Steps 1 to 3 and 5 (OMNI-322, 323, 324, 326) find weeks
 the twin can't explain, propose sources, check their licences, capture them

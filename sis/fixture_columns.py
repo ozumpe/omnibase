@@ -36,6 +36,7 @@ Pure: no I/O. Guardrail code (POLICY-FORBIDDEN): it writes the exam's inputs.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Any
@@ -130,25 +131,30 @@ def only_new_column(old: Mapping[str, str], new: Mapping[str, str], series: str,
                 or len(before["args"]) != len(after["args"]):
             raise FixtureRefused(f"{path}: the question changed")
         for was, now in zip(before["args"], after["args"], strict=True):
-            if {k: v for k, v in was.items() if k not in ("readings", "absent")} != \
-                    {k: v for k, v in now.items() if k not in ("readings", "absent")}:
-                raise FixtureRefused(f"{path}: the episode's as_of or another field changed")
-            for key in ("readings", "absent"):
-                if any(r.get("series") == series for r in was[key]):
-                    raise FixtureRefused(f"{path}: {series} was an input already")
-                if [r for r in now[key] if r.get("series") != series] != was[key]:
-                    raise FixtureRefused(f"{path}: an existing {key[:-1]} changed")
-            at = parse_event_time(str(now["as_of"]), where="as_of")
-            column = [r for r in now["readings"] if r.get("series") == series]
-            gone = [a for a in now["absent"] if a.get("series") == series]
-            for record in [*column, *gone]:
-                if parse_event_time(str(record["known_at"]), where="known_at") > at:
-                    raise FixtureRefused(f"{path}: a {series} value known after the "
-                                         "episode's as_of")
-            _through_the_door(column, gone, rules, path)
-            added += len(column)
+            added += _state_added(path, was, now, series, rules)
     if not added:
         raise FixtureRefused(f"{series}: no episode shows a value of it")
+
+
+def _state_added(path: str, was: Mapping[str, Any], now: Mapping[str, Any], series: str,
+                 rules: SourceRules) -> int:
+    """How many readings of *series* one state gained; refuses any other change."""
+    if {k: v for k, v in was.items() if k not in ("readings", "absent")} != \
+            {k: v for k, v in now.items() if k not in ("readings", "absent")}:
+        raise FixtureRefused(f"{path}: the episode's as_of or another field changed")
+    for key in ("readings", "absent"):
+        if any(r.get("series") == series for r in was.get(key, ())):
+            raise FixtureRefused(f"{path}: {series} was an input already")
+        if [r for r in now.get(key, ()) if r.get("series") != series] != list(was.get(key, ())):
+            raise FixtureRefused(f"{path}: an existing {key[:-1]} changed")
+    at = parse_event_time(str(now["as_of"]), where="as_of")
+    column = [r for r in now.get("readings", ()) if r.get("series") == series]
+    gone = [a for a in now.get("absent", ()) if a.get("series") == series]
+    for record in [*column, *gone]:
+        if parse_event_time(str(record["known_at"]), where="known_at") > at:
+            raise FixtureRefused(f"{path}: a {series} value known after the episode's as_of")
+    _through_the_door(column, gone, rules, path)
+    return len(column)
 
 
 def _through_the_door(readings: Sequence[Mapping[str, Any]],
@@ -176,6 +182,100 @@ def refuse_public_licensed(series: str, rules: SourceRules, *, private: bool) ->
                              "git-tracked fixture or training split")
 
 
+# --- the whole contract: index, training split and lineage --------------------
+
+PRIVATE_INDEX = "private.json"
+TRAINING = "training.json"
+
+
+def _episode_file(path: str) -> bool:
+    return path.endswith(("_fixture.json", "_expect.json"))
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _add_to_training(text: str, series: str, readings: Sequence[Reading],
+                     absent: Sequence[Absent]) -> str:
+    data = json.loads(text)
+    wrapped = add_column({"args": [data["state"]]}, series, readings, absent)
+    return _dump({**data, "state": json.loads(wrapped)["args"][0]})
+
+
+def _reindexed(text: str, new: Mapping[str, str]) -> str:
+    data = json.loads(text)
+    episodes = [{**e, "fixture_sha256": _sha(new[e["fixture"]])} for e in data["episodes"]]
+    return _dump({**data, "episodes": episodes})
+
+
+def add_column_to_contract(files: Mapping[str, str], series: str,
+                           readings: Sequence[Reading], absent: Sequence[Absent],
+                           rules: SourceRules, *, current_digest: str,
+                           training: bool = True) -> dict[str, str]:
+    """A contract's files with *series* added as one input column. Pure.
+
+    *files* maps paths relative to ``specs/<contract>/`` to their text: every
+    episode file, and ``private.json``, ``training.json`` and
+    ``holdout_lineage.json`` where the contract has them. *current_digest* is
+    the held-out fixture's digest now (:func:`sis.holdout.fixture_digest`).
+    The column goes into every fixture, into the training split when
+    *training* is set and the series may be git-tracked, and a private
+    index's digests follow the new fixtures. The result is checked with
+    :func:`check_contract_change` before it is returned.
+    """
+    readings, absent = list(readings), list(absent)
+    new = dict(files)
+    for path, text in files.items():
+        if path.endswith("_fixture.json"):
+            new[path] = add_column(json.loads(text), series, readings, absent)
+    if PRIVATE_INDEX in files:
+        new[PRIVATE_INDEX] = _reindexed(files[PRIVATE_INDEX], new)
+    if TRAINING in files and training and series not in rules.licensed:
+        new[TRAINING] = _add_to_training(files[TRAINING], series, readings, absent)
+    carried = read_lineage(files[LINEAGE_FILE]) if LINEAGE_FILE in files else frozenset()
+    new[LINEAGE_FILE] = lineage_after(current_digest, carried)
+    check_contract_change(files, new, series, rules, current_digest=current_digest)
+    return new
+
+
+def check_contract_change(old: Mapping[str, str], new: Mapping[str, str], series: str,
+                          rules: SourceRules, *, current_digest: str) -> None:
+    """Refuse unless *new* is the contract *old* plus the input *series*. Pure.
+
+    The episode files differ only by the column (:func:`only_new_column`); a
+    private index only by the fixtures' new digests; the training split is
+    the same or gains the column alone, and never a licensed one; the lineage
+    lists the fixture being replaced and every digest it carried; nothing
+    else differs.
+    """
+    if set(new) != set(old) | {LINEAGE_FILE}:
+        raise FixtureRefused(f"the contract's files differ: {sorted(set(new) ^ set(old))[:3]}")
+    episodes = sorted(p for p in old if _episode_file(p))
+    for path in episodes:
+        refuse_public_licensed(series, rules, private=path.startswith("private/"))
+    only_new_column({p: old[p] for p in episodes}, {p: new[p] for p in episodes}, series, rules)
+    for path in sorted(old):
+        if _episode_file(path) or path == LINEAGE_FILE:
+            continue
+        if path == PRIVATE_INDEX:
+            if json.loads(new[path]) != json.loads(_reindexed(old[path], new)):
+                raise FixtureRefused(f"{path}: more than the fixtures' digests changed")
+        elif path == TRAINING and old[path] != new[path]:
+            refuse_public_licensed(series, rules, private=False)
+            before, after = json.loads(old[path]), json.loads(new[path])
+            if {k: v for k, v in before.items() if k != "state"} != \
+                    {k: v for k, v in after.items() if k != "state"}:
+                raise FixtureRefused(f"{path}: more than the training state changed")
+            _state_added(path, before["state"], after["state"], series, rules)
+        elif old[path] != new[path]:
+            raise FixtureRefused(f"{path}: changed, and only the new column may change")
+    carried = read_lineage(old[LINEAGE_FILE]) if LINEAGE_FILE in old else frozenset()
+    if read_lineage(new[LINEAGE_FILE]) != {current_digest, *carried}:
+        raise FixtureRefused(f"{LINEAGE_FILE}: must list the replaced fixture and what it "
+                             "carried, and nothing else")
+
+
 def lineage_after(current: str, carried: Iterable[str] = ()) -> str:
     """``holdout_lineage.json`` once a fixture with digest *current* is replaced
     by one with the same held-out weeks: its judgements, and those it carried,
@@ -194,5 +294,6 @@ def read_lineage(text: str) -> frozenset[str]:
     return frozenset(data["digests"])
 
 
-__all__ = ["LINEAGE_FILE", "LINEAGE_SCHEMA", "add_column", "lineage_after", "only_new_column",
-           "read_lineage", "refuse_public_licensed"]
+__all__ = ["LINEAGE_FILE", "LINEAGE_SCHEMA", "PRIVATE_INDEX", "TRAINING", "add_column",
+           "add_column_to_contract", "check_contract_change", "lineage_after",
+           "only_new_column", "read_lineage", "refuse_public_licensed"]

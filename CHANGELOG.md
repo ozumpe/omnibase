@@ -17,6 +17,10 @@ release renames that heading to the new tag.
   adds one input series to a held-out fixture, as known by each episode, and
   refuses any other difference; `specs/<contract>/holdout_lineage.json` lets
   the new fixture inherit the old one's used holdout judgements.
+- OMNI-325 (story 2): `sis/adoption.py` (FORBIDDEN) picks the best approved
+  candidate series for a contract, stages it as a new input in
+  `runtime/contract_staging/` for a human to promote, and records staged,
+  rejected and adopted series per held-out weeks.
 
 - OMNI-321: `scripts/aws_scheduled_run.py run --discovery` runs the worklist,
   research, text signals and the scout after a clean loop exit, keeping their
