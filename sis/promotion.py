@@ -70,13 +70,22 @@ def due(mode: str, result: Mapping[str, Any]) -> str | None:
 
 
 def self_reviewed(result: Mapping[str, Any]) -> bool:
-    """Whether the model that approved the cycle's PR also wrote it. Pure.
+    """Whether the model that approved the cycle's PR also wrote any step of it. Pure.
 
     Such an approval is not a second opinion, so it never merges by itself
-    (OMNI-280): set ``reviewer.llm_model`` to another model for ``ai``.
+    (OMNI-280, OMNI-291): set ``reviewer.llm_model`` to another model for
+    ``ai``. When an LLM reviewer is used and a recovered branch lacks step-model
+    provenance (``proposer_model_unknown``), this fails closed.
     """
     reviewer = result.get("review_model")
-    return bool(reviewer) and reviewer == result.get("proposer_model")
+    if not reviewer:
+        return False
+    if result.get("proposer_model_unknown"):
+        return True
+    models = result.get("proposer_models")
+    if isinstance(models, list | tuple | set | frozenset):
+        return bool(reviewer in models)
+    return bool(reviewer == result.get("proposer_model"))
 
 
 def require_ai_merge(

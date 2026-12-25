@@ -37,11 +37,10 @@ def workdir(tmp_path_factory: pytest.TempPathFactory) -> pathlib.Path:
 
 @pytest.fixture(scope="module")
 def handles() -> Iterator[dict[str, Any]]:
-    ray.shutdown()
-    try:
-        yield org.bootstrap()
-    finally:
-        ray.shutdown()
+    from tests.conftest import fresh_org
+
+    with fresh_org() as h:
+        yield h
 
 
 def _register(handles: dict[str, Any], workdir: pathlib.Path, name: str) -> str:
@@ -127,6 +126,11 @@ def test_a_new_box_does_not_judge_again_what_an_earlier_run_rejected(
     logged = new_box.events()[-1]
     assert logged.resubmitted is True and not holdout.judged_holdout(logged)
     assert earlier_box.events()[-1].resubmitted is False
+    # The judged cycle logs the seed its gauntlet ran with; the resubmission
+    # ran none (OMNI-338).
+    assert isinstance(first["gauntlet_seed"], int) and second["gauntlet_seed"] is None
+    assert earlier_box.events()[-1].gauntlet_seed == first["gauntlet_seed"]
+    assert logged.gauntlet_seed is None
     rerun = [e for e in ray.get(ws.events.remote()) if e.get("event") == "candidate.resubmitted"
              and e.get("story_id") == second["story_id"]]
     assert len(rerun) == 1, rerun

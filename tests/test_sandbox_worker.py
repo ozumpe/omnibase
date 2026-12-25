@@ -23,6 +23,7 @@ import pytest
 from sis import config, gauntlet
 from sis.policy import ChangeTier, classify
 from sis.sandbox_worker import (
+    PROXY_EXIT_TIMEOUT,
     STDERR_TAIL_BYTES,
     HotSlot,
     SandboxWorker,
@@ -649,3 +650,45 @@ def test_read_buffer_is_a_bytearray_and_handles_large_chunked_reply() -> None:
         value = _one(worker, 0)
     assert isinstance(value, str) and len(value) == payload_len and value == "x" * payload_len
 
+
+
+# --- OMNI-308 (L96): a harness that ends early still closes its workers ---------------
+
+
+def test_a_harness_that_ends_on_a_worker_fault_closes_every_worker_it_opened(
+        tmp_path: pathlib.Path) -> None:
+    # install_proxy ends the harness with os._exit when a worker times out or
+    # dies, and os._exit runs no atexit hook: every worker the harness had
+    # opened (the backtest's incumbent too) kept running, and its scratch
+    # directories stayed in /tmp.
+    import json
+    import sys
+
+    from sis.paths import PROJECT_ROOT
+
+    script = tmp_path / "harness.py"
+    script.write_text(
+        "import json, sys\n"
+        f"sys.path.insert(0, {str(PROJECT_ROOT)!r})\n"
+        "from sis import sandbox_worker as sw\n"
+        "a = sw.SandboxWorker('def f():\\n    return 1\\n', 'f').start()\n"
+        "b = sw.SandboxWorker('def f():\\n    return 2\\n', 'f').start()\n"
+        "print(json.dumps([[w._proc.pid, w._dir, w._home] for w in (a, b)]), flush=True)\n"
+        "sw._end(sw.PROXY_EXIT_TIMEOUT, 'f(): timed out')\n", encoding="utf-8")
+    env = {**os.environ, "SIS_SANDBOX": "subprocess"}
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True,
+                          env=env, timeout=60)
+    assert done.returncode == PROXY_EXIT_TIMEOUT, done.stderr
+    workers = json.loads(done.stdout.splitlines()[0])
+    deadline = time.monotonic() + 5
+    for pid, workdir, home in workers:
+        while time.monotonic() < deadline:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                break
+            time.sleep(0.05)
+        else:
+            os.kill(pid, signal.SIGKILL)
+            pytest.fail(f"worker {pid} outlived its harness")
+        assert not pathlib.Path(workdir).exists() and not pathlib.Path(home).exists()

@@ -247,3 +247,57 @@ def test_the_aws_run_scores_the_contract_it_runs() -> None:
     assert "scripts/capture_sensor.py --contract ca_price_wholesale" in lines
     with pytest.raises(ValueError, match="not a contract name"):
         sr.trace_lines("20261127T154100Z", "x; rm -rf /")
+
+
+# -- the distributional contract (Phase C) --------------------------------------------
+
+def _dist() -> FeatureContract:
+    from sis.contract import CA_PRICE_WHOLESALE_DIST
+
+    if CA_PRICE_WHOLESALE_DIST is None:
+        pytest.skip("ca_price_wholesale_dist is not declared in this checkout")
+    return CA_PRICE_WHOLESALE_DIST
+
+
+def test_the_distributional_contract_is_a_forecaster_but_not_the_default() -> None:
+    # The AWS run's model-error trigger accepts it (main.resolve_loop_contract
+    # refuses a non-forecaster), and the twin stays what an unnamed run scores.
+    import main
+
+    dist = _dist()
+    names = [c.name for c in error_series.forecasters()]
+    assert dist.name in names and names.index(dist.name) > names.index("ca_price_wholesale")
+    assert error_series.forecast_contract(dist.name) is dist
+    assert error_series.forecast_contract(None).name == "ca_price_wholesale"
+    assert main.resolve_loop_contract(dist.name, "model-error") == dist.name
+    assert main.resolve_loop_contract(dist.name, "repeat") == dist.name
+
+
+def test_a_sampled_predictor_is_asked_its_contracts_draws(tmp_path: pathlib.Path) -> None:
+    dist = _dist()
+    assert dist.stub_candidate_path is not None
+    stub = error_series.resolve(dist, merged="", root=PROJECT_ROOT)
+    assert (stub.origin, stub.samples) == ("stub", dist.sampled_runs)
+    assert error_series.resolve(_wholesale(), merged=TWIN, root=tmp_path).samples == 0
+    assert error_series.resolve(CA_PRICE_PERSISTENCE, merged="", root=PROJECT_ROOT).samples == 0
+
+
+def test_the_distributional_stub_is_scored_on_a_capture(tmp_path: pathlib.Path) -> None:
+    # The first AWS run of the new contract scores its stub after the capture:
+    # 32 seeded draws a week in the sandbox, the median written as the forecast.
+    dist = _dist()
+    trace = tmp_path / "eia.jsonl"
+    trace.write_text("".join(json.dumps(line, sort_keys=True) + "\n"
+                             for line in _capture([], PRICES, 0)), encoding="utf-8")
+    since = datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC)
+    store = JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    predictor = error_series.resolve(dist, merged="", root=PROJECT_ROOT)
+    scored = error_series.score_trace(trace, rules=EIA_RULES, predictor=predictor, store=store,
+                                      since=since)
+    rows = [r for r in store.scored() if r.contract == dist.name]
+    assert len(rows) == scored.new == len(DAYS) - 1
+    assert all(r.predicted is not None and 0.5 <= r.predicted <= 15.0 for r in rows)
+    again = JsonlEpisodicStore(tmp_path / "again.jsonl")
+    error_series.score_trace(trace, rules=EIA_RULES, predictor=predictor, store=again,
+                               since=since)
+    assert [r.predicted for r in again.scored()] == [r.predicted for r in rows]

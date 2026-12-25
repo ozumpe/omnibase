@@ -156,9 +156,11 @@ When the held-out judgements run out (`python -m sis.admin holdout`), or earlier
    ```bash
    poetry run python scripts/build_fixture.py --fixture ca_price_wholesale --rotate
    ```
-   It needs at least `brakes.holdout_rotation_min_weeks` fresh weeks, and with
-   fewer it names the week that makes enough.
-3. Sync `private/` to the bucket (as above) and open a PR with `private.json`,
+   It needs at least `brakes.holdout_rotation_min_weeks` fresh weeks that
+   become episodes, and with fewer it names the week that makes enough, or the
+   weeks that are no episode (a catch-up release, or a withdrawn value).
+3. Sync `private/` to the bucket (as above, with `--delete`: the promotion
+   removed the old held-out files locally) and open a PR with `private.json`,
    `training.json`, `README.md` and the calendar.
 
 The new weeks become the held-out set and the old ones join the training split.
@@ -244,6 +246,142 @@ poetry run python scripts/phase_b_demo.py --cycle                        # also 
   history and promoted only after a human merge (D4).
 - Exit 0 when the shock started a cycle and the quiet market none;
   `tests/test_phase_b_demo.py` pins that for the fixed seed.
+
+## The Phase C demo (OMNI-317)
+
+One command shows the stochastic gates at work, with no credentials, network,
+LLM or file in `specs/`:
+
+```bash
+poetry run python scripts/phase_c_demo.py            # the default seed
+poetry run python scripts/phase_c_demo.py --seed 7   # another history and other samples
+```
+
+- It writes a seeded synthetic stochastic contract to a temporary folder: 30
+  held-out questions whose outcome is the week's level plus a standard normal
+  draw, a persistence baseline one week behind, and an invariant on the
+  samples.
+- Three candidates go through `gauntlet.validate` in the subprocess sandbox:
+  a calibrated model is accepted, an always-climatology one is rejected for
+  no skill, an over-confident one is rejected as miscalibrated.
+- The candidates draw from their seed alone: the gauntlet gives every
+  question its own seeds (`backtest.episode_seeds`), so the draws are
+  independent across questions.
+- Exit 0 when each candidate gets the verdict it demonstrates;
+  `tests/test_phase_c_demo.py` pins that for the default seed. The
+  calibration band is two standard errors, so a rare seed rejects even the
+  calibrated model.
+
+## Weeks the twin can't explain (OMNI-322)
+
+The first step of sensor discovery: a list of the weeks the live predictor
+missed badly, and whether a known input moved with them. Offline: it reads the
+episodic store, the earlier runs' logs and the two traces, and calls nothing.
+
+```bash
+poetry run python -m sis.discovery worklist --contract ca_price_wholesale
+```
+
+- A week is listed when its absolute error is above the contract's shock
+  threshold, fitted on the training split only, or when the futility stop has
+  fired and it is one of the stop's worst weeks.
+- It is *explained* when the refinery-outage flag is set in the week forecast
+  or an input series moved past its own training-split threshold; otherwise
+  it is *unexplained*, the input still to find. The LA and San Francisco
+  retail prices are parts of the California average and never explain it.
+- New weeks are appended to `runtime/discovery/worklist.jsonl` (gitignored);
+  re-running adds nothing. No licensed series is used or written.
+
+## Finding and approving new sources (OMNI-323)
+
+The second step: a model researches the unexplained weeks and files one
+proposal in Jira (`discovery.proposal_project`, TES by default) with candidate
+sources, a licence pre-scan for each and a licence checklist.
+
+```bash
+poetry run python -m sis.research run --contract ca_price_wholesale
+```
+
+- It runs only for unexplained weeks it has not researched yet
+  (`runtime/discovery/researched.jsonl`), so a second run on the same
+  worklist spends nothing. It needs `ANTHROPIC_API_KEY` (search) and the
+  Atlassian secrets.
+- Only a serious enough change pays for a search: a week's miss must be at
+  least `discovery.research_min_ratio` times its shock threshold, or the
+  futility stop named the week. A week whose runs got no usable answer
+  `discovery.research_max_tries` times is not paid for again.
+- Spend: at most `discovery.research_spend_usd` ($5.00) per run, or what the
+  hard cap has left if less, model and searches together, reserved under the loop's hard cap before any call.
+- It reads documentation and licence pages only; data files are refused.
+- A source already proposed gets a comment with the new weeks, not a new issue.
+
+**Approving a source is a human act, done in git.** Read the licence, save the
+page as you read it, and add an entry to `specs/sensor_sources.json` in a PR:
+
+```bash
+poetry run python -m sis.sensor_sources digest saved-licence.html   # licence_sha256
+poetry run python -m sis.sensor_sources list
+```
+
+An entry names the source id from the proposal, its publisher, the `hosts`
+its data may come from, `licence_url`, `licence_sha256`, `approved_on`,
+`approver` and `class` (`public`, or `private` for model-only data kept under
+`specs/<name>/private/`). Nothing reads a discovered source that is not in the
+file, or one whose licence page no longer hashes to the approved text: that
+source is refused and you are paged. Ticking the boxes in Jira records your
+reading; it approves nothing by itself.
+
+## Ranking approved sources per week (OMNI-324)
+
+The third step: the scout captures each approved source that has an adapter
+and ranks its series against each unexplained week.
+
+```bash
+poetry run python -m sis.scout run --contract ca_price_wholesale
+```
+
+- A source needs an adapter in `sis.scout.ADAPTERS` (the pages to fetch, how
+  to read them, when each period is published). An approved source without
+  one is skipped with a log line. Every fetch goes through the licence gate,
+  every value through the sensor door, into
+  `runtime/sensor_traces/discovered/<source>.jsonl`.
+- Each series that moved past its own training-split threshold is tagged
+  **warns ahead** (it moved into the week, by values known then) or
+  **explains after the fact** (it moved only over the week forecast). The
+  two are listed apart; a late publication is never "warns ahead".
+- Score: moved, plus or minus half for direction (against the training
+  split's correlation with the target, when known), minus the share of
+  training weeks it moved alone. Ties break by name.
+- Output: `runtime/discovery/candidates.jsonl` and a report of names, tags
+  and scores, never a value. Fetches are capped by
+  `discovery.scout_max_fetches` and `discovery.scout_max_fetches_per_source`.
+  A failing source is a skip; nothing is adopted here.
+
+Adopting a ranked series as a model input (OMNI-325) is designed, not built:
+`docs/SENSOR_ADOPTION.md`.
+
+## Text sources to dated flags (OMNI-326)
+
+Causes reported only in words (an unplanned outage, a pipeline break, a
+wildfire, a new tax) become weekly 0/1 flags the scout can rank.
+
+```bash
+poetry run python -m sis.text_signals run --contract ca_price_wholesale
+```
+
+- Only approved sources with a text adapter in
+  `sis.text_signals.TEXT_ADAPTERS` are read; none is written yet.
+- The model sees each document escaped and quoted as data, with no tools, and
+  answers in the contract's fixed schema (`SCHEMAS`: kinds, regions). Code
+  keeps an event only if its quote is word for word in the document, names
+  the kind's keywords and does not read as an instruction, and its date is
+  not after the publication.
+- A flag is known at the publication of the first document that reported it;
+  it is written to `runtime/sensor_traces/text/<source>.jsonl` and never
+  lowered by a later run. No document text is stored, only links and digests
+  (`runtime/discovery/text_seen.jsonl`, so nothing is paid for twice).
+- Spend: `discovery.text_spend_usd` per run, reserved under the hard cap;
+  documents capped by `discovery.text_max_documents`.
 
 ## Scenarios
 

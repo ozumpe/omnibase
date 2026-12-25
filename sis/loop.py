@@ -30,11 +30,13 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from sis import artifact_sync
+from sis import artifact_sync, holdout
 from sis.artifact_sync import ArtifactSync
-from sis.episodic import CONVERGED_STATUSES
+from sis.episodic import CONVERGED_STATUSES, EpisodicEvent
 
 if TYPE_CHECKING:
+    import datetime
+
     from sis.contract import FeatureContract
     from sis.futility import Guard
     from sis.model_error import BudgetRule, Decision, SkillRule
@@ -421,6 +423,44 @@ def model_error_page(decisions: Sequence[Decision]) -> tuple[str, str] | None:
             "merged, treat its forecasts with less confidence.")
 
 
+def model_error_reading(
+    decisions: Sequence[tuple[Decision, Decision]],
+    *,
+    budget: BudgetRule,
+    floor: SkillRule,
+    window_weeks: int,
+    weeks: int,
+    through: datetime.datetime | None,
+    acted: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """What the model-error trigger read this tick, one line per trigger. Pure.
+
+    *decisions* is :func:`sis.model_error.replay` over a series of *weeks*
+    weeks whose newest is *through*. The latest window's verdict is
+    each trigger's ``Decision.reason`` plus how far its streak has got, so a
+    quiet run's log says whether it is quiet because the twin is healthy or
+    because there was nothing to judge (OMNI-286). A firing in *acted* (see
+    :func:`firing_key`) says it was acted on already. The lines carry error
+    and skill only, never a price.
+    """
+    if not decisions:
+        return (f"[loop] model-error: {weeks} week(s) in the series, fewer than one window of "
+                f"{window_weeks}: nothing judged",)
+    done = set(acted)
+    end = f" (window to {through.date().isoformat()})" if through is not None else ""
+    lines = []
+    for decision, windows in zip(decisions[-1], (budget.windows, floor.windows), strict=True):
+        name = decision.trigger.value
+        text = decision.reason.removeprefix(f"{name}: ")
+        if not decision.in_breach:
+            text += f", 0 of {windows} window(s) in a row"
+        elif decision.fire:
+            text += (": fired, acted on already" if firing_key(decision) in done
+                     else ": fired")
+        lines.append(f"[loop] model-error {name}{end}: {text}")
+    return tuple(lines)
+
+
 def model_error_trigger(
     read_steps: Callable[[], Sequence[Step]],
     *,
@@ -433,6 +473,7 @@ def model_error_trigger(
     may_start: Callable[[float | None], bool] | None = None,
     acted: Iterable[str] = (),
     resume: Callable[[], Work | None] | None = None,
+    report: Callable[[str], None] | None = None,
 ) -> Callable[[], Work | None]:
     """The model-error monitor, in the shape ``serve()``'s ``trigger`` expects.
 
@@ -454,17 +495,32 @@ def model_error_trigger(
     *resume* is asked first, each tick: a retrain an earlier cycle left open
     (:meth:`RetrainBrake.resume`) goes on before any new firing is read, with
     no page and no futility check, since it is the same retrain (OMNI-256).
+
+    *report* gets what each tick read (:func:`model_error_reading`), one
+    line per trigger, whenever it differs from the last reading reported:
+    the run log shows why a quiet run started nothing without repeating
+    itself every tick (OMNI-286).
     """
     from sis import model_error
 
     done: set[str] = set(acted)
+    reported: list[tuple[str, ...]] = [()]
 
     def _trigger() -> Work | None:
         if resume is not None and (again := resume()) is not None:
             return again
-        fired = [d for d in model_error.standing(model_error.replay(
-            read_steps(), budget, floor, window_weeks=window_weeks))
-            if firing_key(d) not in done]
+        steps = read_steps()
+        replayed = model_error.replay(steps, budget, floor, window_weeks=window_weeks)
+        if report is not None:
+            reading = model_error_reading(
+                replayed, budget=budget, floor=floor, window_weeks=window_weeks,
+                weeks=len(steps), through=max((s.week for s in steps), default=None),
+                acted=done)
+            if reading != reported[0]:
+                reported[0] = reading
+                for line in reading:
+                    report(line)
+        fired = [d for d in model_error.standing(replayed) if firing_key(d) not in done]
         work = model_error_work(fired, title=title, body=body)
         if work is None:
             return None
@@ -476,6 +532,28 @@ def model_error_trigger(
         return work
 
     return _trigger
+
+
+def carried_work(record: EpisodicEvent, *, title: str, body: str) -> Work:
+    """The retrain an earlier run left open, as the :class:`Work` that carries it on. Pure.
+
+    From its :data:`sis.futility.RETRAIN_OPEN` record (OMNI-287): its trigger,
+    the window MAE that started it and the firings it acted on, as
+    :func:`evidence_mae` and :func:`work_firings` read them back. *continued*,
+    so it is the same retrain: no new record, page or futility check.
+    """
+    mae = record.trigger_mae
+    evidence: dict[str, Any] = {}
+    for key in (record.trigger_firings or "").split(","):
+        name, _, through = key.partition("@")
+        if name:
+            evidence[name] = {"mae": mae, "through": None if through in ("", "None") else through}
+    shown = "unknown" if mae is None else format(mae, ".4g")
+    why = (f"- carried over: an earlier run left this retrain open "
+           f"({record.reject_reason or 'unfinished'}); the window MAE that started it was "
+           f"{shown}")
+    return Work(title, f"{body}\n\nWhy this cycle runs (model-error trigger):\n{why}",
+                trigger=record.trigger or "model_error", evidence=evidence, continued=True)
 
 
 def evidence_mae(evidence: Mapping[str, Any]) -> float | None:
@@ -493,18 +571,25 @@ def evidence_mae(evidence: Mapping[str, Any]) -> float | None:
 
 
 def futility_basis(contract: FeatureContract) -> str:
-    """The inputs *contract* has, as the futility stop counts retrains by. Pure.
+    """The inputs *contract* has, as the futility stop counts retrains by.
 
     Its training split's series and span: a new input series (an event signal,
     another price) or a rotated split is a new basis, and retrains on it count
     from zero without a human reset (OMNI-228). A contract with no training
     split has the empty basis.
+
+    While the held-out fixture holds an adopted sensor column (OMNI-325), its
+    digest is part of it too: a private column never shows in the training
+    split, and it is a new input all the same. One that lost and was taken out
+    again leaves the basis as it was, so an earlier stop still stands.
     """
     split = contract.training
-    if split is None:
-        return "training=none"
-    return (f"training={split.first}..{split.as_of.date().isoformat()};"
-            f"series={','.join(split.series())}")
+    basis = "training=none" if split is None else (
+        f"training={split.first}..{split.as_of.date().isoformat()};"
+        f"series={','.join(split.series())}")
+    if (column := holdout.added_columns(contract.backtests)) is not None:
+        basis += f";fixture={column[:12]}"
+    return basis
 
 
 # A retrain cycle that ended in one of these is not over: a review sent its
@@ -522,18 +607,34 @@ class RetrainBrake:
     got a proposal with the window MAE that started it and the firings it
     acted on; :meth:`acted` reads those back as the trigger's *acted*.
     :meth:`resume` is the trigger's *resume*: the retrain a cycle left open,
-    carried on as the same retrain, not a new one (OMNI-256).
+    carried on as the same retrain, not a new one (OMNI-256). An open retrain
+    is also recorded (:data:`sis.futility.RETRAIN_OPEN`), so a run that ends
+    before it is finished hands it to the next box's loop, whose first
+    :meth:`resume` carries it on with *title* and *body* (OMNI-287).
     """
 
     guard: Guard
     contract: str
     basis: str
     target: str | None = None
+    # The live predictor's version, the one the window's MAE was measured on
+    # (OMNI-299): a retrain is recorded with it, so one that changed no
+    # predictor is not credited with the market's moves.
+    version: Callable[[], str | None] | None = None
+    title: str = ""
+    body: str = ""
     _open: dict[str, Work] = field(default_factory=dict, compare=False, repr=False)
+    _from: dict[str, str | None] = field(default_factory=dict, compare=False, repr=False)
+    # Whether this process has read the records for a retrain an earlier run
+    # left open: once, before its own first retrain cycle, and never after.
+    _read: set[str] = field(default_factory=set, compare=False, repr=False)
 
     def may_start(self, mae: float | None) -> bool:
+        # Read before the retrain runs: a cycle the loop may merge itself
+        # (OMNI-132) would otherwise be recorded as starting from its own result.
+        self._from["version"] = current = self.version() if self.version else None
         verdict = self.guard.may_start(self.contract, basis=self.basis, current_mae=mae,
-                                       target=self.target)
+                                       target=self.target, current_predictor=current)
         if verdict.stop:
             print(f"[loop] retrain not started: {verdict.reason}", flush=True)
         return not verdict.stop
@@ -542,26 +643,53 @@ class RetrainBrake:
         self._open.pop("work", None)
         if not work.retrain:
             return
-        if str(result.get("status")) in RETRAIN_CONTINUES:
-            self._open["work"] = replace(work, continued=True)
+        self._read.add("history")       # this process's own retrains say the rest
+        status = str(result.get("status"))
+        proposed = bool(result.get("proposed"))
         # Only a retrain that got a proposal counts: a refused cycle (budget,
         # holdout, pause) or a proposer error retrained nothing (OMNI-237,
         # OMNI-254). A later cycle of the same retrain is not another one.
-        if work.continued or not result.get("proposed"):
-            return
-        from sis.episodic import EpisodicEvent
-
-        # Under the cycle's own id: a plan's spec id is shared by every cycle
-        # of the plan, and the second retrain would be read as a copy of the
-        # first (OMNI-255).
-        self.guard.started(self.contract,
-                           cycle_id=str(result.get("cycle_id") or EpisodicEvent.new_cycle_id()),
-                           trigger=work.trigger, basis=self.basis,
-                           mae=evidence_mae(work.evidence), firings=work_firings(work))
+        if not work.continued and proposed:
+            # Under the cycle's own id: a plan's spec id is shared by every
+            # cycle of the plan, and the second retrain would be read as a
+            # copy of the first (OMNI-255).
+            self.guard.started(self.contract,
+                               cycle_id=str(result.get("cycle_id")
+                                            or EpisodicEvent.new_cycle_id()),
+                               trigger=work.trigger, basis=self.basis,
+                               mae=evidence_mae(work.evidence), firings=work_firings(work),
+                               predictor=self._from.pop("version", None))
+        if status in RETRAIN_CONTINUES:
+            self._open["work"] = replace(work, continued=True)
+            # Recorded too, after its start: a run that ends before the next
+            # tick leaves it to the next box (OMNI-287).
+            self.guard.opened(self.contract, basis=self.basis, status=status,
+                              trigger=work.trigger, mae=evidence_mae(work.evidence),
+                              firings=work_firings(work))
+        elif work.continued and proposed:
+            # Finished. A continued cycle that proposed nothing (a refusal, a
+            # proposer error) leaves its record open for the next box.
+            self.guard.closed(self.contract, basis=self.basis, status=status)
 
     def resume(self) -> Work | None:
-        """The retrain the last cycle left open, once; None when there is none."""
-        return self._open.pop("work", None)
+        """The retrain the last cycle left open, once; None when there is none.
+
+        On this process's first call, before any retrain cycle of its own, the
+        one an earlier run left open (OMNI-287): a new box carries it on.
+        """
+        if (work := self._open.pop("work", None)) is not None:
+            return work
+        if "history" in self._read:
+            return None
+        self._read.add("history")
+        record = self.guard.open_retrain(self.contract, basis=self.basis)
+        if record is None:
+            return None
+        carried = carried_work(record, title=self.title, body=self.body)
+        print(f"[loop] carrying on the retrain an earlier run left open at {record.ts} "
+              f"({record.reject_reason or 'unfinished'}); no new firing, page or count",
+              flush=True)
+        return carried
 
     def acted(self) -> frozenset[str]:
         """The firings a recorded retrain on this basis acted on, this box's or earlier."""
@@ -705,6 +833,7 @@ def serve(
     one_canary_in_flight: bool = True,
     watch_merges: bool = True,
     canary_backend: str | None = None,
+    contract_name: str | None = None,
     converged_after: int | None = None,
     artifacts: Callable[[], ArtifactSync | None] | None = None,
     artifact_sync_every: int | None = None,
@@ -782,16 +911,17 @@ def serve(
         print(develop_line, flush=True)
 
     def poll() -> Tick:
+        active = contract_name or org.running_contract()
         econ = ray.get(ceo.economics.remote())  # read-only; no telemetry side effects
         # What the cycle will reserve, the workbench's included (OMNI-240).
-        budget_ok = econ["spent_usd"] + org.planned_estimate_usd(handles, None, estimate) \
+        budget_ok = econ["spent_usd"] + org.planned_estimate_usd(handles, contract_name, estimate) \
             <= econ["budget_usd"]
         breaker_open = bool(ray.get(ceo.breaker_open.remote()))
         paused = ray.get(ceo.pause_reason.remote()) is not None
         held_by = None
         if one_canary_in_flight and not breaker_open:
             deployment = ray.get(self_model.deployment.remote())
-            held_by = holding_canary(deployment, org.running_contract(),
+            held_by = holding_canary(deployment, active,
                                      per_contract=bool(config.get("loop.hold_per_contract")))
             # Check for a human merge *before* deciding to hold, so the tick
             # that observes the merge is also the tick that may start the next
@@ -827,7 +957,8 @@ def serve(
                 # rebuilt, or left open without a hold. Checked before any new
                 # cycle: an adopted PR holds green, and the branch above takes
                 # over from the next tick.
-                hold, line = org.hold_for_open_prs(handles, episodic.get_episodic_store())
+                hold, line = org.hold_for_open_prs(handles, episodic.get_episodic_store(),
+                                                   contract_name)
                 if line and line != last_line[0]:
                     print(line, flush=True)
                 last_line[0] = line
@@ -847,8 +978,9 @@ def serve(
     spent_note: list[str | None] = [None]
 
     def run_cycle(work: Work) -> dict[str, Any]:
-        result = org.run_cycle(handles, work.title, work.body, estimate_usd=estimate,
-                               canary_backend=canary_backend, retrain=work.retrain)
+        result = org.run_cycle(handles, work.title, work.body, contract_name=contract_name,
+                               estimate_usd=estimate, canary_backend=canary_backend,
+                               retrain=work.retrain)
         print(org.cycle_summary(result), flush=True)  # OMNI-123: every cycle says why
         # Merged into develop by the agent (OMNI-132): judged on develop as a
         # human's merge is when the poll observes it (OMNI-133).

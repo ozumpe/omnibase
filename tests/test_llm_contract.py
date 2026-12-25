@@ -403,11 +403,40 @@ def test_gemini_sends_calls_results_and_signatures_in_its_own_form(
         {"role": "model", "parts": [{"functionCall": {
             "id": "call_1", "name": "run_python", "args": TOOL_INPUT},
             "thoughtSignature": "sig-1"}]},
+        # Trailing text is folded into the last functionResponse: Gemini
+        # rejects both mixed functionResponse+text parts and consecutive user
+        # turns with HTTP 400 (OMNI-294).
         {"role": "user", "parts": [
             {"functionResponse": {"id": "call_1", "name": "run_python",
-                                  "response": {"output": "1"}}},
-            {"text": "now answer"}]},
+                                  "response": {"output": "1\n\nnow answer"}}}]},
     ]
+
+
+def test_gemini_turns_hold_function_responses_or_text_never_both() -> None:
+    # OMNI-294: the workbench adds its closing note, or the note on a cut-off
+    # turn, to the user turn that holds the tool results. Folding the text into
+    # the last functionResponse keeps both parts pure and user/model alternating.
+    calls = {"role": "assistant", "content": [
+        {"type": "tool_use", "id": "a", "name": "run_python", "input": {}},
+        {"type": "tool_use", "id": "b", "name": "run_python", "input": {}}]}
+    results = [{"type": "tool_result", "tool_use_id": "a", "content": "1"},
+               {"type": "tool_result", "tool_use_id": "b", "content": "not run"}]
+    mixed = llm.to_gemini_contents([
+        {"role": "user", "content": "go"}, calls,
+        {"role": "user", "content": [*results, {"type": "text", "text": "closed"},
+                                     {"type": "text", "text": "answer now"}]}])
+    for turn in mixed:
+        kinds = {next(iter(part)) for part in turn["parts"]}
+        assert kinds <= {"functionResponse"} or "functionResponse" not in kinds, turn
+    assert [turn["role"] for turn in mixed] == ["user", "model", "user"]
+    assert len(mixed[2]["parts"]) == 2
+    assert mixed[2]["parts"][0]["functionResponse"]["response"]["output"] == "1"
+    assert (mixed[2]["parts"][1]["functionResponse"]["response"]["output"]
+            == "not run\n\nclosed\n\nanswer now")
+    # A turn of results only, or of text only, stays one turn.
+    plain = llm.to_gemini_contents([{"role": "user", "content": "go"}, calls,
+                                    {"role": "user", "content": results}])
+    assert len(plain) == 3
 
 
 def test_gemini_counts_thinking_as_output_and_hides_it_from_the_answer(
@@ -619,6 +648,9 @@ def test_a_gemini_prompt_blocked_before_any_candidate_is_a_refusal(
     assert response.text == "" and response.stop_reason == "refusal"
 
 
+_TOOL_FIELDS = {"tools", "tool_choice", "toolConfig"}
+
+
 @pytest.mark.parametrize("provider", ["gemini", "openai"])
 def test_a_turn_without_tools_sends_no_tool_fields(
         monkeypatch: pytest.MonkeyPatch, provider: str) -> None:
@@ -628,7 +660,52 @@ def test_a_turn_without_tools_sends_no_tool_fields(
                     tools=[], max_tokens=64, allow_tools=False)
     body = sent[-1]["body"]
     assert body is not None
-    assert not {"tools", "tool_choice", "toolConfig"} & set(body)
+    assert not _TOOL_FIELDS & set(body)
+
+
+def _anthropic_client(monkeypatch: pytest.MonkeyPatch) -> tuple[Any, _Recorded, _Recorded]:
+    """An Anthropic client; what it sent to create and to count_tokens."""
+    created = _install_anthropic(monkeypatch, "text")
+    counted = _Recorded()
+    sdk = sys.modules["anthropic"].Anthropic()
+
+    def count_tokens(**request: Any) -> Any:
+        counted.requests.append(request)
+        return SimpleNamespace(input_tokens=42)
+
+    sdk.messages.count_tokens = count_tokens
+    return llm.get_llm_client("anthropic", FAKES["anthropic"][1]), created, counted
+
+
+def test_an_anthropic_turn_without_tools_sends_no_tool_fields(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-306: it sent tools=[] and a tool_choice with them.
+    client, created, _ = _anthropic_client(monkeypatch)
+    client.converse(system="s", messages=[{"role": "user", "content": "u"}],
+                    tools=[], max_tokens=64, allow_tools=False)
+    assert not _TOOL_FIELDS & set(created.requests[-1])
+
+
+def test_an_anthropic_turn_with_tools_still_sends_them(monkeypatch: pytest.MonkeyPatch) -> None:
+    client, created, counted = _anthropic_client(monkeypatch)
+    client.count_input(system="s", messages=[{"role": "user", "content": "u"}], tools=[TOOL])
+    client.converse(system="s", messages=[{"role": "user", "content": "u"}],
+                    tools=[TOOL], max_tokens=64, allow_tools=True)
+    assert created.requests[-1]["tools"] == [TOOL]
+    assert created.requests[-1]["tool_choice"] == {"type": "auto"}
+    assert counted.requests[-1]["tools"] == [TOOL]
+
+
+def test_a_count_without_tools_sends_no_tool_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-306: Gemini's countTokens and Anthropic's count_tokens got tools: [].
+    client, _, counted = _anthropic_client(monkeypatch)
+    client.count_input(system="s", messages=[{"role": "user", "content": "u"}], tools=[])
+    assert not _TOOL_FIELDS & set(counted.requests[-1])
+    gemini, sent = _client_with(monkeypatch, "gemini", {"totalTokens": 7})
+    assert gemini.count_input(system="s", messages=[{"role": "user", "content": "u"}],
+                              tools=[]) == 7
+    body = sent[-1]["body"]
+    assert body is not None and not _TOOL_FIELDS & set(body["generateContentRequest"])
 
 
 def test_a_missing_text_is_empty_not_none() -> None:

@@ -23,13 +23,14 @@ tofu apply
 
 State is local and gitignored, like `terraform.tfvars`.
 
-**Two stacks, one box** (OMNI-169). The instance is `modules/box`. This stack
+**Two stacks, one box** (OMNI-169). `box/` is the old way to build it, with `tofu`
+and its state in the bucket; it goes once the runner policy is swapped. The instance is `modules/box`. This stack
 builds it while `create_instance` is true, the default and the human runbook.
-`box/` builds it alone, for scheduled runs: `scripts/aws_scheduled_run.py
---box ephemeral` applies and destroys it, with its state and lock in the
-artifacts bucket, under keys limited to the runner policy (`scheduled_runner_policy.template.json`,
+A scheduled run (`scripts/aws_scheduled_run.py --box ephemeral`) has it built by
+this stack's `launch-box` document and drives it through `box-step`
+(`run_documents.tf`, OMNI-249), under keys limited to the runner policy (`scheduled_runner_policy.template.json`,
 filled in for your account by `scripts/runner_policy.py`). Set
-`create_instance = false` here before using `box/`, so this stack keeps only
+`create_instance = false` here before scheduling runs, so this stack keeps only
 the base (secret, pager, bucket, role, group, budget) and two boxes never share
 a Name tag. See `docs/AWS_RUN.md` "Scheduled runs". The Secrets Manager
 secret is created empty on purpose: put the value in with

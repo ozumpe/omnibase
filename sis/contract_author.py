@@ -68,7 +68,8 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 from sis import gauntlet
-from sis.backtest import sha256_hex
+from sis.atomic import write_bytes_atomic
+from sis.backtest import PRIVATE_INDEX, sha256_hex
 from sis.paths import CONTRACT_STAGING_DIR, SPECS_DIR
 from sis.ports import RequiresHumanApproval
 
@@ -496,7 +497,11 @@ def stage(
     preconditions and a shorter timeout than a gate would.
     """
     root = (staging_dir or CONTRACT_STAGING_DIR) / draft.name
-    if root.exists():
+    # The staging area is loop-writable: a symlink named for the contract is
+    # removed, never followed or written through (OMNI-305).
+    if root.is_symlink():
+        root.unlink()
+    elif root.exists():
         shutil.rmtree(root)
     for relative, content in draft.files.items():
         destination = root / relative
@@ -604,7 +609,11 @@ def promote(staged: StagedContract, *, approved: bool = False, digest: str | Non
                                 "stage and review it again")
         content[relative] = data
     target.mkdir(parents=True, exist_ok=True)
-    for relative, data in content.items():
+    # Every path is checked before any is written, each file is replaced whole,
+    # and the private index goes last: a promotion cut short leaves the old
+    # index, whose digests refuse the new files, and promoting again completes
+    # it. The lineage goes first, so no cut hands judgements back (OMNI-325).
+    for relative in content:
         destination = target / relative
         cur = target
         for part in Path(relative).parts[:-1]:
@@ -613,9 +622,39 @@ def promote(staged: StagedContract, *, approved: bool = False, digest: str | Non
                 raise ValueError(f"contract {staged.name!r}: destination {cur} is a symlink")
         if destination.is_symlink():
             raise ValueError(f"contract {staged.name!r}: destination {destination} is a symlink")
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        destination.write_bytes(data)
+    for relative in sorted(content, key=lambda r: (r == PRIVATE_INDEX, r != _LINEAGE, r)):
+        write_bytes_atomic(target / relative, content[relative])
+    _remove_superseded(target, set(content), contract=staged.name)
     return target
+
+
+_LINEAGE = "holdout_lineage.json"
+# Where a contract's episodes live. A promotion that brings episodes brings the
+# whole set (OMNI-225's rotation, a rebuild), so an episode it does not name
+# was superseded (OMNI-305).
+_EPISODE_DIRS = ("backtests", "private/backtests")
+
+
+def _remove_superseded(target: Path, promoted: set[str], *, contract: str) -> None:
+    """Remove each episode file under *target* that this promotion superseded.
+
+    Only in an episode directory the promotion wrote into: a training split
+    promoted alone leaves the episodes as they are. Regular files only, and
+    never through a symlink.
+    """
+    for directory in _EPISODE_DIRS:
+        if not any(name.startswith(f"{directory}/") and "/" not in name[len(directory) + 1:]
+                   for name in promoted):
+            continue
+        where = target / directory
+        if where.is_symlink():
+            raise ValueError(f"contract {contract!r}: {where} is a symlink")
+        with os.scandir(where) as entries:
+            stale = [entry for entry in entries
+                     if f"{directory}/{entry.name}" not in promoted
+                     and entry.is_file(follow_symlinks=False)]
+        for entry in stale:
+            os.unlink(entry.path)
 
 
 ACCEPTANCE_HEADING = "acceptance criteria"

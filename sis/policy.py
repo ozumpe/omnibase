@@ -76,6 +76,10 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # `max_latency_ratio=1.0` or `diff_trials=1` and gut two gates.
     "sis/contract.py",
     "sis/backtest.py",        # fixture parsing + the in-sandbox backtest script
+    # The proper scoring rules (OMNI-312): what a stochastic forecast scores and
+    # when it beats its reference. A loop able to edit them could grade its own
+    # distributions.
+    "sis/scoring.py",
     # How many judgements a held-out fixture may give (OMNI-207, D5): a loop
     # able to edit the count could keep fitting the exam by selection.
     "sis/holdout.py",
@@ -109,6 +113,18 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # from it (OMNI-35): a loop able to edit either could choose its own exam.
     "sis/replay.py",
     "sis/fixture_builder.py",
+    # One new input column for a held-out fixture, its check, and the step
+    # that picks and stages it (OMNI-325).
+    "sis/fixture_columns.py",
+    "sis/adoption.py",
+    # The training split's validation tail: what the proposer may not see,
+    # and the screen before a holdout judgement (OMNI-325).
+    "sis/pretest.py",
+    # Which discovered data sources a human approved, and the check that a
+    # source's licence still reads as approved (OMNI-323). A loop able to edit
+    # it could approve its own inputs. The approved list itself is
+    # specs/sensor_sources.json, under specs/ below.
+    "sis/sensor_sources.py",
     # Which scenario generator drives a twin (OMNI-34): the pinned one in
     # specs/, never the SOFT working copy. A loop able to point it elsewhere
     # would generate the inputs it is graded on (D7).
@@ -117,6 +133,12 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # (OMNI-36): a loop able to edit it could grade its own forecasts.
     "sis/prediction_error.py",
     "sis/cost.py",            # spend accounting that feeds the brakes
+    # The brakes themselves (OMNI-87): which brake trips, how much a failed
+    # cycle adds to the streak, whether an attempt fits the hard cap. A loop
+    # able to edit them could weaken the breaker that stops it. The CEO actor
+    # that holds the state (sis/roles.py) stays STRICT; the thresholds are
+    # forbidden_ keys in config.yml, which only a human edits.
+    "sis/brakes.py",
     # The LLM boundary (OMNI-275, OMNI-278): fail-closed billing on lost calls,
     # API-key handling, outbound HTTP transport, and reviewer client wiring.
     "sis/llm.py",

@@ -15,10 +15,7 @@ from typing import Any
 import pytest
 
 from sis import gauntlet
-from sis.contract import ROMAN, SUM_OF_DIVISORS, FeatureContract, GateName
-from sis.episodic import gate_from_reason
-from sis.policy import ChangeTier, classify
-from sis.roles import (
+from sis.brakes import (
     DEFAULT_SLO_FAILURE_WEIGHT,
     CEOConfig,
     ceo_config_from_env,
@@ -26,6 +23,9 @@ from sis.roles import (
     evaluate_brakes,
     failure_weight,
 )
+from sis.contract import ROMAN, SUM_OF_DIVISORS, FeatureContract, GateName
+from sis.episodic import gate_from_reason
+from sis.policy import ChangeTier, classify
 from sis.slo import (
     DomainSLO,
     another_round,
@@ -317,3 +317,138 @@ def test_a_candidate_that_floods_stdout_fails_the_slo_gate_itself() -> None:
     assert not result.passed
     assert result.verdict is not None and result.verdict.gate == "slo_error", result.reason
     assert "flooded stdout" in result.reason
+
+
+def _slo_backtest(tmp_path: pathlib.Path, split: Any) -> Any:
+    from sis.backtest import Backtest
+
+    fix = tmp_path / "0_fixture.json"
+    exp = tmp_path / "0_expect.json"
+    fix.write_text('{"schema": 1, "args": [4]}', encoding="utf-8")
+    exp.write_text('{"schema": 1, "value": "IV", "note": "TOP_SECRET_HOLDOUT_7719"}',
+                   encoding="utf-8")
+    return Backtest(name="2026-01-05", fixture=str(fix), expect=str(exp),
+                    compare="exact", split=split)
+
+
+def test_slo_redacts_held_out_errors_and_hides_fixtures(tmp_path: pathlib.Path) -> None:
+    # OMNI-290 (H18): _gate_slo must not mount ctx.tmpdir's backtest fixtures or
+    # leak held-out exception text.
+    from sis.backtest import Split
+
+    bt = _slo_backtest(tmp_path, Split.HOLDOUT)
+    exfil = ROMAN_OK.replace(
+        "    out: list[str] = []",
+        "    if value == 2341:\n"
+        "        import os\n"
+        "        entries = os.listdir('.')\n"
+        "        raise RuntimeError(f'TOP_SECRET_PROBE:{entries}:{os.getcwd()}')\n"
+        "    out: list[str] = []",
+    )
+    contract_bt = _with(DomainSLO(budget_ms=50, inputs=((4,), (2341,))), backtests=(bt,))
+    res_exfil = gauntlet.validate(exfil, contract=contract_bt)
+    assert not res_exfil.passed
+    assert res_exfil.verdict is not None and res_exfil.verdict.gate == "slo_error", res_exfil.errors
+    assert "TOP_SECRET" not in res_exfil.reason
+    assert "held out: no message shown" in res_exfil.reason
+
+
+def test_slo_cwd_never_contains_train_fixtures(tmp_path: pathlib.Path) -> None:
+    # Even on a contract without held-out backtests, fixtures/ is absent from _gate_slo's cwd.
+    from sis.backtest import Split
+
+    train_bt = _slo_backtest(tmp_path, Split.TRAIN)
+    probe = ROMAN_OK.replace(
+        "    out: list[str] = []",
+        "    if value == 2341:\n"
+        "        import os\n"
+        "        assert not os.path.exists('fixtures'), 'fixtures leaked into slo cwd'\n"
+        "    out: list[str] = []",
+    )
+    res_probe = gauntlet.validate(
+        probe, contract=_with(DomainSLO(budget_ms=50, inputs=((4,), (2341,))),
+                              backtests=(train_bt,)))
+    assert res_probe.passed, res_probe.reason
+
+
+def test_slo_blocks_forged_timings_on_exit() -> None:
+    # Forging TIMINGS via os._exit cannot pass a 1ms SLO or pose as harness.
+    forger = ROMAN_SLOW.replace(
+        "    time.sleep(0.005)",
+        "    if value == 2341:\n"
+        "        import os\n"
+        "        print('TIMINGS [0.0, 0.0]', flush=True)\n"
+        "        os._exit(0)",
+    )
+    res_forge = gauntlet.validate(
+        forger, contract=_with(DomainSLO(budget_ms=1, inputs=((4,), (2341,)))))
+    assert not res_forge.passed
+    assert res_forge.verdict is not None and res_forge.verdict.gate == "slo_error"
+
+
+def test_slo_blocks_perf_counter_monkeypatch() -> None:
+    clock_cheat = ROMAN_SLOW.replace(
+        "    time.sleep(0.005)",
+        "    time.perf_counter = lambda: 0.0\n    time.sleep(0.015)",
+    )
+    res_clock = gauntlet.validate(
+        clock_cheat, contract=_with(DomainSLO(budget_ms=2, inputs=INPUTS)))
+    assert not res_clock.passed
+    assert res_clock.verdict is not None and res_clock.verdict.gate == "slo"
+
+
+def test_slo_allows_harmless_candidate_stdout() -> None:
+    chatty = ROMAN_OK.replace(
+        "    out: list[str] = []", "    print('hello')\n    out: list[str] = []")
+    assert gauntlet.validate(chatty, contract=_with(DomainSLO(budget_ms=50, inputs=INPUTS))).passed
+
+
+def test_slo_attributes_sys_exit_as_slo_error() -> None:
+    exiter = ROMAN_OK.replace(
+        "    out: list[str] = []",
+        "    if value == 2341:\n        import sys\n        sys.exit(1)\n    out: list[str] = []",
+    )
+    res_exit = gauntlet.validate(
+        exiter, contract=_with(DomainSLO(budget_ms=50, inputs=((4,), (2341,)))))
+    assert not res_exit.passed
+    assert res_exit.verdict is not None and res_exit.verdict.gate == "slo_error"
+
+
+def test_backtest_runs_train_before_holdout_blocking_cross_split_exfiltration(
+        tmp_path: pathlib.Path) -> None:
+    # OMNI-290 (H18): even when a HOLDOUT episode is declared before a TRAIN
+    # episode, TRAIN executes before any HOLDOUT input enters the worker, so
+    # TRAIN's unredacted error cannot carry a stashed HOLDOUT input.
+    from sis.backtest import Backtest, Split
+
+    hold_fix = tmp_path / "hold_fix.json"
+    hold_exp = tmp_path / "hold_exp.json"
+    train_fix = tmp_path / "train_fix.json"
+    train_exp = tmp_path / "train_exp.json"
+    hold_fix.write_text('{"schema": 1, "args": [2341]}', encoding="utf-8")
+    hold_exp.write_text('{"schema": 1, "value": "MMCCCXLI"}', encoding="utf-8")
+    train_fix.write_text('{"schema": 1, "args": [2342]}', encoding="utf-8")
+    train_exp.write_text('{"schema": 1, "value": "MMCCCXLII"}', encoding="utf-8")
+
+    hold_ep = Backtest(name="2026-01-12", fixture=str(hold_fix), expect=str(hold_exp),
+                       compare="exact", split=Split.HOLDOUT)
+    train_ep = Backtest(name="train-ep", fixture=str(train_fix), expect=str(train_exp),
+                        compare="exact", split=Split.TRAIN)
+
+    stasher = (
+        "_SEEN: list[int] = []\n"
+        + ROMAN_OK.replace(
+            "    out: list[str] = []",
+            "    _SEEN.append(value)\n"
+            "    if value == 2342:\n"
+            "        raise ValueError(f'SEEN={_SEEN}')\n"
+            "    out: list[str] = []",
+        )
+    )
+    contract_mixed = replace(ROMAN_NO_LAWS, backtests=(hold_ep, train_ep))
+    result = gauntlet.validate(stasher, contract=contract_mixed)
+    assert not result.passed
+    assert result.verdict is not None and result.verdict.gate == "backtest", result.errors
+    assert "SEEN=[2342]" in result.reason
+    assert "2341" not in result.reason
+

@@ -1,7 +1,7 @@
 # From Class 2 to omnitrack — building a digital twin with omnibase
 
-**Status (v0.11.0).** Phases A and B (§4) are done; the hardening cycle
-(OMNI-233) runs before Phase C starts.
+**Status (v0.12.0).** Phases A and B (§4) are done; Phase C is under way with
+its first stochastic contract, `ca_price_wholesale_dist` (OMNI-316).
 
 - **E1 is built:** the `Clock` port, `Sensor`/`SimSensor`, the sanitising door,
   EIA capture and replay, fixtures with their replay order, seeded scenarios,
@@ -14,9 +14,15 @@
 - **Phase B is built:** a sustained model-error breach starts a retrain
   (`--loop-trigger model-error`), and retraining that stops helping stops
   (`sis/futility.py`). Its milestone is `scripts/phase_b_demo.py`.
-- **E2 groundwork only:** the determinism field, the seed requirement at the
-  interface gate and the backtest comparator seam exist. Scoring rules, the
-  calibration gate and a stochastic reaction-model contract do not. E3–E5 and
+- **E2 in progress (Phase C):** the determinism field, the seed requirement at
+  the interface gate, proper scoring rules (`sis/scoring.py`) and the backtest
+  gate's stochastic comparator (N seeded samples scored by CRPS) and its
+  calibration check, distributional invariants and scenario bounds exist, shown
+  by `scripts/phase_c_demo.py` on a synthetic contract. The first stochastic
+  contract, `ca_price_wholesale_dist` (OMNI-316), forecasts California's price
+  as a distribution; no candidate has passed it on the real held-out weeks
+  yet. Sensor discovery has begun: `python -m sis.discovery worklist` lists
+  the weeks no known input explains (OMNI-322). E3–E5 and
   Phase G are not built.
 
 Read [`CLASS2_CONTRACT.md`](CLASS2_CONTRACT.md) first: this is its
@@ -238,6 +244,10 @@ Each phase ends in something runnable, in the style of the RUNBOOK levels.
 
 Phase B's milestone runs with no credentials: `poetry run python scripts/phase_b_demo.py`
 (OMNI-199, [SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#the-phase-b-demo-omni-199)).
+Phase C's gates have a demo too, on a synthetic contract: `poetry run python
+scripts/phase_c_demo.py` (OMNI-317, [SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#the-phase-c-demo-omni-317));
+the milestone itself is `ca_price_wholesale_dist` (OMNI-316) passing or failing on its
+real held-out weeks.
 
 Rationale for the order: **sense → notice you're wrong → verify a fix → parallelise →
 swap live → integrate.** A and B are cheap and unlock the honest version of every later
@@ -265,6 +275,18 @@ exam, with a plan a human approves first, is designed in
 
 Phases A–C are the minimum that proves the thesis on one modelled actor. That is the
 milestone worth aiming at before scoping the rest.
+
+### A second use: acquisition target finder (idea, not planned)
+
+Recorded as backlog epic [OMNI-340](https://olafzumpe.atlassian.net/browse/OMNI-340);
+nothing is built. A buyer sets criteria (value, size, what a company works on, even
+unannounced work) and omnitrack ranks companies that match. The criteria are the
+contract. Patents, bills of lading, job postings and news are text sources that an LLM
+reduces to dated signals, as in OMNI-326, read only from licence-approved sources
+(OMNI-323), with `known_at` at publication so a backtest can ask whether the ranking,
+using only what was public then, would have found the companies later acquired. Hiring,
+shipping and patent filings often show a change of direction before any announcement,
+which is where this pays off.
 
 ---
 

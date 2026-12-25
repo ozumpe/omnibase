@@ -378,3 +378,32 @@ def test_an_unpriced_reviewer_keeps_the_one_shot_reservation(
     monkeypatch.setenv("SIS_PROPOSER", "claude")
     monkeypatch.setenv("SIS_REVIEWER_LLM_MODEL", "no-such-model")
     assert org.reserved_usd(_spec()) == org.proposal_estimate_usd()
+
+
+def test_final_turn_respects_spend_limit_and_counted_tokens_bound_worst_case(
+        real_proposer: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-292 (H20):
+    # 1. If earlier turns consume enough of workbench_spend_usd that the closed
+    #    final answer's worst case no longer fits, _workbench_complete stops
+    #    with ProposalCutOff instead of firing an unbudgeted final turn.
+    monkeypatch.setenv("SIS_WORKBENCH_RUNS", "2")
+    monkeypatch.setenv("SIS_WORKBENCH_SPEND_USD", "0.80")
+    # Turn 1 fits may_run_code ($0.7525 <= $0.80), then charges $0.45 (e.g.
+    # worst-case unmetered turn), leaving $0.35 < $0.483 final-answer bound.
+    expensive_turn = replace(_run_turn("print(1)", "a", cost=0.45),
+                             response=replace(_run_turn("print(1)", "a", cost=0.45).response,
+                                              usage=None))
+    client = _Fake(expensive_turn, _answer())
+    monkeypatch.setattr(llm, "get_llm_client", lambda *a, **k: client)
+    with pytest.raises(proposer.ProposalCutOff, match="spend limit"):
+        proposer.propose("", 0.0, contract=_spec())
+    assert len(client.requests) == 1, "the unbudgeted final turn was never sent"
+    assert proposer.last_cost_usd() == pytest.approx(0.45)
+
+    # 2. worst_case_usd uses pre-counted input_tokens when provided rather than JSON bytes.
+    big_req = {"messages": [{"content": "x" * 50_000}], "max_tokens": 16_000}
+    by_bytes = llm.worst_case_usd(big_req, "claude-fable-5-1")
+    by_tokens = llm.worst_case_usd(big_req, "claude-fable-5-1", input_tokens=10_000)
+    assert by_tokens == pytest.approx(workbench.turn_bound_usd(10_000, 16_000, "claude-fable-5-1"))
+    assert by_tokens < by_bytes
+

@@ -38,6 +38,7 @@ runtime/operator_audit.jsonl
 # The console output of a supervised run, tee'd by the runbook's step 5c.
 runtime/loop.log
 runtime/loop.lock
+runtime/config.lock
 # Which part of the files above a run's S3 folder owns (OMNI-144).
 runtime/run.json
 # Earlier runs' episodic logs, fetched by the scheduled AWS run for the
@@ -46,6 +47,7 @@ runtime/history/
 # Drafted contracts awaiting human approval — local review state, not source.
 runtime/contract_staging/
 runtime/sensor_traces/
+runtime/discovery/
 
 # Editor / tooling
 .idea/

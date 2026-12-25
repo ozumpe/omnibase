@@ -8,11 +8,15 @@ candidate. Running them in this suite would only ever re-test the local
 one that needed a ``sys.path`` hack to answer.
 """
 
+import contextlib
 import functools
+import logging
 import os
 import shutil
 import subprocess
-from collections.abc import Iterator, MutableMapping
+import sys
+import time
+from collections.abc import Iterator, Mapping, MutableMapping
 from typing import Any
 
 import pytest
@@ -113,8 +117,40 @@ SERVE_MODULES = frozenset({
 SERVE_FIXTURES = frozenset({"slots", "ray_serve", "served"})
 
 
+# Shared warm-cluster Ray modules: grouped into two xdist_groups so only two
+# workers boot a default-env Ray cluster (reusing it across modules via
+# fresh_org), leaving the remaining workers free for non-Ray subprocess tests.
+_RAY_GROUP_A = frozenset({
+    "test_merge_observation", "test_bootstrap_ready", "test_ceo_fail_closed",
+    "test_contract_author_actor",
+})
+_RAY_GROUP_B = frozenset({
+    "test_org", "test_org_failures", "test_org_no_change", "test_brake_persistence",
+    "test_cycle_errors", "test_ceo_state", "test_resubmission", "test_cut_off_retry",
+    "test_agent_merge",
+})
+# Modules whose own scope="module" fixture should stay on one worker (custom
+# Ray env vars or cached module-level gauntlet results).
+_OWN_GROUP_MODULES = frozenset({
+    "test_class2_cycles", "test_holdout_cycles", "test_feature_cycles",
+    "test_invariant", "test_phase_c_demo",
+})
+# Longest-processing-time-first ordering for xdist loadgroup: starting the
+# grouped Ray/gauntlet buckets at t=0 avoids a straggler tail at the end.
+_GROUP_PRIORITY = {
+    "test_class2_cycles": 0,
+    "ray_a": 1,
+    "ray_b": 2,
+    "test_holdout_cycles": 3,
+    "test_invariant": 4,
+    "test_feature_cycles": 5,
+    "test_phase_c_demo": 6,
+}
+
+
+@pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Apply the ``serve`` marker by module or fixture closure.
+    """Apply ``serve`` and ``xdist_group`` markers by module or fixture closure.
 
     Done here rather than with ``pytestmark`` in each module so there is one
     place to read the rule, and so a module can be partly fast and partly slow
@@ -122,10 +158,23 @@ def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     closure into ``fixturenames``, so a test reaching Serve through two layers
     of intermediate fixture is still caught.
     """
-    for item in items:
+    priorities: list[tuple[int, int, pytest.Item]] = []
+    for idx, item in enumerate(items):
         module = item.module.__name__.rsplit(".", 1)[-1] if item.module else ""
+        group: str | None = None
         if module in SERVE_MODULES or (SERVE_FIXTURES & set(item.fixturenames)):
             item.add_marker(pytest.mark.serve)
+        elif module in _RAY_GROUP_A:
+            group = "ray_a"
+        elif module in _RAY_GROUP_B:
+            group = "ray_b"
+        elif module in _OWN_GROUP_MODULES:
+            group = module
+        if group is not None:
+            item.add_marker(pytest.mark.xdist_group(group))
+        priorities.append((_GROUP_PRIORITY.get(group or "", 10), idx, item))
+    priorities.sort(key=lambda entry: (entry[0], entry[1]))
+    items[:] = [item for _, _, item in priorities]
 
 
 # --- the docker sandbox (OMNI-247) ---------------------------------------------
@@ -210,3 +259,149 @@ EXCLUDED_HALVES = (
     ("serve", "Ray Serve integration tests"),
     ("timing", "Benchmark timing tests"),
 )
+
+
+# --- shared worker-level Ray cluster for fast actor tests --------------------
+#
+# Most Ray-backed test modules run under the default scrubbed environment and
+# only need a fresh set of detached org actors, not a brand-new GCS + raylet.
+# Keeping one cluster alive per pytest worker (without the dashboard) and
+# killing only the named actors between modules avoids ~15-25s of repeated
+# cluster startup per module.
+
+_ORG_ACTOR_NAMES = (
+    "Workspace", "SelfModel", "CEO", "PM", "CTO", "Designer", "SWE", "QA", "DevOps",
+)
+
+
+def ensure_ray_cluster(*, include_dashboard: bool = True) -> None:
+    """Start this worker's Ray cluster once if not already up."""
+    import ray
+
+    from sis import org
+
+    if not ray.is_initialized():
+        ray.init(
+            namespace=org.NAMESPACE,
+            ignore_reinit_error=True,
+            logging_level=logging.ERROR,
+            include_dashboard=include_dashboard,
+        )
+
+
+def reset_org_actors() -> None:
+    """Kill named detached org actors so the next bootstrap() starts fresh."""
+    import ray
+
+    from sis import org
+
+    if not ray.is_initialized():
+        return
+    killed: list[str] = []
+    for name in _ORG_ACTOR_NAMES:
+        try:
+            actor = ray.get_actor(name, namespace=org.NAMESPACE)
+        except ValueError:
+            continue
+        ray.kill(actor, no_restart=True)
+        killed.append(name)
+    deadline = time.monotonic() + 10.0
+    for name in killed:
+        while time.monotonic() < deadline:
+            try:
+                ray.get_actor(name, namespace=org.NAMESPACE)
+            except ValueError:
+                break
+            time.sleep(0.02)
+
+
+class ServeResetError(RuntimeError):
+    """The shared Serve cluster could not be emptied before the next test."""
+
+
+def reset_serve_apps(*, modules: Mapping[str, Any] = sys.modules) -> None:
+    """Delete every Ray Serve application, leaving Serve and Ray running.
+
+    Nothing to do if Ray or Serve was never started (an unstarted Serve reports
+    no applications). Otherwise a status or delete failure, or an application
+    still listed after its delete, raises :class:`ServeResetError` with the
+    application's name and the original cause: the cluster is shared, so a
+    stale application would leak into the next module. Every application is
+    still tried before raising. Session-exit cleanup stays best-effort.
+    """
+    ray = modules.get("ray")
+    if ray is None or not ray.is_initialized():
+        return
+    serve = modules.get("ray.serve")
+    if serve is None:
+        return
+    try:
+        apps = list(serve.status().applications)
+    except Exception as exc:
+        raise ServeResetError(f"Serve status failed before reuse: {exc!r}") from exc
+    failed: list[tuple[str, Exception]] = []
+    for name in apps:
+        try:
+            serve.delete(name, _blocking=True)
+        except Exception as exc:
+            failed.append((name, exc))
+    if failed:
+        details = "; ".join(f"{name!r}: {exc!r}" for name, exc in failed)
+        raise ServeResetError(f"could not delete Serve application(s): {details}") from failed[0][1]
+    try:
+        left = sorted(serve.status().applications)
+    except Exception as exc:
+        raise ServeResetError(f"Serve status failed after the reset: {exc!r}") from exc
+    if left:
+        raise ServeResetError("Serve applications still running after the reset: "
+                              + ", ".join(repr(n) for n in left))
+
+
+def ensure_ray_serve() -> None:
+    """Start this worker's Ray + Serve cluster once (dashboard disabled for serve tests)."""
+    serve = pytest.importorskip("ray.serve")
+    ensure_ray_cluster(include_dashboard=False)
+    serve.start(logging_config={"log_level": "ERROR"})
+    reset_serve_apps()
+
+
+@contextlib.contextmanager
+def fresh_org() -> Iterator[dict[str, Any]]:
+    """Yield a freshly bootstrapped org on this worker's warm Ray cluster."""
+    from sis import org
+
+    ensure_ray_cluster()
+    reset_org_actors()
+    try:
+        yield org.bootstrap()
+    finally:
+        reset_org_actors()
+
+
+@contextlib.contextmanager
+def fresh_serve_org() -> Iterator[dict[str, Any]]:
+    """Yield a freshly bootstrapped org on a shared serve-test Ray cluster (no dashboard)."""
+    from sis import org
+
+    ensure_ray_cluster(include_dashboard=False)
+    reset_serve_apps()
+    reset_org_actors()
+    try:
+        yield org.bootstrap()
+    finally:
+        try:
+            reset_serve_apps()
+        finally:
+            reset_org_actors()
+
+
+def pytest_sessionfinish(session: Any, exitstatus: int) -> None:
+    """Shut down the worker's shared Ray/Serve cluster cleanly at session end."""
+    del session, exitstatus
+    serve = sys.modules.get("ray.serve")
+    if serve is not None:
+        with contextlib.suppress(Exception):
+            serve.shutdown()
+    ray = sys.modules.get("ray")
+    if ray is not None and ray.is_initialized():
+        ray.shutdown()

@@ -12,7 +12,7 @@ import pytest
 
 ray = pytest.importorskip("ray")
 
-from sis import contract_author, org  # noqa: E402
+from sis import contract_author  # noqa: E402
 from sis.paths import SPECS_DIR  # noqa: E402
 from sis.roles import ContractAuthor  # noqa: E402
 
@@ -32,9 +32,10 @@ SPEC_BODY = """\
 
 @pytest.fixture(scope="module")
 def handles():  # type: ignore[no-untyped-def]
-    h = org.bootstrap()
-    yield h
-    ray.shutdown()
+    from tests.conftest import fresh_org
+
+    with fresh_org() as h:
+        yield h
 
 
 @pytest.fixture

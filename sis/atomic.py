@@ -28,7 +28,12 @@ _NAME_ATTEMPTS = 8
 
 
 def write_text_atomic(path: Path, text: str) -> None:
-    """Replace *path*'s contents with *text*, all at once or not at all.
+    """:func:`write_bytes_atomic` of *text* in UTF-8."""
+    write_bytes_atomic(path, text.encode("utf-8"))
+
+
+def write_bytes_atomic(path: Path, data: bytes) -> None:
+    """Replace *path*'s contents with *data*, all at once or not at all.
 
     The temporary file lives in *path*'s own directory because ``os.replace``
     is only atomic within one filesystem. It is flushed and fsynced before the
@@ -39,9 +44,9 @@ def write_text_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = _create_temporary(path)
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "wb") as fh:
             _keep_mode(fh.fileno(), path)
-            fh.write(text)
+            fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
         os.replace(tmp, path)

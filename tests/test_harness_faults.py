@@ -24,9 +24,9 @@ from typing import Any
 import pytest
 
 from sis import gauntlet
+from sis.brakes import failure_weight
 from sis.episodic import gate_from_reason
 from sis.paths import OPTIMISED_CANDIDATE_PATH
-from sis.roles import failure_weight
 
 GOOD = OPTIMISED_CANDIDATE_PATH.read_text(encoding="utf-8")
 

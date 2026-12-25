@@ -19,9 +19,10 @@ from sis.ports import RequiresHumanApproval  # noqa: E402
 
 @pytest.fixture(scope="module")
 def handles():  # type: ignore[no-untyped-def]
-    h = org.bootstrap()
-    yield h
-    ray.shutdown()
+    from tests.conftest import fresh_org
+
+    with fresh_org() as h:
+        yield h
 
 
 @pytest.fixture

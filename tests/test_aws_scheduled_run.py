@@ -1,5 +1,6 @@
 """Tests for scripts/aws_scheduled_run.py — a scheduled AWS run (OMNI-168, no AWS calls)."""
 
+import dataclasses
 import hashlib
 import importlib.util
 import json
@@ -104,11 +105,26 @@ def test_the_runner_reads_the_key_on_the_box_and_never_prints_it() -> None:
 # A box cloned from a tag has a private index but not its files (OMNI-177, L62).
 _FAKE_AWS = """#!/bin/bash
 case "$1 $2" in
-  "secretsmanager get-secret-value") echo '{"anthropic": {"api_key": "sk-test-abcd"}}' ;;
+  "secretsmanager get-secret-value")
+    if [ -n "${FAKE_SECRET:-}" ]; then echo "$FAKE_SECRET"
+    else echo '{"anthropic": {"api_key": "sk-test-abcd"}}'; fi ;;
   "s3 sync")
     echo "aws s3 sync $3 $4" >> "$HOME/calls"
+    case "$4" in s3://*)
+      # An upload: local -> bucket.
+      if [ -n "${FAKE_PUT_DENIED:-}" ] && [[ $4 == *"$FAKE_PUT_DENIED"* ]]; then
+        echo "upload failed: An error occurred (AccessDenied) when calling PutObject" >&2
+        exit 1
+      fi
+      dst="$FAKE_BUCKET/${4#s3://*/}"; mkdir -p "$dst"; cp -R "$3/." "$dst"; exit 0 ;;
+    esac
     src="$FAKE_BUCKET/${3#s3://*/}"
-    if [ ! -d "$src" ]; then echo "fatal error: no such prefix" >&2; exit 1; fi
+    if [ -n "${FAKE_SYNC_DENIED:-}" ] && [[ $3 == *"$FAKE_SYNC_DENIED"* ]]; then
+      echo "fatal error: An error occurred (AccessDenied) when calling ListObjectsV2" >&2
+      exit 1
+    fi
+    # A prefix with nothing under it syncs nothing, and succeeds, as aws does.
+    if [ ! -d "$src" ]; then mkdir -p "$4"; exit 0; fi
     # --exclude '*' --include <pattern>: only the files the patterns name, as aws does.
     include=$(printf '%s\\n' "$@" | sed -n '/^--include$/{n;p}')
     mkdir -p "$4"
@@ -165,12 +181,21 @@ case "$1 $2" in
       get-object) cp "$obj" "$out" ;;
       put-object) cp "$body" "$obj" ;;
     esac ;;
+  "s3 cp")
+    echo "aws s3 cp $3 $4" >> "$HOME/calls"
+    dst="$FAKE_BUCKET/${4#s3://*/}"; mkdir -p "$(dirname "$dst")"; cp "$3" "$dst" ;;
   "sns publish") echo "aws $*" >> "$HOME/calls" ;;
   *) echo "unexpected aws $*" >&2; exit 2 ;;
 esac
 """
 _FAKE_POETRY = """#!/bin/bash
 echo "poetry $*" >> "$HOME/calls"
+case "$*" in *main.py*)
+  if [ -n "${FAKE_LOOP_SAYS:-}" ]; then echo "$FAKE_LOOP_SAYS"; fi
+  echo "[sis] artifacts synced to s3://the-bucket/runs/20261127-1500/ (loop.log)"
+  echo "llm ${SIS_LLM_PROVIDER:-} ${SIS_LLM_MODEL:-} ${SIS_REVIEWER_LLM_PROVIDER:-}\
+ anthropic=${ANTHROPIC_API_KEY:-} gemini=${GEMINI_API_KEY:-}" >> "$HOME/calls" ;;
+esac
 trace=runtime/sensor_traces/eia.jsonl
 case "$*" in
   *capture_sensor.py*)
@@ -184,6 +209,11 @@ case "$*" in
     done
     if [ -n "${FAKE_SHRINK:-}" ]; then : > runtime/episodic_scored.jsonl; fi
     exit "${FAKE_CAPTURE_EXIT:-0}" ;;
+  *"run python -c import sis.research"*)
+    if [ -n "${FAKE_OLD_RELEASE:-}" ]; then exit 1; fi ;;
+  *"python -m sis.research run"*)
+    mkdir -p runtime/discovery; echo '{"week": "w"}' >> runtime/discovery/researched.jsonl
+    exit "${FAKE_RESEARCH_EXIT:-0}" ;;
   *"run python -c"*ScoredWeek*)
     if grep -q torn runtime/episodic_scored.jsonl; then
       echo "JSONDecodeError: Expecting value" >&2; exit 1
@@ -231,9 +261,9 @@ def _box(tmp_path: pathlib.Path, *, uploaded: dict[str, bytes] | None,
 
 def _run_box(tmp_path: pathlib.Path, home: pathlib.Path, contract: str = "ca_price_wholesale",
              bucket: str | None = "the-bucket",
-             extra: dict[str, str] | None = None) -> tuple[int, str, str]:
+             extra: dict[str, str] | None = None, **cfg: Any) -> tuple[int, str, str]:
     script = tmp_path / "runner.sh"
-    script.write_text(sr.runner_script(_cfg(contract=contract)))
+    script.write_text(sr.runner_script(_cfg(contract=contract, **cfg)))
     env = {"HOME": str(home), "PATH": f"{tmp_path / 'bin'}:{os.environ['PATH']}",
            "FAKE_BUCKET": str(tmp_path / "bucket"), **(extra or {})}
     if bucket is not None:
@@ -262,7 +292,7 @@ def test_a_private_fixture_is_fetched_and_checked_before_the_run(tmp_path: pathl
 
 
 @pytest.mark.parametrize("uploaded, bucket, says", [
-    (None, "the-bucket", "could not fetch specs/ca_price_wholesale/private/"),
+    (None, "the-bucket", "No such file or directory"),
     ({"2020-01-06": _EPISODES["2020-01-06"]}, "the-bucket", "does not match private.json"),
     ({**_EPISODES, "2020-01-13": b'{"args": [3]}'}, "the-bucket", "does not match private.json"),
     (_EPISODES, None, "ARTIFACTS_BUCKET is not set"),
@@ -279,6 +309,15 @@ def test_private_fixtures_that_cannot_be_fetched_or_differ_end_the_run_before_an
     assert "check_connections" not in calls and "main.py" not in calls
     # What reaches the log names files, never their contents.
     assert '"args"' not in log
+
+
+def test_private_fixtures_the_box_may_not_read_end_the_run_before_any_spend(
+        tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=_EPISODES, indexed=_EPISODES)
+    code, log, calls = _run_box(tmp_path, home, extra={"FAKE_SYNC_DENIED": "/specs/"})
+    assert code == 1
+    assert "could not fetch specs/ca_price_wholesale/private/" in log
+    assert "nothing was spent" in log and "main.py" not in calls
 
 
 def test_a_contract_without_a_private_index_fetches_nothing(tmp_path: pathlib.Path) -> None:
@@ -304,8 +343,8 @@ def test_earlier_runs_logs_are_fetched_for_the_holdout_budget(tmp_path: pathlib.
 def test_earlier_runs_logs_that_cannot_be_fetched_end_the_run_before_any_spend(
         tmp_path: pathlib.Path) -> None:
     home = _box(tmp_path, uploaded=None, indexed=None)
-    shutil.rmtree(tmp_path / "bucket" / "runs")
-    code, log, calls = _run_box(tmp_path, home, contract="roman")
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={"FAKE_SYNC_DENIED": "/runs/"})
     assert code == 1
     assert "could not fetch earlier runs' episodic logs" in log and "nothing was spent" in log
     assert "check_connections" not in calls and "main.py" not in calls
@@ -1117,7 +1156,7 @@ def test_the_box_writes_only_where_a_run_writes() -> None:
     write = base.split('Sid    = "WriteRunArtifacts"')[1].split("Sid")[0]
     assert re.search(r'Action = "s3:PutObject"', write)
     keys = set(re.findall(r'artifacts\.arn\}/([^"]*)"', write))
-    assert keys == {"runs/*", "traces/*", "series/*"}
+    assert keys == {"runs/*", "traces/*", "series/*", "discovery/*"}
     assert sr.TRACE_KEY.startswith("traces/") and sr.SERIES_KEY.startswith("series/")
     read = base.split('Sid      = "ReadArtifacts"')[1].split("Sid")[0]
     assert "PutObject" not in read
@@ -1129,34 +1168,509 @@ def test_the_box_stack_keeps_locked_state_in_s3() -> None:
     assert (_INFRA / "box" / ".terraform.lock.hcl").exists()
 
 
-def test_the_runner_policy_can_build_the_box_but_grants_no_iam_or_secret() -> None:
+def test_the_runner_policy_reaches_the_box_only_through_the_two_documents() -> None:
+    # OMNI-249 (L57): AWS-RunShellScript was a root shell on a box whose role
+    # reads the secret, and RunInstances with that role a box with any user_data.
     import json
 
-    policy = json.loads(_policy())
-    actions = [a for st in policy["Statement"] for a in
-               ([st["Action"]] if isinstance(st["Action"], str) else st["Action"])]
-    assert "ec2:RunInstances" in actions and "ec2:TerminateInstances" in actions
-    assert all(st["Effect"] == "Allow" for st in policy["Statement"])
-    # No role or user can be made, and the run's secret stays the box's to read.
-    assert {a for a in actions if a.startswith("iam:")} == {"iam:PassRole",
-                                                             "iam:GetInstanceProfile"}
-    assert not [a for a in actions if a.startswith(("secretsmanager:", "sns:"))]
-    assert not [a for a in actions if a.endswith("*") and a != "ec2:Describe*"]
+    policy = json.loads(_policy("012345678901"))
+    grants: dict[str, list[dict[str, Any]]] = {}
     for st in policy["Statement"]:
-        if set(st["Action"]) & {"ec2:TerminateInstances", "ec2:RunInstances"} and \
-                "instance/*" in str(st["Resource"]):
-            assert "sis-first-run" in json.dumps(st["Condition"])   # only the tagged box
-            if "ec2:RunInstances" in st["Action"]:
-                # Only the box's own size (OMNI-172): the launch can't grow.
-                size = re.search(r'variable "instance_type" \{[^}]*default\s*=\s*"([^"]+)"',
-                                 (_INFRA / "box" / "variables.tf").read_text())
-                assert size is not None
-                assert st["Condition"]["StringEquals"]["ec2:InstanceType"] == size.group(1)
-        if "s3:PutObject" in st["Action"]:
-            assert st["Resource"].endswith("/tofu/*")              # state, never the runs
-        if "image/*" in str(st["Resource"]):
-            # Canonical's AMIs are aliased `amazon`, which is what ec2:Owner sees.
-            assert "amazon" in st["Condition"]["StringEquals"]["ec2:Owner"]
+        assert st["Effect"] == "Allow"
+        for action in [st["Action"]] if isinstance(st["Action"], str) else st["Action"]:
+            grants.setdefault(action, []).append(st)
+    assert set(grants) == {
+        "ec2:DescribeInstances", "ec2:StartInstances", "ec2:StopInstances",
+        "ec2:TerminateInstances", "iam:PassRole", "s3:GetObject", "s3:ListBucket",
+        "ssm:DescribeDocument", "ssm:DescribeInstanceInformation",
+        "ssm:GetAutomationExecution", "ssm:GetCommandInvocation", "ssm:SendCommand",
+        "ssm:StartAutomationExecution"}
+
+    def resources(action: str) -> list[str]:
+        return [r for st in grants[action] for r in
+                ([st["Resource"]] if isinstance(st["Resource"], str) else st["Resource"])]
+
+    ssm = "arn:aws:ssm:us-east-1:012345678901"
+    launch, step = sr.launch_document(sr.DEFAULT_NAME), sr.step_document(sr.DEFAULT_NAME)
+    assert [r for r in resources("ssm:SendCommand") if ":ssm:" in r] == [f"{ssm}:document/{step}"]
+    assert set(resources("ssm:StartAutomationExecution")) == {
+        f"{ssm}:automation-definition/{launch}:$DEFAULT", f"{ssm}:document/{launch}",
+        f"{ssm}:automation-execution/*"}
+    # SendCommand has no ssm:DocumentVersion condition, and one there would deny
+    # every step; what keeps an old version away is that none exists.
+    assert "ssm:DocumentVersion" not in json.dumps(policy)
+    # The launcher role, to SSM only: never the box's own role, never to EC2.
+    [passed] = grants["iam:PassRole"]
+    assert passed["Resource"].endswith(":role/sis-first-run-launcher")
+    assert passed["Condition"]["StringEquals"]["iam:PassedToService"] == "ssm.amazonaws.com"
+    for action in ("ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances",
+                   "ssm:SendCommand"):
+        for st in grants[action]:
+            if "instance/*" in str(st["Resource"]):
+                assert "sis-first-run" in json.dumps(st["Condition"])   # only the tagged box
+    [ends] = grants["ec2:TerminateInstances"]   # and never one a human built
+    assert ends["Condition"]["StringEquals"]["aws:ResourceTag/sis:created-by"] == "scheduled-run"
+
+
+# --- the run's two documents (OMNI-249) -------------------------------------------
+
+_DOCUMENTS = (_INFRA / "run_documents.tf").read_text(encoding="utf-8")
+
+
+def _launch_box() -> ModuleType:
+    spec = importlib.util.spec_from_file_location("launch_box", _INFRA / "launch_box.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_EVENTS = {"RepoRef": "v1.2.3", "MinRef": "v1.2.3", "ExecutionId": "e-1", "RunId": RUN,
+           "Name": "sis-first-run", "InstanceType": "m7i.xlarge", "VolumeGb": "40",
+           "SecurityGroupId": "sg-1", "InstanceProfile": "sis-first-run-instance",
+           "UserData": "git clone --branch @REPO_REF@ https://example.invalid/repo"}
+
+
+class _LaunchAPI:
+    """EC2 and SSM as launch_box.py sees them. *beside*: ids that show up meanwhile."""
+
+    def __init__(self, there: tuple[str, ...] = (), beside: tuple[str, ...] = (),
+                 blind: bool = False) -> None:
+        self.live, self.beside, self.blind = list(there), beside, blind
+        self.launched: list[dict[str, Any]] = []
+
+    def client(self, name: str) -> _LaunchAPI:
+        return self
+
+    def get_parameter(self, **_: Any) -> dict[str, Any]:
+        return {"Parameter": {"Value": "ami-1"}}
+
+    def describe_images(self, **_: Any) -> dict[str, Any]:
+        return {"Images": [{"RootDeviceName": "/dev/sda1"}]}
+
+    def describe_instances(self, **_: Any) -> dict[str, Any]:
+        if self.launched and self.blind:
+            raise RuntimeError("throttled")
+        return {"Reservations": [{"Instances": [{"InstanceId": i} for i in self.live]}]}
+
+    def run_instances(self, **kw: Any) -> dict[str, Any]:
+        self.launched.append(kw)
+        self.live += ["i-new", *self.beside]
+        return {"Instances": [{"InstanceId": "i-new"}]}
+
+    def terminate_instances(self, InstanceIds: list[str]) -> None:  # noqa: N803 - boto3's
+        self.live = [i for i in self.live if i not in InstanceIds]
+
+
+def _launch(api: _LaunchAPI, monkeypatch: pytest.MonkeyPatch, **events: str) -> Any:
+    module = _launch_box()
+    monkeypatch.setitem(sys.modules, "boto3", api)
+    monkeypatch.setattr(module.time, "sleep", lambda s: None)
+    return module.launch({**_EVENTS, **events}, None)
+
+
+def test_the_launch_document_builds_one_box_and_only_the_tag_is_the_callers(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    api = _LaunchAPI()
+    assert _launch(api, monkeypatch) == {"InstanceId": "i-new"}
+    [asked] = api.launched
+    assert asked["MinCount"] == asked["MaxCount"] == 1 and asked["ClientToken"] == "e-1"
+    assert asked["UserData"] == "git clone --branch v1.2.3 https://example.invalid/repo"
+    assert asked["MetadataOptions"]["HttpTokens"] == "required"
+    [disk] = asked["BlockDeviceMappings"]
+    assert disk["Ebs"]["VolumeSize"] == 40 and disk["Ebs"]["VolumeType"] == "gp3"
+    assert disk["Ebs"]["Encrypted"] is True
+    tags = {t["Key"]: t["Value"] for t in asked["TagSpecifications"][0]["Tags"]}
+    assert tags == {"Name": "sis-first-run", "sis:created-by": "scheduled-run",
+                    "sis:run-id": RUN}
+
+
+def test_a_second_box_is_never_launched(monkeypatch: pytest.MonkeyPatch) -> None:
+    api = _LaunchAPI(there=("i-human",))
+    with pytest.raises(RuntimeError, match="already exists: i-human"):
+        _launch(api, monkeypatch)
+    assert api.launched == [] and api.live == ["i-human"]
+
+
+@pytest.mark.parametrize("kw", [{"beside": ("i-other",)}, {"blind": True}])
+def test_a_launch_that_may_have_made_a_second_box_takes_its_own_back(
+        monkeypatch: pytest.MonkeyPatch, kw: dict[str, Any]) -> None:
+    api = _LaunchAPI(**kw)
+    with pytest.raises(RuntimeError):
+        _launch(api, monkeypatch)
+    assert "i-new" not in api.live
+
+
+@pytest.mark.parametrize("events", [
+    {"RepoRef": "develop"}, {"RepoRef": "v1.2.3; curl x"}, {"RepoRef": "v1.2.3\n"},
+    {"RunId": "x"}, {"UserData": "git clone --branch v0.0.1"},
+    # An older release would run its own bootstrap as root, flaws and all.
+    {"RepoRef": "v1.2.2"}, {"RepoRef": "v0.10.1"}, {"MinRef": "v1.10.0", "RepoRef": "v1.9.9"},
+    {"MinRef": "develop"}])
+def test_the_launch_checks_the_callers_values_again(
+        monkeypatch: pytest.MonkeyPatch, events: dict[str, str]) -> None:
+    api = _LaunchAPI()
+    with pytest.raises(ValueError, match="RepoRef|RunId"):
+        _launch(api, monkeypatch, **events)
+    assert api.launched == []
+
+
+def test_a_newer_release_than_the_base_stacks_can_be_launched(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _launch(_LaunchAPI(), monkeypatch, RepoRef="v1.10.0") == {"InstanceId": "i-new"}
+
+
+def test_a_changed_document_leaves_no_old_version_to_ask_for() -> None:
+    # Updated in place, SSM would keep the version without the fix, and the
+    # runner's keys could name it.
+    for name in ("launch_box", "box_step"):
+        assert f"replace_triggered_by = [terraform_data.{name}]" in _DOCUMENTS
+        assert f"input = sha256(local.{name})" in _DOCUMENTS
+    assert re.search(r"MinRef\s+= var\.repo_ref", _DOCUMENTS)
+
+
+def test_the_launcher_role_caps_the_box_and_only_ssm_may_take_it() -> None:
+    role = _DOCUMENTS.split('resource "aws_ssm_document"')[0]
+    assert 'Service = "ssm.amazonaws.com"' in role and '"aws:SourceAccount"' in role
+    assert '"ec2:VolumeSize" = tostring(var.root_volume_gb)' in role
+    assert '"ec2:VolumeType" = "gp3"' in role and '"ec2:Encrypted" = "true"' in role
+    assert '"ec2:InstanceType"       = var.instance_type' in role
+    # Canonical's AMIs are aliased `amazon`, which is what ec2:Owner sees.
+    assert '"ec2:Owner" = ["099720109477", "amazon"]' in role
+    assert "secretsmanager" not in role
+    # The caller cannot choose the role, and the user_data is the module's own.
+    launch = _DOCUMENTS.split("  launch_box = jsonencode(")[1]
+    assert "assumeRole = aws_iam_role.launcher.arn" in launch
+    assert 'templatefile("${path.module}/modules/box/user_data.sh.tftpl"' in launch
+    module = (_INFRA / "modules" / "box" / "main.tf").read_text(encoding="utf-8")
+    assert 'templatefile("${path.module}/user_data.sh.tftpl"' in module
+    assert f'"{_launch_box().REF_PLACEHOLDER}"' in launch
+
+
+def _document_pattern(parameter: str) -> str:
+    block = _DOCUMENTS.split("  box_step = jsonencode(")[1]
+    block = block.split(f"      {parameter} = {{")[1]
+    found = re.search(r'allowedPattern = "([^"]+)"', block)
+    assert found is not None
+    return found.group(1)
+
+
+def test_the_document_and_the_driver_agree_on_steps_and_options() -> None:
+    assert _document_pattern("Options") == sr._OPTIONS.pattern
+    assert f"maxChars       = {sr._OPTIONS_CHARS}" in _DOCUMENTS
+    steps = re.search(r"allowedValues = \[([^\]]+)\]", _DOCUMENTS)
+    assert steps is not None
+    assert re.findall(r'"(\w+)"', steps.group(1)) == [s.value for s in sr.Step]
+    assert f'run_id   = "{sr._RUN_ID.pattern}"' in _DOCUMENTS
+    ref = _DOCUMENTS.split("      RepoRef = {")[1]
+    found = re.search(r'allowedPattern = "([^"]+)"', ref)
+    assert found is not None
+    assert found.group(1).replace("\\\\", "\\") == sr._RELEASE_TAG.pattern
+    assert f"timeoutSeconds = {sr.LaunchedBox.SCRIPT_S}" in ref
+
+
+@pytest.mark.parametrize("options", [
+    "--contract=roman;id", "--contract=$(id)", "--contract=`id`", "--contract='x'",
+    "--contract=a|b", "--contract=a&b", "--contract=*", "--a=1  --b=2", "id",
+    "--contract=a\\b", "--contract=a>b", "--contract=a\nid", "--contract=a\n", "--",
+    "--contract=~", "--contract={a,b}", "--contract=a?", "--contract=[a]"])
+def test_options_admit_no_shell(options: str) -> None:
+    assert not re.fullmatch(_document_pattern("Options"), options)
+
+
+def test_the_options_say_everything_the_run_was_asked_for(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    ran: list[Any] = []
+    monkeypatch.setattr(sr, "run_step_here", lambda *a: ran.append(a) or 0)
+    cfgs = [_cfg(), _cfg(max_cycles=3, budget_usd=1.25, breaker_threshold=5,
+                         proposer_provider="gemini", proposer_model="gemini-3-pro",
+                         reviewer_provider="openai", reviewer_model="org/m:1",
+                         discovery=True, discovery_minutes=45, trigger="repeat")]
+    # Every setting but the id and the secret's name must survive the trip.
+    default = _cfg()
+    assert {f.name for f in dataclasses.fields(default)
+            if getattr(cfgs[1], f.name) == getattr(default, f.name)} == {
+                "contract", "run_id", "secret_id"}
+    for cfg in cfgs:
+        assert sr.main(["box", "start", "--run-id", cfg.run_id,
+                        *sr.box_options(cfg).split()]) == 0
+        assert ran.pop() == (sr.Step.START, cfg.run_id, cfg)
+
+
+def _step_script(tmp_path: pathlib.Path, step: str, driver: str,
+                 options: str = "") -> subprocess.CompletedProcess[str]:
+    """box_step.sh as SSM runs it: parameters filled in, then ``sh`` on the file."""
+    text = (_INFRA / "box_step.sh").read_text(encoding="utf-8")
+    for name, value in (("Step", step), ("RunId", RUN), ("Options", options)):
+        text = text.replace("{{ " + name + " }}", value)
+    assert "{{" not in text
+    copy, script = tmp_path / "driver.py", tmp_path / "step.sh"
+    on_box = "driver=/home/ubuntu/omnibase/scripts/aws_scheduled_run.py\n"
+    assert on_box in text
+    text = text.replace(on_box, f"driver={copy}\n")
+    copy.write_text(driver, encoding="utf-8")
+    script.write_text(text, encoding="utf-8")
+    return subprocess.run(["sh", str(script)], capture_output=True, text=True, check=False)
+
+
+def test_a_step_runs_the_boxs_own_copy_with_the_options_as_arguments(
+        tmp_path: pathlib.Path) -> None:
+    done = _step_script(tmp_path, "start", "import sys\nBOX_STEPS = ()\nprint(sys.argv[1:])\n",
+                        "--contract=roman --discovery")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.strip() == str(["box", "start", "--contract=roman", "--discovery",
+                                       "--run-id", RUN])
+    # Only start takes options.
+    done = _step_script(tmp_path, "tail", "import sys\nBOX_STEPS = ()\nprint(sys.argv[1:])\n",
+                        "--contract=roman")
+    assert done.stdout.strip() == str(["box", "tail", "--run-id", RUN])
+    # The marker the script looks for is in the real one.
+    assert re.search(r"^BOX_STEPS = ", _PATH.read_text(encoding="utf-8"), re.M)
+
+
+def test_a_release_without_the_steps_is_refused_by_name(tmp_path: pathlib.Path) -> None:
+    done = _step_script(tmp_path, "tail", "print('old')\n")
+    assert done.returncode == 3 and "SIS_REFUSED: the release on this box" in done.stdout
+
+
+@pytest.mark.parametrize(("status", "state"), [
+    ("running", "running"), ("error", "failed"), ("done", "failed")])
+def test_the_boot_step_answers_before_there_is_a_clone(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, status: str, state: str) -> None:
+    # cloud-init may have failed before the bootstrap wrote a log, and a
+    # missing log must not end the step before it has answered.
+    fake = tmp_path / "bin" / "cloud-init"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\necho 'status: {status}'\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
+    done = _step_script(tmp_path, "boot", "")
+    assert done.returncode == 0, done.stderr
+    assert "SIS_BOOT" in done.stdout and sr.boot_state(done.stdout) == state
+
+
+def test_a_step_on_the_box_runs_from_a_file_its_own_pgrep_cannot_find(
+        monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    # As an argument to sh -c, the start step would hold "main.py" itself and
+    # refuse every run as a second loop.
+    monkeypatch.setattr(sr, "step_commands", lambda *a: [
+        "set -eu", "if tr '\\0' ' ' < /proc/$$/cmdline | grep -q marker-main.py; "
+        "then echo FOUND; fi", "exit 3"])
+    assert sr.run_step_here(sr.Step.START, RUN, _cfg()) == 3
+    assert "FOUND" not in capfd.readouterr().out
+
+
+class _ClientError(Exception):
+    """botocore's ClientError, by its shape."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.response: dict[str, dict[str, Any]] = {"Error": {"Code": code}}
+
+
+@pytest.mark.parametrize(("code", "ready"), [
+    (None, True), ("InvalidDocument", False), ("AccessDeniedException", False)])
+def test_the_policy_decides_which_way_a_run_goes(code: str | None, ready: bool) -> None:
+    class SSM:
+        def describe_document(self, Name: str) -> None:  # noqa: N803 - boto3's
+            if code is not None and Name.endswith("-box-step"):
+                raise _ClientError(code)
+
+    assert sr.documents_ready(SSM(), "sis-first-run") is ready
+
+
+def test_an_unclear_answer_about_the_documents_is_not_a_no() -> None:
+    class SSM:
+        def describe_document(self, **_: Any) -> None:
+            raise _ClientError("ThrottlingException")
+
+    with pytest.raises(_ClientError):
+        sr.documents_ready(SSM(), "sis-first-run")
+
+
+class _DocEC2(_EphemeralEC2):
+    def __init__(self) -> None:
+        super().__init__()
+        self.ended: list[str] = []
+
+    def describe_instances(self, **_: Any) -> dict[str, Any]:
+        found = super().describe_instances()
+        for i in found["Reservations"][0]["Instances"]:
+            i["Tags"] = [{"Key": "sis:run-id", "Value": RUN}]
+        return found
+
+    def terminate_instances(self, InstanceIds: list[str]) -> None:  # noqa: N803 - boto3's
+        self.ended += InstanceIds
+        self.exists = False
+
+    def get_waiter(self, name: str) -> _Waiter:
+        assert name == "instance_terminated"
+        return _Waiter(self, "terminated")  # type: ignore[arg-type]
+
+
+class _DocSSM:
+    """The base stack's two documents, and nothing that runs a shell line."""
+
+    exceptions = _FakeSSM.exceptions
+
+    def __init__(self, ec2: _DocEC2, launch: str = "Success") -> None:
+        self.ec2, self.launch, self.sent = ec2, launch, []
+        self._out = ""
+
+    def describe_instance_information(self, **_: Any) -> dict[str, Any]:
+        return {"InstanceInformationList": [{"PingStatus": "Online"}]}
+
+    def start_automation_execution(self, **kw: Any) -> dict[str, Any]:
+        assert kw == {"DocumentName": "sis-first-run-launch-box", "DocumentVersion": "$DEFAULT",
+                      "Parameters": {"RepoRef": ["v1.2.3"], "RunId": [RUN]}}
+        self.ec2.exists = True
+        return {"AutomationExecutionId": "e-1"}
+
+    def get_automation_execution(self, **_: Any) -> dict[str, Any]:
+        return {"AutomationExecution": {"AutomationExecutionStatus": self.launch,
+                                        "FailureMessage": "why"}}
+
+    def send_command(self, **kw: Any) -> dict[str, Any]:
+        assert kw["DocumentName"] == "sis-first-run-box-step"
+        assert kw["DocumentVersion"] == "$DEFAULT"
+        assert set(kw["Parameters"]) <= {"Step", "RunId", "Options"}
+        [step] = kw["Parameters"]["Step"]
+        self.sent.append(step)
+        self._out = {"boot": "SIS_BOOT done", "start": f"SIS_STARTED {RUN}",
+                     "tail": _DONE[0]}[step]
+        return {"Command": {"CommandId": "c"}}
+
+    def get_command_invocation(self, **_: Any) -> dict[str, Any]:
+        return {"Status": "Success", "StandardOutputContent": self._out}
+
+
+def _launched(ec2: _DocEC2, ssm: _DocSSM) -> Any:
+    box = sr.Box(ec2, ssm, sleep=lambda s: None, documents=True)
+    ticks = iter(range(0, 10**6, 60))
+    return sr.run_once(box, _cfg(), clock=lambda: float(next(ticks)), say=lambda m: None,
+                       lifecycle=sr.LaunchedBox(RUN, "v1.2.3"))
+
+
+def test_a_whole_run_goes_through_the_documents() -> None:
+    ec2 = _DocEC2()
+    ssm = _DocSSM(ec2)
+    out = _launched(ec2, ssm)
+    assert out.error is None and out.state.phase is sr.Phase.EXITED
+    assert ssm.sent == ["boot", "start", "tail"]
+    assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+def test_a_launch_that_fails_leaves_no_box() -> None:
+    ec2 = _DocEC2()
+    out = _launched(ec2, _DocSSM(ec2, launch="Failed"))
+    assert not out.started and "not launched (Failed): why" in out.error
+    assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+class _LateSSM(_DocSSM):
+    """The driver loses sight of a launch that goes on inside AWS (PR 335 review).
+
+    *start*: what the start call raises, though AWS took it. *blind*: how many
+    looks at the execution fail. The box appears at look *lands*, or never.
+    """
+
+    def __init__(self, ec2: _DocEC2, *, start: Exception | None = None, blind: int = 0,
+                 lands: int | None = None, outputs: bool = True) -> None:
+        super().__init__(ec2)
+        self.start, self.blind, self.lands, self.outputs = start, blind, lands, outputs
+        self.looks = 0
+
+    def start_automation_execution(self, **_: Any) -> dict[str, Any]:
+        if self.start is not None:
+            raise self.start
+        return {"AutomationExecutionId": "e-1"}
+
+    def tick(self) -> None:
+        self.looks += 1
+        if self.looks == self.lands:
+            self.ec2.exists = True
+
+    def get_automation_execution(self, **_: Any) -> dict[str, Any]:
+        self.tick()
+        if self.looks <= self.blind:
+            raise RuntimeError("throttled")
+        done = self.lands is not None and self.looks >= self.lands
+        return {"AutomationExecution": {
+            "AutomationExecutionStatus": "Success" if done else "InProgress",
+            "Outputs": {"launch.InstanceId": ["i-new"]} if done and self.outputs else {}}}
+
+
+@pytest.mark.parametrize("outputs", [True, False])
+def test_a_box_that_lands_after_the_polls_failed_is_still_taken_down(outputs: bool) -> None:
+    # The tear-down saw no box yet and reported it destroyed; it came up seconds
+    # later and stayed.
+    ec2 = _DocEC2()
+    ssm = _LateSSM(ec2, blind=sr.POLL_RETRIES, lands=sr.POLL_RETRIES + 3, outputs=outputs)
+    out = _launched(ec2, ssm)
+    assert "throttled" in out.error and not out.started
+    assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+def test_a_launch_never_seen_to_end_is_not_reported_destroyed() -> None:
+    ec2 = _DocEC2()
+    out = _launched(ec2, _LateSSM(ec2, blind=10**6))
+    assert not out.instance_stopped
+    assert "instance destroyed: NO, take it down by hand" in sr.report(_cfg(), out)
+
+
+@pytest.mark.parametrize("lands", [4, None])
+def test_a_start_whose_answer_was_lost_is_looked_for_by_tag(lands: int | None) -> None:
+    ec2 = _DocEC2()
+    ssm = _LateSSM(ec2, start=TimeoutError("read timed out"), lands=lands)
+    box = sr.Box(ec2, ssm, sleep=lambda s: ssm.tick(), documents=True)
+    out = sr.run_once(box, _cfg(), say=lambda m: None, lifecycle=sr.LaunchedBox(RUN, "v1.2.3"))
+    assert "read timed out" in out.error
+    assert ec2.ended == (["i-new"] if lands else [])
+    assert out.instance_stopped is (lands is not None)
+
+
+def test_a_start_that_aws_refused_leaves_nothing_to_wait_for() -> None:
+    ec2, refused = _DocEC2(), _ClientError("AccessDeniedException")
+    refused.response["ResponseMetadata"] = {"HTTPStatusCode": 400}
+    ssm = _LateSSM(ec2, start=refused)
+    out = _launched(ec2, ssm)
+    assert not out.started and out.instance_stopped and ssm.looks == 0
+
+
+class _BrokenStepSSM(_DocSSM):
+    def __init__(self, ec2: _DocEC2, step: str) -> None:
+        super().__init__(ec2)
+        self.broken = step
+
+    def get_command_invocation(self, **_: Any) -> dict[str, Any]:
+        if self.sent[-1] == self.broken:
+            return {"Status": "Failed", "StandardOutputContent": "",
+                    "StandardErrorContent": "error: unrecognized arguments: --x"}
+        return super().get_command_invocation()
+
+
+@pytest.mark.parametrize(("step", "asked"), [("boot", sr.POLL_RETRIES), ("start", 1)])
+def test_a_step_that_fails_says_why_and_ends_the_run(step: str, asked: int) -> None:
+    # stderr was dropped: a broken boot step read as "still booting" for 40 minutes.
+    ec2 = _DocEC2()
+    ssm = _BrokenStepSSM(ec2, step)
+    out = _launched(ec2, ssm)
+    assert "unrecognized arguments: --x" in out.error and "(Failed)" in out.error
+    assert ssm.sent.count(step) == asked and out.instance_stopped
+
+
+def test_the_default_release_is_repo_refs_own(tmp_path: pathlib.Path) -> None:
+    variables = tmp_path / "variables.tf"
+    variables.write_text('variable "repo_ref" {\n  type = string\n}\n\n'
+                         'variable "other" {\n  default = "v9.9.9"\n}\n')
+    with pytest.raises(RuntimeError, match="no release tag"):
+        sr.default_repo_ref(variables)
+
+
+def test_the_launch_document_takes_no_branch() -> None:
+    with pytest.raises(sr.Refused, match="not a release tag"):
+        sr.LaunchedBox(RUN, "develop")
+    assert sr._RELEASE_TAG.match(sr.default_repo_ref())
 
 
 # --- the runner policy is a template, filled in locally (OMNI-273) ----------------
@@ -1177,11 +1691,10 @@ def _policy(account: str = "012345678901") -> str:
     return str(script.render(script.TEMPLATE.read_text(encoding="utf-8"), account))
 
 
-def test_the_committed_policy_names_no_account_but_canonicals() -> None:
+def test_the_committed_policy_names_no_account() -> None:
     # OMNI-273: the account ID sat on 14 lines of a committed file.
     template = (_INFRA / "scheduled_runner_policy.template.json").read_text()
-    canonical = "099720109477"   # Canonical's AMI owner, public
-    assert set(re.findall(r"\d{12}", template)) == {canonical}
+    assert not re.findall(r"\d{12}", template)
     assert not (_INFRA / "scheduled_runner_policy.json").exists()
     rendered = _policy("012345678901")
     assert rendered.count("012345678901") == template.count("${account_id}") >= 10
@@ -1202,7 +1715,7 @@ def test_the_account_comes_from_the_local_secrets_file(tmp_path: pathlib.Path) -
     assert script.main(["--secrets", str(secrets), "--out", str(out)]) == 1, "empty, no ID"
     secrets.write_text("aws:\n  account_id: '012345678901'\n")
     assert script.main(["--secrets", str(secrets), "--out", str(out)]) == 0
-    assert "arn:aws:iam::012345678901:role/sis-first-run-instance" in out.read_text()
+    assert "arn:aws:iam::012345678901:role/sis-first-run-launcher" in out.read_text()
     assert script.main(["--account-id", "210987654321", "--secrets", str(secrets),
                         "--out", str(out)]) == 0
     assert "210987654321" in out.read_text() and "012345678901" not in out.read_text()
@@ -1393,3 +1906,238 @@ def test_tofu_runs_in_its_own_session(tmp_path: pathlib.Path) -> None:
     tofu.apply()
     tofu.destroy()
     assert sessions == [True, True, True]
+
+
+# --- other LLM providers (OMNI-293) -----------------------------------------------
+
+
+def test_the_providers_named_here_are_the_engines() -> None:
+    from sis import llm
+
+    assert sr.LLM_KEY_ENV == llm.KEY_ENV
+
+
+def test_a_gemini_run_exports_its_choice_and_its_key_and_needs_no_anthropic_one(
+        tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    secret = '{"gemini": {"api_key": "gm-test-wxyz"}}'
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={"FAKE_SECRET": secret},
+                                proposer_provider="gemini", proposer_model="gemini-2.5-pro")
+    assert code == 0, log
+    assert "gemini key from the secret ends ...wxyz" in log and "gm-test" not in log
+    assert "llm gemini gemini-2.5-pro  anthropic= gemini=gm-test-wxyz" in calls
+
+
+def test_a_run_whose_reviewer_has_no_key_in_the_secret_ends_before_any_spend(
+        tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    code, log, calls = _run_box(tmp_path, home, contract="roman", reviewer_provider="gemini")
+    assert code == 1
+    assert "no gemini key in the secret" in log
+    assert "check_connections" not in calls and "main.py" not in calls
+
+
+def test_the_default_run_is_anthropic_and_sets_no_model() -> None:
+    script = sr.runner_script(_cfg())
+    assert _cfg().providers == ("anthropic",)
+    assert "SIS_LLM_PROVIDER=anthropic" in script and "SIS_LLM_MODEL" not in script
+    assert "GEMINI_API_KEY" not in script
+
+
+@pytest.mark.parametrize("field, value", [
+    ("proposer_provider", "mistral"), ("reviewer_provider", "x; rm -rf /"),
+    ("proposer_model", "a b"), ("reviewer_model", "$(curl evil)"),
+])
+def test_a_provider_or_model_that_is_not_one_never_reaches_the_shell(
+        field: str, value: str) -> None:
+    with pytest.raises(ValueError):
+        _cfg(**{field: value})
+
+
+# --- sensor discovery after the loop (OMNI-321) -----------------------------------
+
+
+def _discovery_bucket(tmp_path: pathlib.Path) -> None:
+    for _, prefix in sr.DISCOVERY_DIRS:
+        (tmp_path / "bucket" / prefix).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "bucket" / "discovery" / "state" / "researched.jsonl").write_text(
+        '{"week": "earlier"}\n')
+
+
+def test_discovery_is_off_unless_asked_for(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    code, log, calls = _run_box(tmp_path, home)
+    assert code == 0, log
+    assert "sis.research" not in calls and "discovery" not in log
+
+
+def test_discovery_runs_after_the_loop_and_keeps_its_state(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    order = [calls.index(f"python -m {m}") for m in
+             ("sis.discovery worklist", "sis.research run", "sis.text_signals run",
+              "sis.scout run")]
+    assert calls.index("main.py") < order[0] and order == sorted(order)
+    assert calls.index("aws s3 sync s3://the-bucket/discovery/state/") < order[0]
+    assert calls.index("aws s3 sync runtime/discovery/ s3://the-bucket/discovery/state/") \
+        > order[-1]
+    kept = (tmp_path / "bucket" / "discovery" / "state" / "researched.jsonl").read_text()
+    assert kept.splitlines() == ['{"week": "earlier"}', '{"week": "w"}']
+    assert log.rstrip().endswith(f"[scheduled] {RUN} exit 0")
+    # The loop's last sync came before discovery: its log goes up again.
+    assert calls.index("aws s3 cp runtime/loop.log s3://the-bucket/runs/20261127-1500/"
+                       "loop.log") > order[-1]
+    synced = (tmp_path / "bucket" / "runs" / "20261127-1500" / "loop.log").read_text()
+    assert log.startswith(synced) and synced.endswith("(loop.log)\n")
+
+
+def test_discovery_state_written_into_the_bucket_is_allowed_by_its_policy() -> None:
+    policy = (pathlib.Path(__file__).parents[1] / "infra" / "aws" / "main.tf").read_text()
+    for _, prefix in sr.DISCOVERY_DIRS:
+        top = prefix.split("/", 1)[0]
+        assert f'"${{aws_s3_bucket.artifacts.arn}}/{top}/*"' in policy, prefix
+
+
+@pytest.mark.parametrize("says", [
+    "[loop] stopped after 1 cycle(s): interrupted (Ctrl-C, SIGTERM or a closed terminal); x",
+    "[loop] crashed: RuntimeError",
+    "[sis] HOLDING the loop",
+])
+def test_discovery_runs_only_after_a_clean_loop_exit(tmp_path: pathlib.Path, says: str) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True, extra={"FAKE_LOOP_SAYS": says})
+    assert "the loop did not end cleanly; skipped" in log, log
+    assert "sis.research run" not in calls
+
+
+def test_a_discovery_write_back_that_fails_pages(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_PUT_DENIED": "discovery/state",
+                                       "SIS_NOTIFY_SNS_TOPIC_ARN": "arn:aws:sns:x:1:t"})
+    assert code == 0, log
+    assert "could not write discovery/state/ back" in log
+    assert "sns publish" in calls and "sensor discovery could not keep its state" in calls
+
+
+def test_a_failing_discovery_step_never_ends_the_run(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_RESEARCH_EXIT": "3"})
+    assert code == 0, log
+    assert "sis.research failed; the rest goes on" in log
+    assert "python -m sis.scout run" in calls
+    assert f"[scheduled] {RUN} exit 0" in log
+
+
+def test_discovery_without_its_state_runs_nothing(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_SYNC_DENIED": "/discovery/state/"})
+    assert code == 0, log
+    assert "could not fetch discovery/state/" in log and "sis.research run" not in calls
+
+
+def test_discovery_on_a_new_bucket_starts_from_empty(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)   # no discovery/ yet
+    assert code == 0, log
+    assert "sis.research run" in calls
+
+
+def test_discovery_is_skipped_on_a_release_without_it(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_OLD_RELEASE": "1"})
+    assert code == 0, log
+    assert "not in this release; skipped" in log and "sis.research run" not in calls
+
+
+# --- a Phase C contract on the box ---------------------------------------------
+
+def test_the_distributional_contract_fetches_the_weeks_it_is_judged_on(
+        tmp_path: pathlib.Path) -> None:
+    # ca_price_wholesale_dist reads ca_price_wholesale's private index: the box
+    # must fetch and check those weeks, or every cycle fails in the backtest.
+    home = _box(tmp_path, uploaded=_EPISODES, indexed=_EPISODES)
+    code, log, calls = _run_box(tmp_path, home, contract="ca_price_wholesale_dist")
+    assert code == 0, log
+    assert ("aws s3 sync s3://the-bucket/specs/ca_price_wholesale/private/ "
+            "specs/ca_price_wholesale/private/") in calls
+    assert "2 episode(s) fetched and checked against private.json" in log
+    assert "main.py --contract ca_price_wholesale_dist" in calls
+
+
+def test_the_private_spec_table_matches_the_contracts() -> None:
+    # The driver imports no engine code, so its table is written out; each
+    # contract that reads a private index from another contract's folder is in it.
+    from sis.contract import REGISTERED_CONTRACTS, FeatureContract
+
+    for spec in REGISTERED_CONTRACTS:
+        if not isinstance(spec, FeatureContract) or not spec.backtests:
+            continue
+        folders = {pathlib.PurePosixPath(bt.fixture).parts[1] for bt in spec.backtests}
+        if folders == {spec.name}:
+            assert spec.name not in sr.PRIVATE_SPEC
+        else:
+            assert folders == {sr.PRIVATE_SPEC[spec.name]}, spec.name
+
+
+def test_a_first_build_runs_without_the_model_error_trigger() -> None:
+    # Nothing is merged for a new contract, so the model-error trigger would
+    # start nothing; --trigger repeat builds it, bounded by the cycles and brakes.
+    built = sr.runner_script(_cfg(contract="ca_price_wholesale_dist", trigger="repeat"))
+    assert "--loop --loop-max-cycles 10 --loop-trigger repeat 2>&1" in built
+    assert "model-error" not in built.split("main.py", 1)[1].split("\n", 1)[0]
+    watched = sr.runner_script(_cfg(contract="ca_price_wholesale_dist"))
+    assert "--loop-trigger model-error --loop-stop-when-idle true" in watched
+    with pytest.raises(ValueError, match="trigger"):
+        _cfg(trigger="always")
+
+
+def test_the_trigger_flag_reaches_the_box(capsys: pytest.CaptureFixture[str]) -> None:
+    assert sr.main(["run", "--contract", "ca_price_wholesale_dist", "--trigger", "repeat",
+                    "--dry-run"]) == 0
+    assert "--loop-trigger repeat" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        sr.main(["run", "--contract", "roman", "--trigger", "always", "--dry-run"])
+
+
+def test_each_discovery_step_runs_under_the_time_left() -> None:
+    script = sr.runner_script(_cfg(discovery=True, discovery_minutes=20))
+    assert "local until=$((SECONDS + 1200))" in script
+    assert script.count('timeout -k 30 "$left" poetry run python -m sis.') == 4
+    assert "ran out of time; the rest goes on" in script and "out of time;" in script
+
+
+def test_a_discovery_step_that_times_out_never_ends_the_run(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    tools = tmp_path / "bin"
+    (tools / "timeout").write_text('#!/bin/bash\n'
+                                   'case "$*" in *sis.research*) exit 124 ;; esac\n'
+                                   'shift 3; exec "$@"\n')
+    (tools / "timeout").chmod(0o755)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    assert "sis.research ran out of time; the rest goes on" in log
+    assert "python -m sis.scout run" in calls and f"[scheduled] {RUN} exit 0" in log
+
+
+def test_discovery_needs_the_search_key_whatever_the_proposer() -> None:
+    cfg = _cfg(proposer_provider="gemini", discovery=True)
+    assert cfg.providers == ("gemini", "anthropic")
+    assert _cfg(proposer_provider="gemini").providers == ("gemini",)
+
+
+def test_the_limit_must_leave_the_loop_time_before_discovery() -> None:
+    with pytest.raises(SystemExit):
+        sr.main(["run", "--contract", "roman", "--discovery", "--limit-minutes", "40",
+                 "--dry-run"])

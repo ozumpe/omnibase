@@ -589,3 +589,139 @@ def test_the_contract_asks_when_its_fixture_asks() -> None:
 
     assert ca_price_wholesale().ask_after == \
         build.FIXTURES["ca_price_wholesale"].question.ask_after > datetime.timedelta(0)
+
+
+def test_ask_in_sandbox_records_predictor_worker_failures_but_reraises_harness_faults(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-289 (H17): a predictor that fails on import, exits the worker or
+    # hangs on one week must become failed step(s) (predicted=None) so the
+    # model-error trigger sees the failure, while a broken sandbox still raises.
+    from sis import sandbox_worker
+
+    asked = prediction_error.questions(*_readings())[:3]
+    broken_import = "import this_module_does_not_exist_omni_289\n"
+    import_answers = prediction_error.ask_in_sandbox(
+        broken_import, "predict_next_week", asked, timeout_s=5.0)
+    assert len(import_answers) == 3
+    assert all(isinstance(ans, BaseException) for ans in import_answers)
+    report = prediction_error.score(asked, import_answers)
+    assert all(prediction_error.failed(s) for s in report.steps)
+
+    target_as_of = asked[1].state["as_of"]
+    dies_on_second = (
+        "import os\n"
+        "def predict_next_week(state):\n"
+        f"    if state.get('as_of') == {target_as_of!r}:\n"
+        "        os._exit(2)\n"
+        "    return 4.25\n"
+    )
+    mixed = prediction_error.ask_in_sandbox(
+        dies_on_second, "predict_next_week", asked, timeout_s=5.0)
+    assert mixed[0] == pytest.approx(4.25)
+    assert isinstance(mixed[1], BaseException)
+    assert mixed[2] == pytest.approx(4.25)
+
+    class BrokenSandbox:
+        def __init__(self, *a: object, **k: object) -> None:
+            pass
+
+        def start(self) -> BrokenSandbox:
+            raise sandbox_worker.WorkerStartError("docker daemon down", harness=True)
+
+    monkeypatch.setattr(sandbox_worker, "SandboxWorker", BrokenSandbox)
+    with pytest.raises(sandbox_worker.WorkerStartError, match="docker daemon down"):
+        prediction_error.ask_in_sandbox("def predict_next_week(s): return 1.0\n",
+                                        "predict_next_week", asked, timeout_s=5.0)
+
+
+
+# --- a sampled predictor (Phase C): each week asked once per seed, median scored ------
+
+def test_sample_seeds_are_distinct_reproducible_and_differ_by_week() -> None:
+    week = datetime.datetime(2022, 9, 26, 4, tzinfo=datetime.UTC)
+    eastern = week.astimezone(datetime.timezone(datetime.timedelta(hours=-4)))
+    seeds = prediction_error.sample_seeds(week, 32)
+    assert len(set(seeds)) == 32 and all(0 <= s < 2**31 for s in seeds)
+    assert prediction_error.sample_seeds(week, 32) == seeds
+    assert prediction_error.sample_seeds(eastern, 32) == seeds
+    assert prediction_error.sample_seeds(week + datetime.timedelta(weeks=1), 32) != seeds
+
+
+def test_a_sampled_week_is_scored_by_its_median_and_any_bad_draw_fails_it() -> None:
+    assert prediction_error.point_forecast([3.0, 1.0, 2.0]) == 2.0
+    boom = ValueError("no")
+    assert prediction_error.point_forecast([1.0, boom, 2.0]) is boom
+    for bad in (float("nan"), float("inf"), True, "4.5", None):
+        assert isinstance(prediction_error.point_forecast([1.0, bad]), RuntimeError)
+    assert isinstance(prediction_error.point_forecast([]), RuntimeError)
+
+
+def test_a_sampled_predictor_is_asked_with_each_seed_in_the_sandbox() -> None:
+    # Draws centred on the latest price: the median comes back close to it,
+    # and a fixed seed set makes the answer the same both times.
+    source = (STUB.read_text(encoding="utf-8").replace("def predict_next_week(", "def _point(")
+              + "\n\nimport random\n\n"
+              "def predict_next_week(state, seed):\n"
+              "    return _point(state) + random.Random(seed).uniform(-0.01, 0.01)\n")
+    asked = prediction_error.questions(*_readings())[:3]
+    answers = prediction_error.ask_in_sandbox(source, "predict_next_week", asked, samples=8)
+    assert len(answers) == 3 and all(isinstance(a, float) for a in answers)
+    deterministic = prediction_error.ask_in_sandbox(STUB.read_text(encoding="utf-8"),
+                                                    CA_PRICE_PERSISTENCE.entry, asked)
+    assert answers == pytest.approx(deterministic, abs=0.011)
+    assert prediction_error.ask_in_sandbox(source, "predict_next_week", asked,
+                                           samples=8) == answers
+    # One draw that raises fails its week only.
+    bad_seed = prediction_error.sample_seeds(asked[1].week, 8)[3]
+    flaky = source.replace("    return _point(state) +",
+                           f"    if seed == {bad_seed}:\n        raise ValueError('x')\n"
+                           "    return _point(state) +")
+    mixed = prediction_error.ask_in_sandbox(flaky, "predict_next_week", asked, samples=8)
+    assert [isinstance(a, BaseException) for a in mixed] == [False, True, False]
+
+
+def test_sampled_fallback_uses_per_call_timeout_and_skips_rest_of_failed_week(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sis import sandbox_worker
+
+    asked = prediction_error.questions(*_readings())[:3]
+    bad_seed = prediction_error.sample_seeds(asked[1].week, 4)[0]
+    timeouts: list[float] = []
+    single_calls: list[int] = []
+
+    class FakeWorker:
+        def __init__(self, source: str, entry: str, *, call_timeout_s: float = 120.0) -> None:
+            del source, entry
+            timeouts.append(call_timeout_s)
+
+        def start(self) -> FakeWorker:
+            return self
+
+        def __enter__(self) -> FakeWorker:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            pass
+
+        def close(self) -> None:
+            pass
+
+        def call(self, batch: list[list[Any]]) -> Any:
+            if len(batch) > 1:
+                raise sandbox_worker.WorkerError("timed out", harness=False)
+            seed = int(batch[0][1])
+            single_calls.append(seed)
+            if seed == bad_seed:
+                raise sandbox_worker.WorkerError("hung draw", harness=False)
+            from types import SimpleNamespace
+
+            return SimpleNamespace(results=(SimpleNamespace(ok=True, value=4.0, error=None),))
+
+    monkeypatch.setattr(sandbox_worker, "SandboxWorker", FakeWorker)
+    out = prediction_error.ask_in_sandbox("def f(s, seed): return 4.0", "f", asked,
+                                          timeout_s=15.0, samples=4)
+    assert out[0] == 4.0 and isinstance(out[1], sandbox_worker.WorkerError) and out[2] == 4.0
+    assert timeouts[0] == 60.0 and all(t == 15.0 for t in timeouts[1:])
+    # 4 draws for week 0, 1 failed draw for week 1 (3 skipped), 4 draws for week 2.
+    assert len(single_calls) == 9

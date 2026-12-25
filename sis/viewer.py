@@ -5,6 +5,11 @@ Run it::
     poetry install --with ui
     poetry run python -m sis.viewer                      # the autumn-2022 fixture
     poetry run python -m sis.viewer --trace runtime/sensor_traces/eia.jsonl
+    poetry run python -m sis.viewer --trace ... --from 2024-01-01 --to 2024-06-01
+
+A trace replays its latest weeks unless ``--from``/``--to`` name others. The
+predictor is the built one of ``--contract`` (``contracts.default``, else the
+first forecaster), else its stub, unless ``--predictor`` names a file.
 
 The chain is drawn as things, week by week. West Coast stocks are a tank and
 the retail prices are pumps. California's premium over the US price turns red
@@ -59,11 +64,15 @@ from sis.twin_view import RECORDED, SIMULATED, Timeline
 if TYPE_CHECKING:  # pragma: no cover - typing only
     import panel as pn
 
+    from sis.contract import FeatureContract
+
 TITLE = "omnibase — twin viewer"
 FIXTURE = PROJECT_ROOT / "specs" / "ca_price_next_week"
 EASTERN = ZoneInfo("America/New_York")
-AUTUMN_2022 = (datetime.datetime(2022, 8, 1, tzinfo=datetime.UTC),
-               datetime.datetime(2022, 12, 1, tzinfo=datetime.UTC))
+# How many weeks a trace replays when no window is named, and how much
+# history is drawn before the first one.
+DEFAULT_TRACE_WEEKS = 17
+DRAWN_BEFORE = datetime.timedelta(weeks=8)
 
 Ask = Callable[[Sequence[Question]], list[Any]]
 
@@ -71,24 +80,40 @@ Ask = Callable[[Sequence[Question]], list[Any]]
 # --- loading: read-only ------------------------------------------------------------
 
 
-def predictor_source(path: pathlib.Path | None = None) -> str:
-    """The predictor's source: *path*, else the built one, else the shipped stub."""
-    from sis.contract import CA_PRICE_PERSISTENCE
+def forecaster(name: str | None = None) -> FeatureContract:
+    """The forecasting contract *name*, else ``contracts.default`` if it forecasts, else
+    the first one."""
+    from sis.contract import CA_PRICE_PERSISTENCE, CA_PRICE_WHOLESALE
 
+    held: tuple[FeatureContract, ...] = (
+        CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()))
+    wanted = name if name is not None else str(config.get("contracts.default") or "")
+    found = next((c for c in held if c.name == wanted), None)
+    if found is None and name is not None:
+        raise ValueError(f"no forecasting contract named {name!r}: "
+                         f"{', '.join(c.name for c in held)}")
+    return found if found is not None else held[0]
+
+
+def predictor_source(path: pathlib.Path | None = None, *,
+                     contract: FeatureContract | None = None) -> str:
+    """The predictor's source: *path*, else *contract*'s built one, else its stub."""
     if path is None:
-        path = PROJECT_ROOT / CA_PRICE_PERSISTENCE.entry_module
+        held = contract if contract is not None else forecaster()
+        path = PROJECT_ROOT / held.entry_module
         if not path.exists():
-            assert CA_PRICE_PERSISTENCE.stub_candidate_path is not None
-            path = PROJECT_ROOT / CA_PRICE_PERSISTENCE.stub_candidate_path
+            if held.stub_candidate_path is None:
+                raise ValueError(f"{held.name} has nothing built and no stub to ask")
+            path = PROJECT_ROOT / held.stub_candidate_path
     return path.read_text(encoding="utf-8")
 
 
-def sandboxed(source: str, *, timeout_s: float = 120.0) -> Ask:
-    """Ask *source*'s predictor in a sandbox worker, one batch per replay."""
-    from sis.contract import CA_PRICE_PERSISTENCE
+def sandboxed(source: str, *, entry: str | None = None, timeout_s: float = 120.0) -> Ask:
+    """Ask *source*'s predictor, *entry*, in a sandbox worker, one batch per replay."""
+    asked_entry = entry if entry is not None else forecaster().entry
 
     def ask(asked: Sequence[Question]) -> list[Any]:
-        return prediction_error.ask_in_sandbox(source, CA_PRICE_PERSISTENCE.entry, asked,
+        return prediction_error.ask_in_sandbox(source, asked_entry, asked,
                                                timeout_s=timeout_s)
 
     return ask
@@ -166,24 +191,20 @@ def load_fixture(directory: pathlib.Path = FIXTURE, *, ask: Ask | None = None) -
     readings: dict[twin_view.ReadingKey, Reading] = {}
     absent: dict[tuple[str, str, datetime.datetime, datetime.datetime], Absent] = {}
     asked: list[Question] = []
-    for path in sorted((directory / "backtests").glob("*_fixture.json")):
-        week_text = path.name.removesuffix("_fixture.json")
-        episode = json.loads(path.read_text(encoding="utf-8"))
-        state = episode["args"][0]
-        shown = [Reading.from_record(r, where=f"{where}/{path.name}") for r in state["readings"]]
+    episodes = sorted((directory / "backtests").glob("*_fixture.json"))
+    # A fixture with licensed inputs keeps its episodes private (OMNI-163).
+    episodes += sorted((directory / "private" / "backtests").glob("*_fixture.json"))
+    for path in episodes:
+        try:
+            question, shown, missing = _episode(path, where)
+        except (KeyError, IndexError, OSError, TypeError, ValueError) as exc:
+            raise ValueError(f"{where}: episode {path.name} cannot be read: "
+                             f"{type(exc).__name__}: {exc}") from exc
         for reading in shown:
             readings.setdefault(twin_view.reading_key(reading), reading)
-        for record in state["absent"]:
-            item = _absent(record, f"{where}/{path.name}")
+        for item in missing:
             absent.setdefault((item.source, item.series, item.event_time, item.known_at), item)
-        expect = json.loads((directory / "backtests" / f"{week_text}_expect.json")
-                            .read_text(encoding="utf-8"))
-        target = [r.event_time for r in shown if r.series == CALIFORNIA]
-        next_week = datetime.datetime.combine(datetime.date.fromisoformat(week_text),
-                                              datetime.time(), tzinfo=EASTERN)
-        asked.append(Question(week=max(target) if target else next_week,
-                              at=parse_event_time(state["as_of"], where=where), state=state,
-                              next_week=next_week, actual=float(expect["value"])))
+        asked.append(question)
     readme = directory / "README.md"
     fetched = _FETCHED.search(readme.read_text(encoding="utf-8")) if readme.exists() else None
     marks: frozenset[twin_view.ReadingKey] = frozenset()
@@ -194,10 +215,64 @@ def load_fixture(directory: pathlib.Path = FIXTURE, *, ask: Ask | None = None) -
                      list(absent.values()), asked, ask, marks)
 
 
+def _episode(path: pathlib.Path, where: str) -> tuple[Question, list[Reading], list[Absent]]:
+    """One fixture episode: its question, the readings it shows and what was absent."""
+    week_text = path.name.removesuffix("_fixture.json")
+    next_week = datetime.datetime.combine(datetime.date.fromisoformat(week_text),
+                                          datetime.time(), tzinfo=EASTERN)
+    episode = json.loads(path.read_text(encoding="utf-8"))
+    state = episode["args"][0]
+    shown = [Reading.from_record(r, where=f"{where}/{path.name}") for r in state["readings"]]
+    missing = [_absent(record, f"{where}/{path.name}") for record in state["absent"]]
+    expect = json.loads((path.parent / f"{week_text}_expect.json").read_text(encoding="utf-8"))
+    target = [r.event_time for r in shown if r.series == CALIFORNIA]
+    question = Question(week=max(target) if target else next_week,
+                        at=parse_event_time(state["as_of"], where=where), state=state,
+                        next_week=next_week, actual=float(expect["value"]))
+    return question, shown, missing
+
+
+def latest_weeks(readings: Sequence[Reading], weeks: int, *, target: str = CALIFORNIA,
+                 ask_after: datetime.timedelta = datetime.timedelta(0),
+                 ) -> tuple[datetime.datetime, datetime.datetime] | None:
+    """The window that asks *target*'s last *weeks* weeks: from the first of them
+    being asked to just after the last. Pure."""
+    first: dict[datetime.datetime, datetime.datetime] = {}
+    for reading in readings:
+        if reading.series == target:
+            known = first.get(reading.event_time)
+            first[reading.event_time] = reading.known_at if known is None \
+                else min(known, reading.known_at)
+    moments = sorted(known + ask_after for known in first.values())
+    if not moments:
+        return None
+    return moments[-min(weeks, len(moments))], moments[-1] + datetime.timedelta(seconds=1)
+
+
+def _fixture_dir(contract: FeatureContract) -> pathlib.Path:
+    """The fixture directory for *contract*, else the default public one."""
+    if contract.backtests:
+        parent = (PROJECT_ROOT / contract.backtests[0].fixture).parent
+        if parent.name == "backtests":
+            parent = parent.parent
+        if parent.name == "private":
+            parent = parent.parent
+        return parent
+    return FIXTURE
+
+
 def load_trace(path: pathlib.Path, *, ask: Ask | None = None,
-               start: datetime.datetime | None = AUTUMN_2022[0],
-               end: datetime.datetime | None = AUTUMN_2022[1]) -> Timeline:
-    """A sensor trace (OMNI-33), read back through the sanitising door."""
+               start: datetime.datetime | None = None,
+               end: datetime.datetime | None = None,
+               weeks: int = DEFAULT_TRACE_WEEKS,
+               ask_after: datetime.timedelta = datetime.timedelta(0)) -> Timeline:
+    """A sensor trace (OMNI-33), read back through the sanitising door.
+
+    It asks the weeks first known in ``[start, end)``; with neither given, the
+    trace's latest *weeks*. Only the readings from a little before that window
+    are drawn, though each question still holds everything known when it was
+    asked.
+    """
     from sis.adapters_real import EIA_RULES
 
     lines = sensor_trace.load(path)
@@ -210,7 +285,17 @@ def load_trace(path: pathlib.Path, *, ask: Ask | None = None,
          parse_event_time(line["event_time"], where=str(path)),
          parse_event_time(line["known_at"], where=str(path)))
         for line in lines if line.get("kind") == "reading" and line.get("reconstructed") is True)
-    asked = prediction_error.questions(readings, absent, start=start, end=end)
+    if start is None and end is None:
+        start, end = latest_weeks(readings, weeks, ask_after=ask_after) or (None, None)
+    asked = prediction_error.questions(readings, absent, start=start, end=end,
+                                       ask_after=ask_after)
+    if start is not None:
+        since = start - DRAWN_BEFORE
+        readings = tuple(r for r in readings if r.event_time >= since)
+        absent = tuple(a for a in absent if a.event_time >= since)
+    if end is not None:
+        readings = tuple(r for r in readings if r.event_time < end)
+        absent = tuple(a for a in absent if a.event_time < end)
     return _timeline(f"trace {path.name}", RECORDED, readings, absent, asked, ask, marks)
 
 
@@ -390,10 +475,12 @@ def build_scenario(ask: Ask | None) -> pn.viewable.Viewable:
 
     def render(chosen: str, seed_value: int, length: int, size: float,
                data_events: list[str]) -> pn.viewable.Viewable:
+        from sis.sandbox_worker import WorkerError
+
         try:
             timeline = load_scenario(chosen, seed=seed_value, ask=ask, weeks=length,
                                      magnitude=size, data_events=tuple(data_events))
-        except ValueError as exc:
+        except (ValueError, WorkerError) as exc:
             return pn.pane.Alert(str(exc), alert_type="danger")
         return build_replay(timeline)
 
@@ -420,6 +507,12 @@ def build_app(recorded: Timeline, ask: Ask | None) -> pn.viewable.Viewable:
                                            dynamic=True)])
 
 
+def _utc_date(text: str) -> datetime.datetime:
+    """An ISO date as midnight UTC, for ``--from``/``--to``."""
+    return datetime.datetime.combine(datetime.date.fromisoformat(text), datetime.time(),
+                                     tzinfo=datetime.UTC)
+
+
 def _main(argv: list[str] | None = None) -> int:
     import argparse
     import sys
@@ -429,9 +522,17 @@ def _main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(prog="python -m sis.viewer", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--fixture", type=pathlib.Path, default=FIXTURE)
+    parser.add_argument("--fixture", type=pathlib.Path, default=None,
+                        help="fixture directory (default: the contract's fixture)")
     parser.add_argument("--trace", type=pathlib.Path, help="a sensor trace instead of a fixture")
     parser.add_argument("--predictor", type=pathlib.Path, default=None)
+    parser.add_argument("--contract", default=None,
+                        help="the forecasting contract whose predictor is asked "
+                             "(default: contracts.default, else the first forecaster)")
+    parser.add_argument("--from", dest="start", type=_utc_date, default=None,
+                        help="with --trace: ask the weeks first known from this date")
+    parser.add_argument("--to", dest="end", type=_utc_date, default=None,
+                        help="with --trace: ... and before this one")
     parser.add_argument("--port", type=int, default=None,
                         help="default: the console's frontend.port plus one")
     parser.add_argument("--show", action="store_true", help="open a browser")
@@ -450,11 +551,18 @@ def _main(argv: list[str] | None = None) -> int:
         print(notice, file=sys.stderr)
     if mode != resolved.value:
         config.apply_cli_overrides({"sandbox.mode": mode})
-    ask = sandboxed(predictor_source(args.predictor))
+    from sis.sandbox_worker import WorkerError
+
     try:
-        recorded = (load_trace(args.trace, ask=ask) if args.trace is not None
-                    else load_fixture(args.fixture, ask=ask))
-    except (OSError, ValueError) as exc:  # TraceRefused is a ValueError
+        contract = forecaster(args.contract)
+        ask = sandboxed(predictor_source(args.predictor, contract=contract),
+                        entry=contract.entry)
+        recorded = (load_trace(args.trace, ask=ask, start=args.start, end=args.end,
+                               ask_after=contract.ask_after)
+                    if args.trace is not None
+                    else load_fixture(args.fixture if args.fixture is not None
+                                      else _fixture_dir(contract), ask=ask))
+    except (OSError, ValueError, WorkerError) as exc:  # TraceRefused is a ValueError
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     try:

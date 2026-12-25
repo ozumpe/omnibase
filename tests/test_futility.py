@@ -34,12 +34,14 @@ class Ticking:
         return self._at
 
 
-def _started(maes: list[float | None], *, contract: str = C, basis: str = BASIS
-             ) -> list[EpisodicEvent]:
+def _started(maes: list[float | None], *, contract: str = C, basis: str = BASIS,
+             predictors: list[str | None] | None = None) -> list[EpisodicEvent]:
+    versions = predictors if predictors is not None else [None] * len(maes)
     return [EpisodicEvent(cycle_id=f"c{i}", ts=f"2026-11-{i + 1:02d}T00:00:00+00:00",
                           outcome=futility.RETRAIN_STARTED, contract=contract,
-                          trigger="error_budget", trigger_mae=mae, trigger_basis=basis)
-            for i, mae in enumerate(maes)]
+                          trigger="error_budget", trigger_mae=mae, trigger_basis=basis,
+                          trigger_predictor=version)
+            for i, (mae, version) in enumerate(zip(maes, versions, strict=True))]
 
 
 # --- the pure decision ------------------------------------------------------------
@@ -78,6 +80,38 @@ def test_a_cut_smaller_than_the_minimum_is_not_an_improvement() -> None:
 def test_the_latest_retrain_with_nothing_after_it_is_not_judged() -> None:
     verdict = judge(_started([0.30, 0.30, 0.30]), C, basis=BASIS, current_mae=None, rule=RULE)
     assert not verdict.stop and verdict.streak == 2
+
+
+def test_an_unmeasured_latest_retrain_is_not_counted_as_unchanged() -> None:
+    # OMNI-299 follow-up: current_mae=None means nothing has been measured
+    # after the latest retrain yet; matching current_predictor must not count it.
+    started = _started([0.30, 0.30, 0.30], predictors=["v1", "v1", "v1"])
+    verdict = judge(started, C, basis=BASIS, current_mae=None, rule=RULE,
+                    current_predictor="v1")
+    assert not verdict.stop and verdict.streak == 2
+
+
+def test_a_retrain_that_changed_no_predictor_did_not_cut_the_error() -> None:
+    # OMNI-299 (M62): three retrains were rejected, so the same predictor "v1"
+    # kept serving, and the market alone moved the error 0.40 -> 0.30 -> 0.20.
+    # Each dip used to read as a retrain's improvement and reset the count.
+    unchanged = _started([0.40, 0.30, 0.20], predictors=["v1", "v1", "v1"])
+    verdict = judge(unchanged, C, basis=BASIS, current_mae=0.15, rule=RULE,
+                    current_predictor="v1")
+    assert verdict.stop and verdict.streak == 3
+
+
+def test_a_merged_retrain_is_judged_by_its_error() -> None:
+    # The second retrain was merged ("v2" measured the error after it): that
+    # cut counts. The third, from v2 with v2 still serving, is the streak.
+    merged = _started([0.40, 0.30, 0.20], predictors=["v1", "v1", "v2"])
+    verdict = judge(merged, C, basis=BASIS, current_mae=0.15, rule=RULE,
+                    current_predictor="v2")
+    assert not verdict.stop and verdict.streak == 1
+    # A record from before the field has no version: judged by its error alone.
+    old = _started([0.40, 0.30, 0.20])
+    assert judge(old, C, basis=BASIS, current_mae=0.15, rule=RULE,
+                 current_predictor="v1").streak == 0
 
 
 def test_other_contracts_and_other_bases_do_not_count() -> None:

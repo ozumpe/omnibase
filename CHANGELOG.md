@@ -13,6 +13,386 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+## v0.12.0 — 2026-12-25
+
+First Phase C release (epic OMNI-311), cut before the 2026-12-25 AWS run.
+New: stochastic contracts are judged on CRPS, calibration and shock-weighted
+weeks (OMNI-314, 315, 320), and the first one, `ca_price_wholesale_dist`
+(OMNI-316), can be built and judged on the weekly AWS run (OMNI-341,
+OMNI-344). Sensor discovery (OMNI-321) has a worklist, a web researcher, a
+scout, text flags and an adoption step (OMNI-322..326); discovery on the AWS
+run is off by default, and adopting a series still needs a human by default.
+The default Anthropic model is Claude Opus 5.6 (OMNI-343), with a larger
+token limit for text signals to match (OMNI-345). The scheduled run's AWS
+keys can be locked to two fixed documents (OMNI-249), which changes nothing
+until the base stack is applied and the runner policy swapped. Also: the
+post-v0.11.0 review's fixes (OMNI-288..309) and `docs/CONFIG.md`, a reference
+for every setting (OMNI-339).
+
+- OMNI-345: raise `discovery.text_output_limit` from 1000 to 8000 so
+  `claude-opus-5-6`'s always-on thinking does not truncate text-signal JSON
+  extractions (matches `review.MAX_TOKENS` and `discovery.research_turn_limit`).
+- OMNI-249 (L57): the scheduled run's AWS keys no longer need a shell on the
+  box or the right to launch one. The base stack gains two SSM documents:
+  one launches the box from a release tag, none older than the base stack's
+  (one box, one size, one encrypted 40 GB `gp3` disk), the other runs a
+  named step of the box's own release. The runner policy allows only those.
+  The driver keeps the old way until the policy is swapped
+  (`docs/AWS_RUN.md`, "Moving to the locked-down keys").
+- OMNI-344 (H23): the backtest gate can judge `ca_price_wholesale_dist`. Its
+  script was longer than Linux allows for one command-line argument, so the
+  gate never started; harness scripts now go in on standard input.
+- OMNI-342: a sandbox kill after a timeout waits until docker reports the
+  container stopped, sending the kill again if needed, and warns if it
+  still runs after 15 s (fixes a CI flake where the worker reported a
+  container stopped that was still running).
+- OMNI-325 (sensor adoption, story 1): `sis/fixture_columns.py` (FORBIDDEN)
+  adds one input series to a held-out fixture, as known by each episode, and
+  refuses any other difference; `holdout_lineage.json` beside it lets
+  the new fixture inherit the old one's used holdout judgements.
+- OMNI-325 (story 2): `sis/adoption.py` (FORBIDDEN) picks the best approved
+  candidate series for a contract, stages it as a new input in
+  `runtime/contract_staging/` for a human to promote, and records staged,
+  rejected and adopted series per held-out weeks.
+- OMNI-325 (story 3): `policy.sensor_adoption` (host-only, `human` by
+  default). `auto_new_approved` lets the loop promote a staged column from an
+  approved source and page; `python -m sis.adoption settle` records the first
+  holdout verdict on it and, after a failed one, restores the contract (in
+  `human`, stages the restore), keeping the spent judgements.
+- OMNI-325 (story 4): a `pretest` gate before the backtest screens a forecast
+  on its training split's last 8 weeks, which the proposer's prompt and
+  workbench no longer show; a rejection there spends no holdout judgement.
+  Skipped, hiding nothing, when the held-out episodes show a series the
+  split lacks (so not for `ca_price_wholesale`, whose fixture shows the LA
+  spot price).
+- OMNI-325 (story 5): an end-to-end test on synthetic data adopts a planted
+  driver and takes a decoy out again, judged by the real backtest gate.
+- OMNI-325 (review of PR 333): contracts sharing a fixture share its holdout
+  lineage; a private source's series never reaches a git-tracked file; new
+  absences and extra fields go through the sensor door; only a backtest
+  rejection or a merge settles a column; promotion writes each file whole and
+  the index last; `sis.adoption` takes the run lock and audits each write; an
+  adopted private column resets the futility stop; `pretest` skips stochastic
+  contracts and shows only the held-out fixture's series.
+- OMNI-325 (second review of PR 333): a passed feature step or one declined PR
+  no longer blocks a column's verdict; taking a losing column out leaves an
+  earlier futility stop standing (the lineage records its `origin`); a column
+  is promoted only if the captured trace gives the same values; a sibling
+  contract passes over a series its fixture already holds.
+- OMNI-321: `discovery.research_spend_usd` is $5.00 (was $1.00), and a run
+  spends at most what the hard spend cap has left, where before a cap that
+  did not fit whole refused the run.
+- OMNI-343: the default Anthropic model is `claude-opus-5-6` ($4 / $20 per
+  MTok, was `claude-opus-4-8` at $5 / $25) for the proposer, the agent's
+  review, the sensor researcher and text signals. It needs an organization
+  without zero data retention. The review's token limit is 8000 (was 4000),
+  since thinking counts toward it and this model always thinks.
+  `discovery.search_model` stays on Haiku 4.5.
+- OMNI-341: the weekly AWS run can build `ca_price_wholesale_dist` (Phase C).
+  It is a forecaster for the model-error trigger (after the twin, which stays
+  the default); a stochastic predictor is scored by the median of its
+  contract's seeded draws per week; the driver fetches the private weeks the
+  contract is judged on (`ca_price_wholesale`'s) and takes `--trigger repeat`
+  for a first build; a sampled contract's proposer is told its real bar
+  (seed, CRPS, calibration, shock weighting, scenario bounds), not the
+  deterministic one.
+- OMNI-321: `scripts/aws_scheduled_run.py run --discovery` runs the worklist,
+  research, text signals and the scout after a clean loop exit, keeping their
+  state in the bucket under `discovery/` (the base stack must be re-applied
+  for the box's write access); off by default, and no step can end the run.
+  Discovery has its own time limit (`--discovery-minutes`, 30), a page read
+  stops at its deadline even from a server that trickles bytes, and research
+  pays only for weeks whose miss is `discovery.research_min_ratio` times the
+  shock threshold, at most `discovery.research_max_tries` times per week.
+  `docs/SENSOR_ADOPTION.md` is the design for OMNI-325 (not built).
+- OMNI-326 (sensor discovery 5): `python -m sis.text_signals run` reads
+  licence-approved text sources, has the researcher model extract a fixed
+  schema per contract, keeps only events whose verbatim quote checks out, and
+  writes weekly 0/1 flags known at publication time into
+  `runtime/sensor_traces/text/`. No text stored; spend capped by
+  `discovery.text_spend_usd` under the hard cap. No text adapters yet.
+- OMNI-324 (sensor discovery 3): `python -m sis.scout run` captures each
+  approved source that has an adapter (through the licence gate and the sensor
+  door, into `runtime/sensor_traces/discovered/`) and ranks its series per
+  unexplained week, tagged "warns ahead" or "explains after the fact" by
+  `known_at`, into `runtime/discovery/candidates.jsonl`. Bounded by
+  `discovery.scout_max_fetches*`; a failing source is a logged skip. No
+  adapters are written yet. `HttpDataFetch` reads text data as sent.
+- OMNI-323 (sensor discovery 2): `python -m sis.research run` has a model
+  search the web for sources that could explain the worklist's unexplained
+  weeks, pre-scan each licence and file one proposal in Jira
+  (`discovery.proposal_project`, TES) with a licence checklist; new weeks
+  only, a source already proposed gets a comment. Spend is capped per run
+  (`discovery.research_spend_usd`, $1.00) and reserved under the hard cap
+  (`brakes.reserve_saved`/`charge_saved`). Web search and page fetch sit behind
+  a new `WebResearch` port (replay by default; Anthropic's search tool and an
+  https text-only fetch for real). No discovered source's data is read unless
+  a human lists it in `specs/sensor_sources.json` with its licence's sha256
+  (`sis/sensor_sources.py`, FORBIDDEN; a changed licence refuses and pages).
+- OMNI-339: `docs/CONFIG.md` documents every setting: engine keys (tables
+  generated from `sis.config.SCHEMA` by `scripts/config_reference.py`), other
+  env vars, secrets, contract fields and Terraform variables.
+  `tests/test_config_reference.py` fails when one is missing.
+- OMNI-338 (L101, Olaf's option A): every loop validation runs with a fresh
+  seed from `secrets` (`gauntlet.validation_seed`), every gauntlet `Result`
+  carries it, and the cycle's episodic record keeps it as `gauntlet_seed`
+  (private log only), so a stochastic candidate is never judged twice on the
+  same noise draws and any verdict can be rerun. An unchanged resubmission is
+  still not judged again.
+- OMNI-333: the landing page's map tab no longer overflows a 390px screen
+  (`.map-controls` wraps and may shrink), and each deploy stamps `style.css`
+  and the scripts with their content hash (`scripts/stamp_assets.py`, run by
+  the Pages workflow), so a returning visitor never pairs new HTML with a
+  cached old stylesheet.
+- OMNI-337 (L100): Serve test setup (`tests/conftest.py`'s
+  `reset_serve_apps`) fails with the application's name and the original
+  cause when Serve's status or a delete fails, or an application is still
+  listed afterwards, instead of reusing a cluster that may hold a stale
+  application. An unstarted Serve still has nothing to reset; session-exit
+  cleanup stays best-effort.
+- OMNI-322 (Phase C 7, sensor discovery 1): `python -m sis.discovery worklist
+  --contract <name>` lists the weeks the live predictor missed by more than the
+  training split's shock threshold (or that a futility stop named), tags each
+  explained (refinery-outage flag, or an input past its own training
+  threshold) or unexplained, and appends new ones to
+  `runtime/discovery/worklist.jsonl`. Offline; licensed series are never used
+  or written. Proposed STRICT.
+- OMNI-316 (Phase C 5): the first stochastic contract, `ca_price_wholesale_dist`,
+  after Olaf's design: `ca_price_wholesale`'s held-out weeks and training split
+  answered with 32 seeded samples, CRPS skill against persistence plus the
+  training split's weekly changes (margin 10%), calibration within z = 3,
+  explained shocks (LA spot jump, US retail move, or PADD 5 stocks drop)
+  weighted 3, a plausible-prices invariant, a supply-shock bound (the median
+  rises), its own holdout budget of 25 and a stub whose spread is derived from
+  the public training split. `runtime/ca_price_wholesale_dist.py` joins the SOFT
+  targets.
+- OMNI-334 (H22): a stochastic backtest samples each episode with its own
+  seeds, hashed from the run's seeds and the episode
+  (`backtest.episode_seeds`); the incumbent gets the same set. Before, every
+  question got the same seeds, so a model drawing from its seed alone showed
+  the same noise on every week, and an exact model failed calibration on some
+  runs. The Phase C demo's candidates now draw from their seed alone.
+- OMNI-335 (H21): `scoring.calibration` accounts for discrete rank-grid
+  `attainable_coverage(samples, level)` in both the expected coverage and
+  binomial band when `samples` is given (passed by the stochastic backtest from
+  `sampled_runs`), preserving deterministic mid-rank tie handling and refusing
+  sample counts whose attainable coverage is 0 or 1 at declaration.
+- OMNI-336 (L99): `scoring.crps` avoids intermediate overflow in weighted
+  adjacent-sample spans (e.g. `crps([-1e308, 1e308], 1e308) == 5e307`) while
+  keeping full precision for nearby large values.
+- OMNI-317 (Phase C 6): `scripts/phase_c_demo.py`, a credential-free demo of
+  the stochastic gates on a seeded synthetic contract: a calibrated model is
+  accepted, an always-climatology one rejected for no skill, an over-confident
+  one rejected as miscalibrated, all through `gauntlet.validate` in the
+  subprocess sandbox (SENSOR_RUNBOOK.md).
+- OMNI-315 (Phase C 4): distributional invariants and scenario bounds for
+  stochastic contracts. The invariant gate hands a stochastic contract's laws
+  the N seeded samples (each a finite number), and new contract field `bounds`
+  (`invariant.ScenarioBound` with `scoring.Bound`s) states expected bounds on a
+  seeded scenario's forecast, e.g. after a shock the median rises and the 90%
+  interval widens. Seeds ride in the reject reason; bounds only refute, so a
+  contract with them needs a held-out skill check.
+- OMNI-320 (Phase C 5a): shock-weighted held-out scoring for stochastic
+  contracts. New `FeatureContract.shocks` (`ShockWeighting`): a held-out week
+  that moved beyond a quantile of the training split's weekly moves is a shock;
+  it weighs more in the skill and incumbent comparisons only when the
+  contract's oracle says a known input moved with it. Unexplained shocks keep
+  weight 1 and are counted (`Result.unexplained_shocks`, "likely missing input"
+  in the reason). `scoring.paired_comparison` takes optional weights.
+- OMNI-314 (Phase C 3): a stochastic forecast must be calibrated as well as
+  skilled. The held-out coverage of central intervals (PIT from ranks; levels
+  0.5 and 0.9, band of two binomial standard errors) is checked before skill;
+  an over- or under-confident candidate is rejected with its own reason. New
+  contract field `calibration` (`scoring.CalibrationCheck`). A stochastic
+  contract with held-out episodes must name a skill check and hold at least
+  `calibration.min_questions` (default 20) of them.
+- OMNI-327: the landing page is restyled as a dark dashboard after Olaf's
+  OmniTrack mock-up: a sticky header with three views (forecast and
+  scoreboard, regional price map, attempts, cost and loop; `#map` and
+  `#tried` open one directly), a KPI strip, an area inspector beside the map
+  and the attempts as a table. Every value it showed before is still shown;
+  mock-up sections with no data source are filed as OMNI-328..332 under
+  OMNI-321. No web fonts or third-party scripts.
+- OMNI-309 (L97): `python -m sis.viewer --trace` replays the trace's latest
+  weeks (or `--from`/`--to`) with the predictor of `--contract` (default
+  `contracts.default`), draws only the readings from a little before that
+  window, and refuses a malformed fixture episode by name instead of crashing.
+  STAGED_DELIVERY and ENGINE_RULES now name the reviewer's own model,
+  `self_reviewed`, every config section, PADD 5 utilisation with
+  `sis/events.py`, and `sis/promotion.py`, `sis/futility.py`, `sis/events.py`
+  and `sis/llm.py` as FORBIDDEN.
+- OMNI-306 (L94): a conversation turn or token count without tools sends no
+  tool fields to Anthropic (`tools`, `tool_choice`) or to Gemini's
+  `countTokens` (`tools`), as the OpenAI-compatible adapter and Gemini's
+  turns already did.
+- OMNI-310: the two develop blue/green tests whose verdict rests on live
+  latency (a merge that must switch, a slower merge that must be retired) are
+  marked `timing`, so they run serially after the parallel run instead of on a
+  loaded box.
+- OMNI-313 (Phase C 2): the backtest gate's stochastic comparator. A contract
+  with `determinism: stochastic` is sampled in one worker batch of
+  `sampled_runs` seeds per episode (new contract field, default 32) drawn from
+  the validation's seed; a candidate not reproducible under its seed (including
+  period-N cycling), or one whose held-out samples ignore it, is rejected;
+  held-out episodes (at least 2 when `BacktestSkill` is set) are scored by CRPS
+  and must beat the baseline by the skill's margin and, on a retrain, the
+  merged model, each by a paired t-interval on the margin-adjusted contrast
+  (a tie loses; unmeasurable baselines are harness faults). Also hardens
+  `sis/scoring.py` (OMNI-312): exact non-negative empirical-CDF integral for
+  CRPS (no `inf - inf → 0.0` overflow or large-offset cancellation), exact
+  paired margin contrast `c_i - (1 - m) * r_i`, `t_quantile` bounds validation,
+  and strict `bool` checks on `brier`/`log_score`. Deterministic contracts run
+  a byte-identical script.
+- OMNI-307 (L95): the GitHub adapter's write reads the file first through the
+  same check as `_get_file` (a 5xx retried, any failure but a 404 raised), so
+  a 403 or an outage on the read no longer turns into a write without the
+  file's sha and a misleading 422.
+- OMNI-304 (L92): the agent's review rules find `locals()`, a dunder built
+  from constant pieces (`'__' + 'class' + '__'`, `'_' * 2`, `''.join`,
+  f-strings), `string.Formatter`, and a module reached through other modules
+  (`re.enum.bltns`, `collections.abc.sys`, `from re import enum`). The
+  reviewer's reply is read object by object, so braces in its prose no longer
+  hide the answer, and two different answers are not an approval.
+- OMNI-305 (L93): a promotion that brings episodes (a rotation, a rebuild)
+  removes the episode files under `specs/<name>/backtests/` and
+  `private/backtests/` that it does not name; one that brings none (a
+  training split alone) leaves them. Staging removes a symlink named for the
+  contract instead of following it.
+- OMNI-308 (L96): a gate's harness that ends on a worker timeout or crash
+  closes every sandbox worker it opened before `os._exit`, the backtest's
+  incumbent included, so none keeps running and no `/tmp/sis-worker-*`
+  directory is left behind (`sandbox_worker._OPEN`).
+- OMNI-319 (Phase C): the price map refreshes itself. The Pages workflow
+  rewrites `site/data/prices.json` from EIA's public bulk file at every
+  deploy and on Tuesdays and Thursdays, with no commit or merge; a refresh
+  that fails, or whose newest week is over 15 days old
+  (`export_price_map.py --max-age-days`), deploys nothing. The scoreboard
+  still comes from the run's records.
+- OMNI-318 (Phase C): the landing page has a price map. EIA's weekly retail
+  regular gasoline for the U.S., its regions, nine states and ten cities
+  shades each state by the finest area covering it, with a ranking, the
+  change on the week and a slider over the last year.
+  `scripts/export_price_map.py` writes `site/data/prices.json` from the bulk
+  file through the sanitising door and `sis.site_export` (its own allowlist;
+  never the trace, never a model input); `scripts/build_us_map.py` made the
+  shapes from us-atlas (ISC).
+- OMNI-312 (Phase C 1): `sis/scoring.py` (FORBIDDEN), proper scoring rules for
+  a forecast given as samples: CRPS (energy form, exact for the samples'
+  empirical distribution), Brier, log score and `exceedance_probability`, all
+  lower-is-better; non-finite or empty input is refused, never scored as 0.
+  `paired_comparison` decides per-question score differences against a
+  reference by a margin with a Student-t interval (a tie loses). The Student-t
+  quantile the benchmark uses moved here unchanged.
+- OMNI-293 (M56): `scripts/aws_secret.py` uploads every LLM key it finds
+  (`$GEMINI_API_KEY`, `$OPENAI_API_KEY` or the file's blocks, as well as
+  Anthropic's), checks each with its provider (refusing on a rejected
+  `--provider` key and skipping a rejected unneeded one with a warning), and
+  requires the ones `--provider` names (Anthropic by default).
+  `aws_scheduled_run.py run` takes
+  `--proposer-provider/--proposer-model/--reviewer-provider/--reviewer-model`,
+  exports them and each provider's key on the box, and ends before any spend
+  if the secret lacks one.
+- OMNI-294 (M57): a user turn holding tool results and text folds the text
+  into the last `functionResponse` output for Gemini, avoiding both mixed
+  parts and consecutive `user` turns so the workbench's closing note no longer
+  draws a 400.
+- OMNI-295 (M58): when the merged model a retrain must beat cannot be asked
+  (its worker breaks, hangs starting, or a call times out or dies), the
+  backtest gate ends as a harness fault instead of scoring persistence for it.
+  It gets as long as the candidate, and the harness twice the gate's time. Its
+  own failures (code that does not load, an answer that is not a number)
+  still score as the baseline. QA judges a retrain against what the SWE did
+  (the local module when nothing is merged), and a revision of a retrain is
+  judged as one.
+- OMNI-296 (M59): the outage flag's week before is the previous week on
+  record within two hours of seven days, so the weeks across a daylight-saving
+  change are flagged; a blanked utilisation now withdraws the flags made from
+  it with an absence in `events.jsonl`.
+- OMNI-297 (M60): `build_training` records `question_at`; the declaration
+  check bounds every `known_at` by it (and it by the first held-out week), so
+  a Monday capture before a Tuesday question is kept and a record after a
+  Thursday question is refused. A split without it is checked as before.
+  `load_training` refuses the licensed series the contract names.
+- OMNI-299 (M62): a harness fault, timeout or tampering is counted against
+  the holdout budget by the gate it happened at: `validate` ends its reason
+  with `[at the <gate> gate]` unless it already names that gate last, so the
+  benchmark and SLO faults that named no gate (or a candidate's words naming
+  an earlier one) count. A futility retrain is recorded with the predictor
+  version it started from (`trigger_predictor`); one whose error after was
+  measured on that same version (rejected, or not merged yet) counts as no
+  cut in error, so a market dip no longer resets the streak.
+- OMNI-301 (M64): with no loop running, `sis.admin` settles a reservation no
+  cycle reported on (`brakes.settle_saved`) before it shows or changes the
+  saved CEO state, as the next CEO would on boot: `status` counts it as spent
+  and as a failure, and a `reset-breaker` it saves is not undone by that
+  charge. A `RuntimeError` from `ray.init` falls back to the saved state too.
+- OMNI-300 (M63): `save_state` refuses, with `StateUnreadable`, to replace a
+  key whose saved state `load_state` would refuse (not an object, or in
+  DuckDB not JSON), as it already did for an unreadable file. DuckDB's
+  `episodes` gets a `seq` column, so records sharing a timestamp come back in
+  the order written, as the jsonl store gives them.
+- OMNI-298 (M61): `build_fixture.py --rotate` counts only the fresh weeks the
+  build makes episodes of toward `brakes.holdout_rotation_min_weeks`: a
+  catch-up week known before its question, or one withdrawn since, no longer
+  counts, and the refusal names them. The new held-out set and its training
+  split start at the first episode, so a later `--training` rebuild after
+  promotion gives the same `held_out_from`. The weeks the trace answers are
+  dated in the release calendar's timezone, as the build dates them.
+- OMNI-303 (M66): the landing page counts one accepted improvement per pull
+  request that passed every gate (or was merged), none for a feature's
+  intermediate steps, a second record of the same PR, or a PR a human closed
+  without merging (`site_export.improvements`). Persistence reads each week's
+  actual from every row of the contract, so a new model's first scored week
+  keeps its baseline. The margin shown is the contract's own skill margin.
+- OMNI-302 (M65): the operator UI's config panel re-reads `config.yml` after
+  each save and clears the `strict_` confirmation, so the next save compares
+  against what is on disk: a saved `strict_` key is not resubmitted, and
+  putting a value back is a change. An unset choice (`canary.backend`) offers
+  "(unset)" instead of showing its first choice, which made every save submit
+  a `strict_` change. `operator.save_edits` reads, writes and audits under an
+  exclusive lock (`runtime/config.lock`).
+- OMNI-288..292 (H16..H20): five High fixes from the post-v0.11.0 review.
+  `main.py --loop --loop-trigger model-error` now resolves the watched
+  forecaster before `bootstrap()` (and refuses an explicit non-forecasting
+  `--contract`) instead of running cycles on `sum_of_divisors` (OMNI-288).
+  `prediction_error.ask_in_sandbox` converts non-harness `WorkerError`s
+  (import failures, exits, crashes, timeouts) into failed-week answers so the
+  error series and `model_error` trigger record them, while re-raising
+  `harness=True` sandbox faults (OMNI-289). `_gate_slo` runs in an isolated
+  code directory (never mounting `ctx.tmpdir`'s backtest fixtures), protects
+  its report pipe and `perf_counter` with a per-round nonce and `BaseException`
+  handling, redacts held-out exception messages, and `_gate_backtest` runs
+  `TRAIN` episodes strictly before `HOLDOUT` episodes (OMNI-290). Step commits
+  record `Sis-Model:` so `promotion.self_reviewed` covers resumed and
+  multi-step features (failing closed on unattributed legacy commits), and
+  finishing a multi-step feature on `"no further gain"` records the branch
+  head's `candidate_sha` rather than the rejected step's (OMNI-291). Cut-off
+  retry reservation prices the review on `reviewer.llm_model`, workbench turns
+  check `spend_usd` before the closed final turn and bound worst-case charges
+  by pre-counted input tokens, and an unaffordable workbench retry refuses
+  cleanly instead of crashing as a cycle `"error"` (OMNI-292).
+- OMNI-287 (L91): a retrain still open when the weekly box run ends (its
+  cycle limit, the spend cap, the runner's time limit) is carried over to the
+  next box. The brake records it in the episodic log (`retrain_open`, closed
+  by `retrain_closed`, `sis/futility.py`), and the next box's loop carries it
+  on before reading any new firing, as the same retrain: no new page,
+  futility count or firing. Before, it was lost with the box and nothing
+  retried it for about 8 weeks.
+- OMNI-286 (L90): with `--loop-trigger model-error`, a tick that reads a
+  new window prints one `[loop] model-error <trigger> (window to <date>): …`
+  line per trigger, giving its reason and `k of N window(s) in a row` (or
+  `fired`), and a series shorter than one window says nothing was judged.
+  It prints only when the reading changes, and carries MAE and skill only.
+- OMNI-285: `sis/cost.py` prices six Gemini models (4 Carbon, 4 Neon,
+  4 Hydrogen, 3.1 Pro preview, 3.8 Flash, 3 Flash preview), so the Gemini
+  adapter can be used; each at its higher rate where Google lists two.
+- OMNI-87 (L43): the brakes' decision logic (`evaluate_brakes`,
+  `failure_weight`, the streak and budget checks, the brake config and the
+  fail-closed boot state) moved from `sis/roles.py` (STRICT) into the new
+  `sis/brakes.py`, which is FORBIDDEN. The CEO actor stays in `sis/roles.py`
+  and calls it. CLAUDE.md and ENGINE_RULES now say which part is which; the
+  `brakes.*` thresholds stay `forbidden_` config keys only a human changes.
+
 ## v0.11.0 — 2026-12-17
 
 Last batch of the hardening cycle (epic OMNI-233), cut before the 2026-12-17

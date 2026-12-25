@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import atexit
 import builtins
+import contextlib
 import json
 import os
 import pathlib
@@ -45,6 +46,7 @@ import tempfile
 import threading
 import time
 import uuid
+import weakref
 from collections.abc import Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from types import TracebackType
@@ -68,6 +70,10 @@ _STDERR_FINAL_READ_BYTES = 1024 * 1024
 _WORKER_FILE = "_sis_worker.py"
 _CANDIDATE_FILE = "candidate.py"
 _MAIN = pathlib.Path(__file__).with_name("sandbox_worker_main.py")
+
+# Every worker this process started and has not closed: what _end closes before
+# it ends the process without running any atexit hook (OMNI-308).
+_OPEN: weakref.WeakSet[SandboxWorker] = weakref.WeakSet()
 
 
 class WorkerError(RuntimeError):
@@ -216,6 +222,10 @@ class SandboxWorker:
     def start(self) -> SandboxWorker:
         """Start the sandboxed process and wait until the candidate has loaded."""
         gauntlet.ensure_sandbox_ready()  # M1: no real proposer in the soft sandbox
+        # Known to _end before it makes anything, so a harness that ends with
+        # os._exit (no atexit hook runs) still stops it and removes its
+        # directories (OMNI-308).
+        _OPEN.add(self)
         self._dir = tempfile.mkdtemp(prefix="sis-worker-")  # 0700, the host user's
         workdir = pathlib.Path(self._dir)
         (workdir / _CANDIDATE_FILE).write_text(self._source, encoding="utf-8")
@@ -361,6 +371,7 @@ class SandboxWorker:
                 if path is not None:
                     shutil.rmtree(path, ignore_errors=True)
             self._dir = self._home = None
+            _OPEN.discard(self)
 
     def __enter__(self) -> SandboxWorker:
         return self if self.running else self.start()
@@ -519,7 +530,10 @@ class SandboxWorker:
 
     def _kill(self) -> None:
         if self._container is not None:
-            gauntlet._docker_kill(self._container)  # killing the client leaves it running
+            # Killing the client leaves the container running. Whether it stopped or
+            # was reported, close() does not ask a second time.
+            gauntlet._docker_kill(self._container)
+            self._container = None
         if self._proc is not None:
             if self._own_pgrp:
                 try:
@@ -703,6 +717,12 @@ def install_proxy(
 def _end(code: int, message: str) -> NoReturn:
     sys.stderr.write(f"{PROXY_NOTE} {' '.join(message.split())[:500]}\n")
     sys.stderr.flush()
+    # os._exit runs no atexit hook: close every worker this process opened
+    # first (the backtest's incumbent too), or each kept running and left its
+    # directories behind (OMNI-308).
+    for worker in list(_OPEN):
+        with contextlib.suppress(Exception):
+            worker.close()
     os._exit(code)
 
 

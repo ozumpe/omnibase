@@ -53,7 +53,9 @@ from __future__ import annotations
 
 import bisect
 import datetime
+import hashlib
 import math
+import statistics
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -345,17 +347,136 @@ def ask(predict: Predict, asked: Sequence[Question]) -> list[Any | BaseException
     return answers
 
 
-def ask_in_sandbox(source: str, entry: str, asked: Sequence[Question], *,
-                   timeout_s: float = 120.0) -> list[Any | BaseException]:
-    """Ask an untrusted predictor, *source*, through a sandbox worker: one batch."""
-    from sis.sandbox_worker import SandboxWorker
+# A sampled batch's time limit grows with its draws, but a hung sampler must
+# not hold a capture (and the AWS run behind it) for an hour.
+MAX_SAMPLED_TIMEOUT_S = 600.0
 
-    if not asked:
+
+def sample_seeds(week: datetime.datetime, runs: int) -> list[int]:
+    """The *runs* distinct seeds a sampled predictor is asked *week* with. Pure.
+
+    A hash of the week and the draw, so scoring one version twice gives the
+    same answer, and each week gets its own draws (cf. OMNI-334).
+    """
+    when = week.astimezone(datetime.UTC) if week.tzinfo is not None else week
+    out: list[int] = []
+    draw = 0
+    while len(out) < runs:
+        key = f"{when.isoformat()}\0{draw}".encode()
+        seed = int.from_bytes(hashlib.sha256(key).digest()[:4], "big") & 0x7FFFFFFF
+        if seed not in out:
+            out.append(seed)
+        draw += 1
+    return out
+
+
+def point_forecast(samples: Sequence[Any]) -> Any:
+    """A sampled week's answer: the median of its samples, or why there is none. Pure.
+
+    The first failed draw is the week's failure; a draw that is not a finite
+    number fails the week too, so a broken sampler is never scored on its
+    healthy draws.
+    """
+    for sample in samples:
+        if isinstance(sample, BaseException):
+            return sample
+    numbers: list[float] = []
+    for sample in samples:
+        if isinstance(sample, bool) or not isinstance(sample, int | float) \
+                or not math.isfinite(sample):
+            return RuntimeError("a sample is not a finite number")
+        numbers.append(float(sample))
+    if not numbers:
+        return RuntimeError("no samples")
+    return statistics.median(numbers)
+
+
+def ask_in_sandbox(source: str, entry: str, asked: Sequence[Question], *,
+                   timeout_s: float = 120.0, samples: int = 0) -> list[Any | BaseException]:
+    """Ask an untrusted predictor, *source*, through a sandbox worker: one batch.
+
+    A sandbox fault (``exc.harness``) still raises, since no predictor was
+    judged; a predictor's own load, crash, protocol or timeout fault becomes
+    that step's failed answer so the error series records it (OMNI-289).
+
+    With *samples*, the predictor is stochastic (Phase C): each week is asked
+    once per seed of :func:`sample_seeds`, and its answer is
+    :func:`point_forecast`, the median, which the error series scores. The
+    batch gets *samples* times the time, up to :data:`MAX_SAMPLED_TIMEOUT_S`.
+    """
+    if not samples:
+        return _ask_calls(source, entry, [[question.state] for question in asked],
+                          timeout_s=timeout_s)
+    seeds = [sample_seeds(question.week, samples) for question in asked]
+    calls = [[question.state, seed] for question, drawn in zip(asked, seeds, strict=True)
+             for seed in drawn]
+    answers = _ask_calls(source, entry, calls,
+                         timeout_s=min(timeout_s * samples, MAX_SAMPLED_TIMEOUT_S),
+                         per_call_timeout_s=timeout_s, group_size=samples)
+    return [point_forecast(answers[n * samples:(n + 1) * samples]) for n in range(len(asked))]
+
+
+def _ask_calls(source: str, entry: str, calls: Sequence[list[Any]], *,
+               timeout_s: float, per_call_timeout_s: float | None = None,
+               group_size: int = 1) -> list[Any | BaseException]:
+    """Each argument list in *calls* put to *source*'s *entry*, in one worker if it can."""
+    from sis.sandbox_worker import SandboxWorker, WorkerError, WorkerStartError
+
+    if not calls:
         return []
-    with SandboxWorker(source, entry, call_timeout_s=timeout_s).start() as worker:
-        reply = worker.call([[question.state] for question in asked])
-    return [result.value if result.ok else RuntimeError(result.error or "failed")
-            for result in reply.results]
+    try:
+        with SandboxWorker(source, entry, call_timeout_s=timeout_s).start() as worker:
+            reply = worker.call(list(calls))
+        return [result.value if result.ok else RuntimeError(result.error or "failed")
+                for result in reply.results]
+    except WorkerStartError as exc:
+        if exc.harness:
+            raise
+        return [exc] * len(calls)
+    except WorkerError as exc:
+        if exc.harness:
+            raise
+        if len(calls) == 1:
+            return [exc]
+
+    # One call in the batch hung, exited or corrupted the pipe: ask one by
+    # one with the per-call timeout, reusing a worker across healthy calls so
+    # only the broken one(s) restart one. For a sampled week (group_size > 1),
+    # one failed draw already fails the week, so skip its remaining draws.
+    single_timeout = per_call_timeout_s if per_call_timeout_s is not None else timeout_s
+    answers: list[Any | BaseException] = []
+    live: SandboxWorker | None = None
+    group_failed: dict[int, BaseException] = {}
+    try:
+        for idx, call in enumerate(calls):
+            group = idx // group_size if group_size > 1 else idx
+            if group in group_failed:
+                answers.append(group_failed[group])
+                continue
+            try:
+                if live is None:
+                    live = SandboxWorker(source, entry, call_timeout_s=single_timeout).start()
+                one = live.call([call]).results[0]
+                if one.ok:
+                    answers.append(one.value)
+                else:
+                    err = RuntimeError(one.error or "failed")
+                    answers.append(err)
+                    if group_size > 1:
+                        group_failed[group] = err
+            except WorkerError as step_exc:
+                if live is not None:
+                    live.close()
+                    live = None
+                if step_exc.harness:
+                    raise
+                answers.append(step_exc)
+                if group_size > 1:
+                    group_failed[group] = step_exc
+    finally:
+        if live is not None:
+            live.close()
+    return answers
 
 
 class Recorder(Protocol):
@@ -415,4 +536,5 @@ def table(report: Report) -> str:
 
 
 __all__ = ["CALIFORNIA", "CLIMATOLOGY_YEARS", "Question", "Report", "Step", "ask",
-           "ask_in_sandbox", "climatology", "publish", "questions", "score", "skill", "table"]
+           "ask_in_sandbox", "climatology", "point_forecast", "publish", "questions",
+           "sample_seeds", "score", "skill", "table"]

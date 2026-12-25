@@ -38,6 +38,7 @@ Four things this module exists to get right:
 from __future__ import annotations
 
 import datetime
+import fcntl
 import getpass
 import json
 from collections.abc import Mapping, Sequence
@@ -268,6 +269,17 @@ def local_operator() -> str:
     return f"local:{name.strip() or 'unknown'}"
 
 
+def lock_path_for(target: Path) -> Path:
+    """The lock a save of *target* holds while it reads and writes it (OMNI-302).
+
+    A file of its own, because the write replaces *target* with a new file,
+    and a lock on the old one would no longer exclude anyone.
+    """
+    if target == config.CONFIG_FILE:
+        return RUNTIME_DIR / "config.lock"
+    return target.with_name(f".{target.name}.lock")
+
+
 def audit_path_for(target: Path, override: Path | None = None) -> Path:
     """Where the audit log lives for a save that wrote *target*.
 
@@ -344,6 +356,19 @@ def save_edits(
     recorded (:func:`local_operator`).
     """
     target = config.CONFIG_FILE if path is None else path
+    lock_path = lock_path_for(target)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    # Read, write and audit under one exclusive lock, so a second save (another
+    # browser tab, the CLI) cannot read before this one writes and then write
+    # its own edit over this one's (OMNI-302).
+    with open(lock_path, "a", encoding="utf-8") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        return _save_locked(edits, approval=approval, target=target,
+                            audit_path=audit_path, by=by)
+
+
+def _save_locked(edits: Sequence[Edit], *, approval: Approval, target: Path,
+                 audit_path: Path | None, by: str | None) -> dict[str, Any]:
     # Read the file being written, not the process-wide one: otherwise a caller
     # pointed at another path would merge this repo's values into it.
     before = config.load_file(target)

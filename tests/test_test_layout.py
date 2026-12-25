@@ -116,6 +116,58 @@ def test_the_serve_gate_in_ci_is_serial_via_a_flag_xdist_understands() -> None:
     assert "no:xdist" not in serve_line
 
 
+def test_the_fast_shards_form_a_complete_partition() -> None:
+    """Every fast module runs in exactly one shard, including future ones."""
+    fast_job = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "fast")
+    assert "shard: [actors, unit]" in fast_job
+    actors_line = next(line for line in fast_job.splitlines() if "ACTORS=" in line)
+    actors = actors_line.split('ACTORS="', 1)[1].rstrip('"').split()
+    assert actors, "actors shard must name at least one test module"
+    for rel in actors:
+        assert (PROJECT_ROOT / rel).is_file(), f"fast actors shard names missing file {rel}"
+    assert "--ignore=$f" in fast_job, (
+        "the unit shard must ignore the exact ACTORS list so any new test module runs there"
+    )
+
+
+def test_the_timing_shards_form_a_complete_partition() -> None:
+    """Every timing module runs in exactly one shard, including future ones."""
+    timing_job = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "timing")
+    targets = [
+        line.split("target:", 1)[1].strip()
+        for line in timing_job.splitlines()
+        if "target:" in line
+    ]
+    assert len(targets) == 2
+    included = set(targets[0].split())
+    ignored = {tok.removeprefix("--ignore=") for tok in targets[1].split()
+               if tok.startswith("--ignore=")}
+    assert included and included == ignored, (
+        "the second timing shard must ignore exactly the files the first shard runs, "
+        "so any newly added timing module automatically runs in the second shard"
+    )
+    for rel in included:
+        assert (PROJECT_ROOT / rel).is_file(), f"timing shard names missing file {rel}"
+
+
+def test_the_serve_shards_form_a_complete_partition() -> None:
+    """Every Serve module runs in exactly one shard, including future ones."""
+    serve_job = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "serve")
+    targets = [
+        line.split("target:", 1)[1].strip()
+        for line in serve_job.splitlines()
+        if "target:" in line
+    ]
+    assert len(targets) == 2
+    included = set(targets[0].split())
+    ignored = {tok.removeprefix("--ignore=") for tok in targets[1].split()
+               if tok.startswith("--ignore=")}
+    assert included and included == ignored, (
+        "the second serve shard must ignore exactly the files the first shard runs, "
+        "so any newly added Serve module automatically runs in the second shard"
+    )
+
+
 def test_the_files_this_module_asserts_about_exist() -> None:
     # Without this, every assertion above could pass vacuously if a path moved.
     assert CI_WORKFLOW.is_file()
@@ -166,7 +218,7 @@ def test_the_required_check_waits_for_every_job_and_always_reports() -> None:
     """
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
     gate = _job_block(workflow, "test")
-    assert "needs: [changes, lint, fast, serve, sandbox-docker, docs]" in gate
+    assert "needs: [changes, lint, fast, timing, serve, sandbox-docker, docs]" in gate
     assert "if: always()" in gate
     assert "scripts/ci_gate.py verdict" in gate
 
@@ -181,7 +233,7 @@ def test_the_workflow_is_never_skipped_by_path_filters() -> None:
 
 def test_the_suites_run_on_code_changes_and_the_docs_gate_on_docs_changes() -> None:
     workflow = CI_WORKFLOW.read_text(encoding="utf-8")
-    for job in ("lint", "fast", "serve", "sandbox-docker"):
+    for job in ("lint", "fast", "timing", "serve", "sandbox-docker"):
         assert "if: needs.changes.outputs.docs_only != 'true'" in _job_block(workflow, job)
     docs = _job_block(workflow, "docs")
     assert "if: needs.changes.outputs.docs_only == 'true'" in docs
@@ -297,6 +349,9 @@ TIMING_FLAKES = {
     "OMNI-274": ("test_org", "test_full_cycle_reaches_human_merge_gate"),
     "OMNI-141 (comment of 2026-12-04)": (
         "test_gauntlet", "test_improvement_over_provided_baseline_passes"),
+    # The develop blue/green judge times live calls the same way.
+    "OMNI-310": ("test_develop_platform", "test_a_merge_that_passes_switches_blue_and_green"),
+    "OMNI-310 (the slower merge)": ("test_develop_platform", "test_a_slower_merge_is_retired"),
 }
 
 
@@ -320,11 +375,11 @@ def test_the_default_run_excludes_the_timing_marker() -> None:
     assert "not timing" in addopts
 
 
-def test_ci_runs_the_timing_tests_serially_in_the_fast_job() -> None:
-    """Excluded by default, so without this step they would run nowhere."""
-    fast = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "fast")
-    line = next((ln for ln in fast.splitlines() if "-m \"timing" in ln), None)
-    assert line is not None, "the fast job must run the timing-marked tests"
+def test_ci_runs_the_timing_tests_serially_in_the_timing_job() -> None:
+    """Excluded by default, so without this job they would run nowhere."""
+    timing = _job_block(CI_WORKFLOW.read_text(encoding="utf-8"), "timing")
+    line = next((ln for ln in timing.splitlines() if "-m \"timing" in ln), None)
+    assert line is not None, "the timing job must run the timing-marked tests"
     assert "-n 0" in line and "no:xdist" not in line
 
 

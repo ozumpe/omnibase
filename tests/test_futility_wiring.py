@@ -15,10 +15,13 @@ from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from sis import futility, loop
 from sis.adapters import InMemoryNotifier, InMemoryTelemetry
-from sis.episodic import JsonlEpisodicStore
+from sis.episodic import EpisodicEvent, JsonlEpisodicStore
 from sis.futility import Guard, Rule
+from sis.holdout import recorded_events
 from sis.prediction_error import Step
 from tests.test_futility import Ticking
 
@@ -242,6 +245,21 @@ def test_a_retrain_left_open_goes_on_as_the_same_retrain_in_a_batch_run(
     assert [r.cycle_id for r in futility.retrains(run.store.events(), C, "b1")] == ["c1"]
 
 
+def test_a_retrain_is_recorded_with_the_predictor_it_started_from(
+        tmp_path: pathlib.Path) -> None:
+    # OMNI-299: read when the retrain is asked for, not after its cycle, which
+    # may have merged a new predictor itself (OMNI-132).
+    run = _Run(tmp_path)
+    live = ["v1"]
+    brake = loop.RetrainBrake(run.guard, C, "b1", version=lambda: live[0])
+    work = loop.Work("t", "b", trigger="error_budget", evidence={"error_budget": {"mae": 0.3}})
+    assert brake.may_start(0.3)
+    live[0] = "v2"
+    brake.started(work, {"status": "verified_awaiting_human_merge", "cycle_id": "c1",
+                         "proposed": True})
+    assert [r.predictor for r in futility.retrains(run.store.events(), C, "b1")] == ["v1"]
+
+
 def test_a_finished_retrain_leaves_nothing_to_resume(tmp_path: pathlib.Path) -> None:
     run = _Run(tmp_path)
     brake = loop.RetrainBrake(run.guard, C, "b1")
@@ -267,4 +285,135 @@ def test_the_basis_names_the_training_split(tmp_path: pathlib.Path) -> None:
     else:
         assert basis.startswith(f"training={twin.training.first}..")
         assert ",".join(twin.training.series()) in basis
-    assert loop.futility_basis(SimpleNamespace(training=None)) == "training=none"  # type: ignore[arg-type]
+    assert loop.futility_basis(SimpleNamespace(training=None, backtests=())) == "training=none"  # type: ignore[arg-type]
+
+
+def test_a_private_column_is_a_new_basis_though_training_does_not_show_it(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # PR 333 review, H7: the futility stop stayed tripped after such an adoption.
+    from sis.error_series import forecast_contract
+
+    twin = forecast_contract("ca_price_wholesale")
+    if twin.training is None:
+        pytest.skip("the training split is not in this checkout")
+    before = loop.futility_basis(twin)
+    monkeypatch.setattr(loop.holdout, "added_columns", lambda backtests: "a" * 64)
+    after = loop.futility_basis(twin)
+    assert after.startswith(before) and after != before
+
+
+def _box(run: _Run, store_path: pathlib.Path, outcomes: Sequence[tuple[str, bool]], *,
+         series: Sequence[Step], max_cycles: int) -> loop.RetrainBrake:
+    """One weekly box: a fresh store and brake, the earlier boxes' logs as history."""
+    budget, floor, window = loop.model_error_rules(SETTINGS)
+    run.store = JsonlEpisodicStore(store_path)
+    run.guard = Guard(run.store, run.notifier, RULE, history_dir=store_path.parent.parent
+                      / "history", clock=run.guard.clock)
+    brake = loop.RetrainBrake(run.guard, C, "b1", target="T", title="t", body="b")
+    trigger = loop.model_error_trigger(
+        lambda: list(series), budget=budget, floor=floor, window_weeks=window, title="t",
+        body="b", page=lambda title, _: run.error_pages.append(title),
+        may_start=brake.may_start, acted=brake.acted(), resume=brake.resume)
+    pending = iter(outcomes)
+
+    def run_cycle(work: loop.Work) -> dict[str, Any]:
+        status, proposed = next(pending)
+        run.cycles.append(work)
+        result = {"status": status, "spec_id": "plan-1",
+                  "cycle_id": f"cycle-{len(run.cycles)}", "proposed": proposed}
+        brake.started(work, result)
+        return result
+
+    loop.run_loop(lambda: loop.Tick(breaker_open=False, budget_ok=True, work=trigger()),
+                  run_cycle, interval_s=0, max_cycles=max_cycles, stop_when_idle=True,
+                  sleep=lambda _: None)
+    return brake
+
+
+def _upload(store_path: pathlib.Path, tmp_path: pathlib.Path, name: str) -> None:
+    """What the runner's sync and the next box's history fetch do with a box's log."""
+    target = tmp_path / "history" / name / "episodic.jsonl"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(store_path.read_bytes())
+
+
+def test_a_retrain_left_open_when_the_run_ends_goes_on_on_the_next_box(
+        tmp_path: pathlib.Path) -> None:
+    # OMNI-287 (L91): the open retrain lived only in the loop's memory. A run
+    # that ended at its cycle limit (or the spend cap, or the runner's time
+    # limit) lost it with the box, and the next box read the firing as acted
+    # on: nothing retried it until two new windows breached, about 8 weeks.
+    run = _Run(tmp_path)
+    series = _series([0.30] * 4)
+    _box(run, tmp_path / "box1" / "episodic.jsonl", [("review_requested", True)],
+         series=series, max_cycles=1)
+    assert [w.continued for w in run.cycles] == [False]
+    _upload(tmp_path / "box1" / "episodic.jsonl", tmp_path, "run1")
+
+    _box(run, tmp_path / "box2" / "episodic.jsonl",
+         [("rolled_back", True), ("verified_awaiting_human_merge", True)],
+         series=series, max_cycles=10)
+    assert [w.continued for w in run.cycles] == [False, True, True]
+    carried = run.cycles[1]
+    assert carried.retrain and carried.trigger == "error_budget"
+    assert "carried over" in carried.body and "review_requested" in carried.body
+    assert loop.work_firings(carried) == loop.work_firings(run.cycles[0])
+    assert len(run.error_pages) == 1, "carrying a retrain on paged again"
+    _upload(tmp_path / "box2" / "episodic.jsonl", tmp_path, "run2")
+    events = [*recorded_events(run.store, tmp_path / "history")]
+    assert [r.cycle_id for r in futility.retrains(events, C, "b1")] == ["cycle-1"]
+    assert futility.open_retrain(events, C, "b1") is None    # finished on box 2
+
+    _box(run, tmp_path / "box3" / "episodic.jsonl", [], series=series, max_cycles=10)
+    assert len(run.cycles) == 3, "a finished retrain was carried on again"
+
+
+def test_a_carried_retrain_that_proposed_nothing_stays_open_for_the_next_box(
+        tmp_path: pathlib.Path) -> None:
+    run = _Run(tmp_path)
+    brake = loop.RetrainBrake(run.guard, C, "b1", title="t", body="b")
+    work = loop.Work("t", "b", trigger="error_budget",
+                     evidence={"error_budget": {"mae": 0.3, "through": "2026-01-26"}})
+    brake.started(work, {"status": "rolled_back", "cycle_id": "c1", "proposed": True})
+    again = brake.resume()
+    assert again is not None and again.continued
+    brake.started(again, {"status": "error", "cycle_id": "c2", "proposed": False})
+    assert brake.resume() is None                    # this box drops it, as before
+    assert futility.open_retrain(run.store.events(), C, "b1") is not None
+    nxt = loop.RetrainBrake(run.guard, C, "b1", title="t", body="b").resume()
+    assert nxt is not None and nxt.continued and loop.evidence_mae(nxt.evidence) == 0.3
+    assert loop.work_firings(nxt) == ("error_budget@2026-01-26",)
+
+
+def test_a_process_reads_an_earlier_runs_open_retrain_once_and_never_after_its_own(
+        tmp_path: pathlib.Path) -> None:
+    run = _Run(tmp_path)
+    work = loop.Work("t", "b", trigger="error_budget", evidence={"error_budget": {"mae": 0.3}})
+    loop.RetrainBrake(run.guard, C, "b1").started(
+        work, {"status": "review_requested", "cycle_id": "c1", "proposed": True})
+    first = loop.RetrainBrake(run.guard, C, "b1")
+    assert first.resume() is not None
+    assert first.resume() is None                    # handed out once
+    own = loop.RetrainBrake(run.guard, C, "b1")
+    own.started(work, {"status": "no_change", "cycle_id": "c2", "proposed": True})
+    assert own.resume() is None                      # its own retrain came first
+
+
+def test_an_open_retrain_ends_with_a_close_a_new_retrain_a_stop_a_reset_or_another_basis(
+        ) -> None:
+    def event(n: int, outcome: str, basis: str = "b1") -> EpisodicEvent:
+        return EpisodicEvent(cycle_id=f"e{n}", ts=f"2026-12-{n:02d}T00:00:00+00:00",
+                                      outcome=outcome, contract=C, trigger="error_budget",
+                                      trigger_basis=basis)
+
+    opened = [event(1, futility.RETRAIN_STARTED), event(2, futility.RETRAIN_OPEN)]
+    assert futility.open_retrain(opened, C, "b1") == opened[1]
+    assert futility.open_retrain(opened, C, "b2") is None
+    assert futility.open_retrain(opened, "other", "b1") is None
+    for later in (futility.RETRAIN_CLOSED, futility.RETRAIN_STARTED, futility.FUTILE_STOPPED):
+        assert futility.open_retrain([*opened, event(3, later)], C, "b1") is None, later
+    reset = EpisodicEvent(cycle_id="r", ts="2026-12-03T00:00:00+00:00",
+                                   outcome=futility.FUTILITY_RESET, contract=C)
+    assert futility.open_retrain([*opened, reset], C, "b1") is None
+    assert futility.open_retrain([*opened, event(3, futility.RETRAIN_CLOSED, "b2")],
+                                 C, "b1") == opened[1]

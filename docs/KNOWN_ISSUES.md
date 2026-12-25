@@ -20,26 +20,17 @@ None open.
 
 ## Low
 
-- [OMNI-87] **L43** — CLAUDE.md's Hard Rules describe "cost/brakes" as one FORBIDDEN
-  unit, but only `sis/cost.py` (spend accounting) actually is; the
-  breaker/threshold decision logic (`evaluate_brakes`, `failure_weight`,
-  `CEO.report_outcome`) lives in `sis/roles.py`, which is STRICT — a test
-  pins that classification deliberately. A STRICT change (human-approved)
-  can therefore weaken the circuit breaker without touching anything the doc
-  calls FORBIDDEN. Fix: word CLAUDE.md precisely, and consider extracting the
-  pure brake-decision functions into their own FORBIDDEN module so
-  safety-critical logic doesn't share a STRICT file with ordinary actor code.
-
 - [OMNI-249] **L57** — The scheduled-run keys can read every run secret
-  through the box *(found 2026-10-26 by the weekly code review; narrowed
-  2026-12-02)*. The runner policy (`infra/aws/scheduled_runner_policy.template.json`) grants
-  `ssm:SendCommand` with `AWS-RunShellScript` (root) on the tagged box, and
-  `ec2:RunInstances` plus `iam:PassRole` for the instance role, which reads
-  the run secret. So whoever holds those keys can start the box and read
-  the Atlassian, GitHub and Anthropic credentials as root, although
-  `scripts/aws_scheduled_run.py` never does. Fix: a custom SSM document that
-  accepts only the runner's named steps, and the policy restricted to it.
-  The launch is capped to the box's size since OMNI-172.
+  through the box *(found 2026-10-26 by the weekly code review; fix built
+  2026-12-25, in force once the runner's policy is swapped)*. The policy
+  attached before the fix grants `ssm:SendCommand` with `AWS-RunShellScript`
+  (root) on the tagged box, and `ec2:RunInstances` plus `iam:PassRole` for the
+  instance role, which reads the run secret. So whoever holds those keys can
+  read the Atlassian, GitHub and Anthropic credentials. The new policy lets
+  them start two fixed SSM documents instead; the steps are in
+  `docs/AWS_RUN.md`, "Moving to the locked-down keys". Left after the swap:
+  remove the old way (tofu, `infra/aws/box`, `AWS-RunShellScript`) from
+  `scripts/aws_scheduled_run.py` and close this entry.
 - [OMNI-174] **L59** — `tests/test_feature_cycles.py::
   test_a_feature_is_planned_once_and_carried_on_after_a_restart` failed once
   in a full `pytest -n auto` run *(seen 2026-10-26; the output was not
@@ -105,6 +96,18 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-338] **L101** — the loop's validations drew their seed from the process's `random`, and `backtest.sample_seeds` promised fresh seeds without a test pinning it; `gauntlet.validation_seed` now draws each from `secrets`, every `Result` carries it, and the episodic log records it as `gauntlet_seed`
+- [OMNI-337] **L100** — `reset_serve_apps` in `tests/conftest.py` ignored failures to list or delete Serve applications, so a stale application could leak into the next module on the shared cluster; setup now fails with the application's name and the cause, and checks the cluster is empty before reuse
+- [OMNI-336] **L99** — `sis/scoring.py`'s `crps` subtracted adjacent samples before multiplying by the interval weight, overflowing to infinity on finite spans with a representable score (e.g. `[-1e308, 1e308]` at `1e308`); weighted spans now fall back to `weight * high - weight * low` only on overflow, preserving precision for nearby large values
+- [OMNI-309] **L97** — the viewer's `--trace` mode asked only autumn 2022 with the persistence predictor and drew every reading since 1990, a malformed fixture episode escaped as a raw `KeyError`; it now replays the trace's latest weeks (or `--from`/`--to`) with `--contract`'s predictor, and STAGED_DELIVERY/ENGINE_RULES caught up with the reviewer model, `self_reviewed`, config sections, PADD 5 utilisation and the FORBIDDEN list
+- [OMNI-306] **L94** — the Anthropic adapter sent `tools: []` and a `tool_choice` on a turn without tools, and its and Gemini's token counts sent `tools: []`; no tool fields go out now when there are no tools, as the contract says
+- [OMNI-310] **L98** — two develop blue/green tests judge live latency and failed under `-n auto` when the loaded box made green look 5x slower; they are now marked `timing` and run serially
+- [OMNI-307] **L95** — `GitHubVersionControl._put_file` took a 403 or 5xx on its read for "file absent" and sent a write without the sha, which failed as a misleading 422; the read now retries a 5xx and raises on any failure but a 404, as `_get_file` does
+- [OMNI-304] **L92** — the review rules missed `locals()`, dunders built from constant pieces, `string.Formatter` and modules reached through two allowlisted modules, and `parse_reply` read braces in prose as part of the answer; all are now findings, and each JSON object is tried in turn
+- [OMNI-305] **L93** — a promotion that replaced a contract's episodes (a rotation) left the superseded episode files under `specs/<name>/`, and staging over a symlink named for the contract failed; superseded episodes are now removed and the symlink is replaced
+- [OMNI-308] **L96** — a gate's harness that ended on a worker timeout or crash (`os._exit`, which runs no atexit hook) left every worker it had opened, the backtest's incumbent too, and their `/tmp/sis-worker-*` directories behind; `_end` now closes them first
+- [OMNI-286] **L90** — a model-error trigger that did not fire left no reading in the run log; each tick that reads a new window now prints each trigger's reason and how far its streak got (MAE and skill only)
+- [OMNI-87] **L43** — CLAUDE.md called "cost/brakes" FORBIDDEN, but the breaker's decision logic lived in the STRICT `sis/roles.py`; it now lives in `sis/brakes.py`, which is FORBIDDEN, and CLAUDE.md says which part is which
 - [OMNI-276] **L89** — a reply with no usage block, or counts that cannot price it, was charged what its counts said ($0 or less); it is now charged its worst case, with a warning and no usage
 - [OMNI-74] **L28** — a live canary unpickled the candidate's return values in the router and DevOps; since OMNI-48 a replica gets them from its sandbox worker as JSON (errors as a builtin exception with a message), and a test now pins that only plain data leaves a replica
 - [OMNI-76] **L31** — promotion served the source snapshotted when the canary started, even if the PR was amended and merged as amended; blue now serves what was merged, and a promotion whose merged source the canary never judged says so
@@ -162,6 +165,15 @@ None open.
 
 ## Resolved
 
+- [OMNI-344] **H23 — the backtest gate passed its script to Python as one argument, which Linux caps at 128 KiB; `ca_price_wholesale_dist`'s (354 weeks, 32 seeds each) is 218 KB, so every candidate ended as a harness fault after its proposal was paid for; a harness script now goes in on standard input**
+- [OMNI-334] **H22 — the stochastic backtest sampled every episode with the run's same seeds, so a model drawing from its seed alone showed identical noise on every question and an exact model failed calibration on some runs; each episode now gets its own seeds (`backtest.episode_seeds`).**
+- [OMNI-335] **H21 — `scoring.calibration` now centers each central-interval check and its binomial band on `attainable_coverage(samples, level)` for finite discrete PIT rank grids (threaded from `backtest._stochastic_script` via `samples=len(seeds)`), and `check_stochastic` refuses both degenerate extremes (`attainable_coverage` 0 or 1)**
+- [OMNI-292] **H20 — Spend reservation & workbench retry gaps: cross-model `retry_estimate_usd` priced the review at the proposer's model, `_workbench_complete` skipped the `spend_usd` bound on the closed final turn and charged raw JSON bytes on pre-counted turns, and a cut-off retry above `workbench_spend_usd` crashed into a cycle `"error"`**
+- [OMNI-291] **H19 — `promotion.self_reviewed` failed open on resumed or multi-step features across models, and a multi-step Class-1 feature ending on `"no further gain"` stamped the rejected candidate's `candidate_sha` onto the PR**
+- [OMNI-290] **H18 — `_gate_slo` mounted `ctx.tmpdir` (with held-out and licensed backtest fixtures) into an in-process candidate script with no verdict nonce, and `_gate_backtest` could run `TRAIN` episodes after `HOLDOUT` in one worker**
+- [OMNI-289] **H17 — `prediction_error.ask_in_sandbox` let non-harness `WorkerError`s escape, writing zero failed-week rows so `model_error`'s crashing/hanging-predictor breach never fired**
+- [OMNI-288] **H16 — `main.py --loop --loop-trigger model-error` watched `ca_price_wholesale` while running retrain cycles on `sum_of_divisors` and burning the twin's firing and futility strike**
+- [OMNI-287] **L91 — A retrain still open when the weekly box run ended was lost with the box, and the next box read its firing as acted on**
 - [OMNI-257] **L88 — Over budget, the loop still asked the model-error trigger, which paged "an improvement cycle starts" and spent the firing before the loop stopped**
 - [OMNI-256] **L87 — A weekly retrain run stopped as idle after one cycle, so a review's revision or a second attempt never ran**
 - [OMNI-255] **L86 — A retrain was recorded under its plan's spec id, so a second retrain on the same open plan read as a copy and was dropped**
@@ -177,6 +189,17 @@ None open.
 - [OMNI-281] **M53 — Provider adapters: object tool arguments, unreadable tool calls uncharged, Gemini blocked prompts and duplicate tool ids, no retry on 429/5xx, workbench review priced at the proposer's model**
 - [OMNI-282] **M54 — Holds per contract: one pending-PR record for all contracts, a surviving canary held other contracts' runs, and `main.py --contract` asked the VCS for the default contract**
 - [OMNI-284] **M55 — Serve canary: a hung green worker outlived the router's timeout, an unread merged file promoted silently, a release dropped its fallback, and the minimum step gain had no upper bound**
+- [OMNI-293] **M56 — `aws_secret.py` and the scheduled runner required an Anthropic key and could not upload, export or choose a Gemini or OpenAI one**
+- [OMNI-294] **M57 — The workbench's closing note shared a Gemini turn with function responses, which Gemini refuses with a 400**
+- [OMNI-295] **M58 — A retrain passed against persistence when the merged model's worker timed out or would not start, and QA skipped the merged-model check with nothing merged or on a revision**
+- [OMNI-296] **M59 — The refinery-outage flags skipped the two weeks across each daylight-saving change, and a flag stayed set after EIA blanked its utilisation**
+- [OMNI-297] **M60 — The training split's declaration check refused a sound split or let one reach past the first held-out question, and loading did not refuse a licensed series**
+- [OMNI-299] **M62 — Benchmark and SLO harness faults that named no gate were left out of the holdout count, and a market dip after a rejected retrain reset the futility streak**
+- [OMNI-301] **M64 — With no loop running, `sis.admin` ignored a reservation no cycle reported on, so status under-reported spend and the next boot undid a reset; it also crashed when Ray raised `RuntimeError`**
+- [OMNI-300] **M63 — A save replaced saved state whose own key `load_state` refused (the DuckDB store raised a raw JSON error instead), and DuckDB returned records sharing a timestamp in no fixed order**
+- [OMNI-298] **M61 — `build_fixture.py --rotate` counted catch-up and withdrawn weeks toward the rotation minimum, and a skipped first fresh week made a later `--training` rebuild move `held_out_from`**
+- [OMNI-303] **M66 — The landing page counted every feature step and every PR record as an accepted improvement, showed no persistence baseline on a new model's first week, and always said 10%**
+- [OMNI-302] **M65 — The operator UI compared every save with the page as first loaded, so a saved `strict_` key or an unset choice blocked later `soft_` saves and a revert read as no change; two saves at once could overwrite each other**
 - [OMNI-246] **M50 — The box's instance role could write anywhere in the artifacts bucket, the private fixtures and the box stack's state included**
 - [OMNI-244] **M49 — The review rules missed six ways to I/O: `dataclasses.sys`, `random._os`, `attrgetter('__class__…')`, an aliased `open`, a relative import and a dunder in a format string**
 - [OMNI-245] **M48 — A gate kept all of a candidate's output in memory, and a docker sandbox had no swap or file-size limit**
@@ -447,3 +470,34 @@ None open.
 [OMNI-281]: https://olafzumpe.atlassian.net/browse/OMNI-281
 [OMNI-282]: https://olafzumpe.atlassian.net/browse/OMNI-282
 [OMNI-284]: https://olafzumpe.atlassian.net/browse/OMNI-284
+[OMNI-293]: https://olafzumpe.atlassian.net/browse/OMNI-293
+[OMNI-294]: https://olafzumpe.atlassian.net/browse/OMNI-294
+[OMNI-295]: https://olafzumpe.atlassian.net/browse/OMNI-295
+[OMNI-296]: https://olafzumpe.atlassian.net/browse/OMNI-296
+[OMNI-297]: https://olafzumpe.atlassian.net/browse/OMNI-297
+[OMNI-299]: https://olafzumpe.atlassian.net/browse/OMNI-299
+[OMNI-286]: https://olafzumpe.atlassian.net/browse/OMNI-286
+[OMNI-287]: https://olafzumpe.atlassian.net/browse/OMNI-287
+[OMNI-288]: https://olafzumpe.atlassian.net/browse/OMNI-288
+[OMNI-289]: https://olafzumpe.atlassian.net/browse/OMNI-289
+[OMNI-290]: https://olafzumpe.atlassian.net/browse/OMNI-290
+[OMNI-291]: https://olafzumpe.atlassian.net/browse/OMNI-291
+[OMNI-292]: https://olafzumpe.atlassian.net/browse/OMNI-292
+[OMNI-298]: https://olafzumpe.atlassian.net/browse/OMNI-298
+[OMNI-300]: https://olafzumpe.atlassian.net/browse/OMNI-300
+[OMNI-301]: https://olafzumpe.atlassian.net/browse/OMNI-301
+[OMNI-302]: https://olafzumpe.atlassian.net/browse/OMNI-302
+[OMNI-303]: https://olafzumpe.atlassian.net/browse/OMNI-303
+[OMNI-304]: https://olafzumpe.atlassian.net/browse/OMNI-304
+[OMNI-305]: https://olafzumpe.atlassian.net/browse/OMNI-305
+[OMNI-306]: https://olafzumpe.atlassian.net/browse/OMNI-306
+[OMNI-307]: https://olafzumpe.atlassian.net/browse/OMNI-307
+[OMNI-308]: https://olafzumpe.atlassian.net/browse/OMNI-308
+[OMNI-309]: https://olafzumpe.atlassian.net/browse/OMNI-309
+[OMNI-310]: https://olafzumpe.atlassian.net/browse/OMNI-310
+[OMNI-334]: https://olafzumpe.atlassian.net/browse/OMNI-334
+[OMNI-335]: https://olafzumpe.atlassian.net/browse/OMNI-335
+[OMNI-336]: https://olafzumpe.atlassian.net/browse/OMNI-336
+[OMNI-337]: https://olafzumpe.atlassian.net/browse/OMNI-337
+[OMNI-338]: https://olafzumpe.atlassian.net/browse/OMNI-338
+[OMNI-344]: https://olafzumpe.atlassian.net/browse/OMNI-344

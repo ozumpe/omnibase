@@ -11,13 +11,13 @@ ray = pytest.importorskip("ray")
 
 from sis import org  # noqa: E402
 from sis.roles import CEO  # noqa: E402
+from tests.conftest import fresh_org  # noqa: E402
 
 
 @pytest.fixture(scope="module")
 def handles():  # type: ignore[no-untyped-def]
-    h = org.bootstrap()  # brings up the shared substrate (SelfModel/Workspace)
-    yield h
-    ray.shutdown()
+    with fresh_org() as h:
+        yield h
 
 
 def test_snapshot_reflects_outcomes(handles) -> None:  # type: ignore[no-untyped-def]
@@ -79,7 +79,7 @@ def test_a_pre_omni_24_integer_streak_still_rehydrates(handles) -> None:  # type
 
 
 def test_a_ceo_booted_from_unreadable_state_holds_the_breaker(handles) -> None:  # type: ignore[no-untyped-def]
-    from sis.roles import unreadable_brake_state
+    from sis.brakes import unreadable_brake_state
 
     ceo = CEO.remote(budget_usd=10.0, breaker_threshold=3,
                      state=unreadable_brake_state("episodic_state.json: truncated"))
@@ -155,3 +155,21 @@ def test_the_admin_cli_acts_on_the_live_ceo_and_audits_it(  # type: ignore[no-un
     assert [e["path"] for e in entries] == ["ceo.pause", "ceo.resume"]
     assert entries[0]["justification"] == reason
     assert entries[0]["before"]["paused"] is None and entries[0]["after"]["paused"] == reason
+
+
+def test_settling_saved_state_offline_matches_what_a_ceo_does_on_boot(handles) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-301: sis.admin settles an unreported reservation with no CEO running.
+    # It must leave exactly what a CEO booted from the same state would hold.
+    from sis import brakes
+
+    for state in ({"spent_usd": 0.4, "consecutive_failures": 1.0, "accepted": 2,
+                   "tripped": False, "trip_reason": None, "paused": None,
+                   "reserved_usd": 0.5, "version": 7, "lineage": "abc"},
+                  {"spent_usd": 9.8, "consecutive_failures": 0.0, "accepted": 0,
+                   "tripped": False, "trip_reason": None, "paused": None,
+                   "reserved_usd": 0.5, "version": 3, "lineage": "def"}):
+        cfg = brakes.CEOConfig(budget_usd=10.0, breaker_threshold=3)
+        ceo = CEO.remote(budget_usd=10.0, breaker_threshold=3, state=state)
+        booted = ray.get(ceo.state_snapshot.remote())
+        offline = brakes.settle_saved(state, cfg)
+        assert offline == booted, (offline, booted)

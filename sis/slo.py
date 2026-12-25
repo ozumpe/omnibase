@@ -188,6 +188,7 @@ def build_script(
     entry: str,
     slo: DomainSLO,
     start: int = 0,
+    nonce: str = "",
 ) -> str:
     """Build one round's in-sandbox timing script. Pure string building.
 
@@ -197,68 +198,88 @@ def build_script(
     An input equal to one timed earlier in the round is not called again; it
     gets that input's time.
 
-    Prints ``TIMINGS <json list of per-input seconds, in workload order>`` on
-    success. The verdict is computed back in the main process by
-    :func:`evaluate_slo`, so the thresholds live in one tested place rather
-    than inside a string.
+    Before the candidate loads, a duplicate of stdout's fd and
+    ``time.perf_counter`` are bound locally, and *nonce* tags every control
+    line so candidate output, ``sys.exit`` or ``os._exit`` cannot forge
+    timings or pose as a harness crash (OMNI-290).
     """
+    tag = f" {nonce}" if nonce else ""
     return textwrap.dedent(
         f"""\
-        import sys, json, time, ast, importlib.util
+        import sys, os, json, time, ast, importlib.util
 
-        def _load(path, name):
-            spec = importlib.util.spec_from_file_location(name, path)
-            mod = importlib.util.module_from_spec(spec)
-            spec.loader.exec_module(mod)
-            return mod
+        def _main():
+            _perf_counter = time.perf_counter
+            _dumps = json.dumps
+            _exit = os._exit
+            _report = os.fdopen(os.dup(1), "w", encoding="utf-8")
 
-        cand = _load({candidate_path!r}, "candidate")
-        oracle_path = {oracle_path!r}
+            def _say(*parts):
+                _report.write(" ".join(str(p) for p in parts) + "\\n")
+                _report.flush()
 
-        entry_fn = getattr(cand, {entry!r}, None)
-        if not callable(entry_fn):
-            print("NOENTRY", {entry!r})
-            sys.exit({EXIT_NO_ENTRY})
+            def _load(path, name):
+                spec = importlib.util.spec_from_file_location(name, path)
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
 
-        workload_name = {slo.workload!r}
-        if workload_name is None:
-            inputs = ast.literal_eval({repr(slo.inputs)!r})
-        else:
-            oracle = _load(oracle_path, "oracle") if oracle_path else None
-            make = getattr(oracle, workload_name, None) if oracle else None
-            if not callable(make):
-                print("NOWORKLOAD", workload_name)
-                sys.exit({EXIT_NO_WORKLOAD})
+            oracle_path = {oracle_path!r}
+            workload_name = {slo.workload!r}
+            if workload_name is None:
+                inputs = ast.literal_eval({repr(slo.inputs)!r})
+            else:
+                oracle = _load(oracle_path, "oracle") if oracle_path else None
+                make = getattr(oracle, workload_name, None) if oracle else None
+                if not callable(make):
+                    _say("NOWORKLOAD{tag}", workload_name)
+                    _exit({EXIT_NO_WORKLOAD})
+                try:
+                    inputs = [tuple(args) for args in make()]
+                except Exception as exc:
+                    _say("BADWORKLOAD{tag}", workload_name, repr(exc))
+                    _exit({EXIT_BAD_WORKLOAD})
+                if not inputs:
+                    _say("BADWORKLOAD{tag}", workload_name, "returned no inputs")
+                    _exit({EXIT_BAD_WORKLOAD})
+
+            # Equal inputs, decided before the candidate runs (it may change an
+            # input in place): an equal one is a cache hit, so only the first of
+            # them in this round's order is timed.
+            order = [({start!r} + step) % len(inputs) for step in range(len(inputs))]
+            first = {{}}
+            for index in order:
+                first[index] = next(j for j in order if inputs[j] == inputs[index])
+
+            _say("STARTED{tag}")
             try:
-                inputs = [tuple(args) for args in make()]
-            except Exception as exc:
-                print("BADWORKLOAD", workload_name, repr(exc))
-                sys.exit({EXIT_BAD_WORKLOAD})
-            if not inputs:
-                print("BADWORKLOAD", workload_name, "returned no inputs")
-                sys.exit({EXIT_BAD_WORKLOAD})
+                cand = _load({candidate_path!r}, "candidate")
+            except BaseException as exc:
+                _say("RAISED{tag}", "import", repr(exc))
+                _exit({EXIT_RAISED})
 
-        # Equal inputs, decided before the candidate runs (it may change an
-        # input in place): an equal one is a cache hit, so only the first of
-        # them in this round's order is timed.
-        order = [({start!r} + step) % len(inputs) for step in range(len(inputs))]
-        first = {{}}
-        for index in order:
-            first[index] = next(j for j in order if inputs[j] == inputs[index])
-        times = [None] * len(inputs)
-        for index in order:
-            if first[index] != index:
-                continue
-            args = inputs[index]
-            begin = time.perf_counter()
-            try:
-                entry_fn(*args)
-            except Exception as exc:
-                print("RAISED", index, repr(exc))
-                sys.exit({EXIT_RAISED})
-            times[index] = time.perf_counter() - begin
-        times = [times[first[index]] for index in range(len(inputs))]
+            entry_fn = getattr(cand, {entry!r}, None)
+            if not callable(entry_fn):
+                _say("NOENTRY{tag}", {entry!r})
+                _exit({EXIT_NO_ENTRY})
 
-        print("TIMINGS", json.dumps(times))
+            times = [None] * len(inputs)
+            for index in order:
+                if first[index] != index:
+                    continue
+                args = inputs[index]
+                begin = _perf_counter()
+                try:
+                    entry_fn(*args)
+                except BaseException as exc:
+                    _say("RAISED{tag}", index, repr(exc))
+                    _exit({EXIT_RAISED})
+                times[index] = _perf_counter() - begin
+            times = [times[first[index]] for index in range(len(inputs))]
+
+            _say("TIMINGS{tag}", _dumps(times))
+            _exit(0)
+
+        _main()
         """
     )

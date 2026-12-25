@@ -9,11 +9,15 @@ row have not cut the error, the likely cause is a missing input, not a bad
 model, and this module says so and stops the spending.
 
 **A retrain is judged by the error after it.** Each retrain a trigger starts
-is recorded with the window's MAE that started it (:data:`RETRAIN_STARTED`).
-The error after a retrain is the MAE that started the next one, or for the
-latest, the window's MAE now. A retrain improved when that error is at most
+is recorded with the window's MAE that started it and the version of the
+predictor it started from (:data:`RETRAIN_STARTED`). The error after a
+retrain is the MAE that started the next one, or for the latest, the
+window's MAE now. A retrain improved when that error is at most
 ``1 - min_improvement`` of the error that started it; a retrain with nothing
-after it yet is not judged. ``retrains`` non-improving retrains in a row,
+after it yet is not judged. A retrain whose error after was measured on the
+predictor it started from changed nothing (it was rejected, or is not merged
+yet), so it did not improve, however far the market moved the error
+(OMNI-299). ``retrains`` non-improving retrains in a row,
 counted back from the latest, stop the trigger for that contract: an
 improving one resets the count, and fewer than ``retrains`` never stop it.
 
@@ -33,6 +37,14 @@ futility. Nothing here touches the breaker, and the breaker still applies to
 every retrain this lets through. The records are read from this box's store
 and the earlier runs' logs (:func:`sis.holdout.recorded_events`), so a new
 box remembers a stop. None of them is a judgement on the held-out fixture.
+
+**A retrain left open is carried to the next box** (OMNI-287). A retrain
+cycle that ends with more to do (a review sent it back, a gate rejected the
+attempt, a step was committed) records :data:`RETRAIN_OPEN`; the cycle that
+finishes it records :data:`RETRAIN_CLOSED`. A run that ends first (its cycle
+limit, the spend cap, the runner's time limit) leaves the open record, and
+the next box's loop carries the retrain on before it reads any new firing
+(:func:`open_retrain`), as the same retrain: no new record, page or count.
 
 Everything that decides is pure (:func:`judge`, :func:`worst_weeks`,
 :func:`page_body`); :class:`Guard` reads and writes the store and pages.
@@ -54,7 +66,12 @@ from sis.ports import Notifier, Severity
 RETRAIN_STARTED = "retrain_started"
 FUTILE_STOPPED = "futile_stopped"
 FUTILITY_RESET = "futility_reset"
-OUTCOMES = frozenset({RETRAIN_STARTED, FUTILE_STOPPED, FUTILITY_RESET})
+RETRAIN_OPEN = "retrain_open"
+RETRAIN_CLOSED = "retrain_closed"
+OUTCOMES = frozenset({RETRAIN_STARTED, FUTILE_STOPPED, FUTILITY_RESET, RETRAIN_OPEN,
+                      RETRAIN_CLOSED})
+# The records that say where a contract's latest retrain stands (OMNI-287).
+_RETRAIN_STATE = frozenset({RETRAIN_STARTED, RETRAIN_OPEN, RETRAIN_CLOSED, FUTILE_STOPPED})
 
 # How many of the largest-error weeks a page names.
 WORST_WEEKS = 3
@@ -83,6 +100,7 @@ class Retrain:
     cycle_id: str
     ts: str
     mae: float | None              # the window's MAE that started it
+    predictor: str | None = None   # the version of the predictor it started from
 
 
 @dataclass(frozen=True)
@@ -134,7 +152,7 @@ def _since_reset(events: Iterable[EpisodicEvent], contract: str) -> list[Episodi
 
 def retrains(events: Iterable[EpisodicEvent], contract: str, basis: str) -> tuple[Retrain, ...]:
     """The retrains started for *contract* on *basis* since its last reset. Pure."""
-    return tuple(Retrain(e.cycle_id, e.ts, e.trigger_mae)
+    return tuple(Retrain(e.cycle_id, e.ts, e.trigger_mae, e.trigger_predictor)
                  for e in _since_reset(events, contract)
                  if e.outcome == RETRAIN_STARTED and e.trigger_basis == basis)
 
@@ -151,13 +169,29 @@ def acted_firings(events: Iterable[EpisodicEvent], contract: str, basis: str
                      for key in (e.trigger_firings or "").split(",") if key)
 
 
+def open_retrain(events: Iterable[EpisodicEvent], contract: str, basis: str
+                 ) -> EpisodicEvent | None:
+    """The :data:`RETRAIN_OPEN` record of a retrain left unfinished, else None. Pure.
+
+    Only while it is the latest word on *contract*'s retrains on *basis*
+    since the last reset: a later close, a newly started retrain or a futility
+    stop ends it, and another basis or a reset never inherits it.
+    """
+    latest = None
+    for event in _since_reset(events, contract):
+        if event.outcome in _RETRAIN_STATE and event.trigger_basis == basis:
+            latest = event
+    return latest if latest is not None and latest.outcome == RETRAIN_OPEN else None
+
+
 def judge(events: Iterable[EpisodicEvent], contract: str, *, basis: str,
-          current_mae: float | None, rule: Rule) -> Verdict:
+          current_mae: float | None, rule: Rule,
+          current_predictor: str | None = None) -> Verdict:
     """May a model-error trigger start another retrain for *contract*? Pure.
 
     *events* are the recorded episodic events (this box's and earlier runs').
     *basis* names the inputs the contract has now; *current_mae* is the error
-    of the window that wants the retrain.
+    of the window that wants the retrain, measured on *current_predictor*.
     """
     recent = _since_reset(events, contract)
     if any(e.outcome == FUTILE_STOPPED and e.trigger_basis == basis for e in recent):
@@ -165,10 +199,13 @@ def judge(events: Iterable[EpisodicEvent], contract: str, *, basis: str,
                        f"{contract}: retraining was stopped as futile and nothing has reset "
                        "it (a new input, or `python -m sis.admin reset-futility`)")
     started = retrains(events, contract, basis)
-    afters = [r.mae for r in started[1:]] + ([current_mae] if started else [])
+    afters = [(r.mae, r.predictor) for r in started[1:]] + (
+        [(current_mae, current_predictor)] if started else [])
     streak = 0
-    for retrain, after in zip(reversed(started), reversed(afters), strict=True):
-        verdict = improved(retrain.mae, after, rule.min_improvement)
+    for retrain, (after, measured_on) in zip(reversed(started), reversed(afters), strict=True):
+        unchanged = (after is not None and retrain.predictor is not None
+                     and retrain.predictor == measured_on)
+        verdict = False if unchanged else improved(retrain.mae, after, rule.min_improvement)
         if verdict is None:
             if streak == 0:
                 continue        # nothing after the latest yet: not judged
@@ -246,11 +283,12 @@ class Guard:
         return recorded_events(self.store, self.history_dir)
 
     def may_start(self, contract: str, *, basis: str, current_mae: float | None,
-                  target: str | None = None) -> Verdict:
+                  target: str | None = None, current_predictor: str | None = None
+                  ) -> Verdict:
         """Judge, and on a new stop record it and page once. *target* names the
         series whose error series the page draws its worst weeks from."""
         verdict = judge(self._events(), contract, basis=basis, current_mae=current_mae,
-                        rule=self.rule)
+                        rule=self.rule, current_predictor=current_predictor)
         if verdict.newly:
             self.store.append(EpisodicEvent(
                 cycle_id=EpisodicEvent.new_cycle_id(), ts=now_iso(self.clock),
@@ -264,13 +302,33 @@ class Guard:
         return verdict
 
     def started(self, contract: str, *, cycle_id: str, trigger: str, basis: str,
-                mae: float | None, firings: Sequence[str] = ()) -> None:
+                mae: float | None, firings: Sequence[str] = (),
+                predictor: str | None = None) -> None:
         """Record that *trigger* started retrain *cycle_id* from a window MAE of *mae*,
-        acting on *firings* (see :func:`acted_firings`)."""
+        measured on *predictor*, acting on *firings* (see :func:`acted_firings`)."""
         self.store.append(EpisodicEvent(
             cycle_id=cycle_id, ts=now_iso(self.clock), outcome=RETRAIN_STARTED,
             contract=contract, trigger=trigger, trigger_mae=mae, trigger_basis=basis,
-            trigger_firings=",".join(firings) or None))
+            trigger_firings=",".join(firings) or None, trigger_predictor=predictor))
+
+    def opened(self, contract: str, *, basis: str, status: str, trigger: str,
+               mae: float | None, firings: Sequence[str] = ()) -> None:
+        """Record that a retrain cycle ended in *status* with more to do (OMNI-287)."""
+        self.store.append(EpisodicEvent(
+            cycle_id=EpisodicEvent.new_cycle_id(), ts=now_iso(self.clock),
+            outcome=RETRAIN_OPEN, contract=contract, reject_reason=status, trigger=trigger,
+            trigger_mae=mae, trigger_basis=basis, trigger_firings=",".join(firings) or None))
+
+    def closed(self, contract: str, *, basis: str, status: str) -> None:
+        """Record that the open retrain ended in *status*: nothing to carry on."""
+        self.store.append(EpisodicEvent(
+            cycle_id=EpisodicEvent.new_cycle_id(), ts=now_iso(self.clock),
+            outcome=RETRAIN_CLOSED, contract=contract, reject_reason=status,
+            trigger_basis=basis))
+
+    def open_retrain(self, contract: str, *, basis: str) -> EpisodicEvent | None:
+        """The retrain an earlier run (or this one) left open, from every recorded run."""
+        return open_retrain(self._events(), contract, basis)
 
     def acted(self, contract: str, *, basis: str) -> frozenset[str]:
         """The firings already acted on, on this box or an earlier one."""
@@ -297,6 +355,7 @@ def status(events: Iterable[EpisodicEvent], contract: str) -> str:
     return f"{contract}: {started} retrain(s) since the last reset, not stopped"
 
 
-__all__ = ["FUTILE_STOPPED", "FUTILITY_RESET", "OUTCOMES", "RETRAIN_STARTED", "WORST_WEEKS",
-           "Guard", "Retrain", "Rule", "Verdict", "acted_firings", "improved", "judge",
-           "page_body", "reset", "retrains", "status", "worst_weeks"]
+__all__ = ["FUTILE_STOPPED", "FUTILITY_RESET", "OUTCOMES", "RETRAIN_CLOSED", "RETRAIN_OPEN",
+           "RETRAIN_STARTED", "WORST_WEEKS", "Guard", "Retrain", "Rule", "Verdict",
+           "acted_firings", "improved", "judge", "open_retrain", "page_body", "reset",
+           "retrains", "status", "worst_weeks"]

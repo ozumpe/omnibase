@@ -290,7 +290,7 @@ export SIS_PROPOSER=claude
 poetry run python main.py
 ```
 
-Model is `claude-opus-4-8` (adaptive thinking, cached system prompt). Default
+Model is `claude-opus-5-6` (adaptive thinking, cached system prompt). Default
 without the flag stays the offline stub.
 
 ⚠️ With a real LLM writing the code, the **docker sandbox (Level 3) is

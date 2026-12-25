@@ -86,7 +86,7 @@ policy:
   # Repo-relative paths in the SOFT tier — the designated optimisation targets.
   # Guardrail paths always win over this list.
   # env: SIS_TARGET_PATHS   flag: --policy-target-paths
-  forbidden_target_paths: ["runtime/target.py", "runtime/sort_target.py", "runtime/roman.py", "runtime/scenarios.py", "runtime/ca_price_persistence.py", "runtime/ca_price_wholesale.py"]
+  forbidden_target_paths: ["runtime/target.py", "runtime/sort_target.py", "runtime/roman.py", "runtime/scenarios.py", "runtime/ca_price_persistence.py", "runtime/ca_price_wholesale.py", "runtime/ca_price_wholesale_dist.py"]
   # Let the loop propose changes to STRICT engine code (still requires human approval
   # and a justification).
   # env: SIS_ALLOW_STRICT_CHANGES   flag: --policy-allow-strict-changes
@@ -96,6 +96,11 @@ policy:
   # Set only by the env var or the CLI flag.
   # env: SIS_FEATURE_PROMOTION   flag: --policy-feature-promotion
   forbidden_feature_promotion: "human"
+  # Who writes a staged sensor column into specs/: 'human' (a person promotes it) or
+  # 'auto_new_approved' (the loop promotes one new input column from an approved source,
+  # and removes it after a failed judgement). Set only by the env var or the CLI flag.
+  # env: SIS_SENSOR_ADOPTION   flag: --policy-sensor-adoption
+  forbidden_sensor_adoption: "human"
 
 episodic:
   # Episodic/provenance backend: 'jsonl', 'duckdb', or 'none'.
@@ -290,6 +295,75 @@ sensor:
   # argument, never read from the environment inside an actor.
   # env: SIS_SENSOR   flag: --sensor-backend
   forbidden_backend: "sim"
+
+discovery:
+  # Jira project key the sensor researcher files its proposals in.
+  # env: SIS_DISCOVERY_PROPOSAL_PROJECT   flag: --discovery-proposal-project
+  strict_proposal_project: "TES"
+  # Jira account id a sensor proposal is assigned to, the person who approves licences.
+  # Unset: unassigned.
+  # env: SIS_DISCOVERY_PROPOSAL_ASSIGNEE   flag: --discovery-proposal-assignee
+  strict_proposal_assignee: null
+  # What one research run may spend on the model and on searches, or what
+  # brakes.budget_usd has left if less, checked on a worst case before each call. A run
+  # that would pass it files what it has and says it stopped on budget.
+  # env: SIS_DISCOVERY_RESEARCH_SPEND_USD   flag: --discovery-research-spend-usd
+  forbidden_research_spend_usd: 5.0
+  # How serious a change must be before a paid search for a new sensor: an unexplained
+  # week is researched only when its miss is at least this many times its shock
+  # threshold. A week the futility stop named is researched whatever its miss (1.0:
+  # every week on the worklist).
+  # env: SIS_DISCOVERY_RESEARCH_MIN_RATIO   flag: --discovery-research-min-ratio
+  forbidden_research_min_ratio: 1.0
+  # Paid research runs a week may get without a usable answer; after that it is not paid
+  # for again.
+  # env: SIS_DISCOVERY_RESEARCH_MAX_TRIES   flag: --discovery-research-max-tries
+  forbidden_research_max_tries: 2
+  # Web searches one research run may make.
+  # env: SIS_DISCOVERY_RESEARCH_MAX_SEARCHES   flag: --discovery-research-max-searches
+  forbidden_research_max_searches: 8
+  # Pages (documentation and licence pages, never data) one research run may fetch.
+  # env: SIS_DISCOVERY_RESEARCH_MAX_FETCHES   flag: --discovery-research-max-fetches
+  forbidden_research_max_fetches: 16
+  # Output token limit of one researcher turn, thinking included; the final proposal
+  # gets twice it.
+  # env: SIS_DISCOVERY_RESEARCH_TURN_LIMIT   flag: --discovery-research-turn-limit
+  forbidden_research_turn_limit: 8000
+  # Characters of a fetched page the researcher is shown; the rest is cut.
+  # env: SIS_DISCOVERY_RESEARCH_PAGE_CHARS   flag: --discovery-research-page-chars
+  forbidden_research_page_chars: 8000
+  # Model that runs Anthropic's web search for the researcher's search port. Needs a
+  # price row in sis/cost.py.
+  # env: SIS_DISCOVERY_SEARCH_MODEL   flag: --discovery-search-model
+  strict_search_model: "claude-haiku-4-5"
+  # Data pages one scout run may fetch from approved sources, all sources together.
+  # env: SIS_DISCOVERY_SCOUT_MAX_FETCHES   flag: --discovery-scout-max-fetches
+  forbidden_scout_max_fetches: 40
+  # Data pages one scout run may fetch from one approved source.
+  # env: SIS_DISCOVERY_SCOUT_MAX_FETCHES_PER_SOURCE   flag: --discovery-scout-max-fetches-per-source
+  forbidden_scout_max_fetches_per_source: 8
+  # Most one text-signals run may spend extracting flags from approved text sources,
+  # reserved under the hard spend cap first.
+  # env: SIS_DISCOVERY_TEXT_SPEND_USD   flag: --discovery-text-spend-usd
+  forbidden_text_spend_usd: 0.5
+  # Documents one text-signals run may send to the model, all sources together.
+  # env: SIS_DISCOVERY_TEXT_MAX_DOCUMENTS   flag: --discovery-text-max-documents
+  forbidden_text_max_documents: 20
+  # Characters of a document the extractor is shown; the rest is cut.
+  # env: SIS_DISCOVERY_TEXT_DOC_CHARS   flag: --discovery-text-doc-chars
+  forbidden_text_doc_chars: 12000
+  # Output token limit of one extraction, thinking included.
+  # env: SIS_DISCOVERY_TEXT_OUTPUT_LIMIT   flag: --discovery-text-output-limit
+  forbidden_text_output_limit: 8000
+
+researcher:
+  # LLM vendor of the sensor researcher. Unset: the proposer's provider.
+  # env: SIS_RESEARCHER_LLM_PROVIDER   flag: --researcher-llm-provider
+  strict_llm_provider: null
+  # Model id of the sensor researcher. Unset: the proposer's model if the provider is
+  # the proposer's, otherwise that provider's default.
+  # env: SIS_RESEARCHER_LLM_MODEL   flag: --researcher-llm-model
+  strict_llm_model: null
 
 contracts:
   # Default contract name; --contract still overrides it per cycle.

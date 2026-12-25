@@ -98,10 +98,18 @@ touch the code a rule is about. History (what changed when) belongs in
   (`trigger@window end`, `trigger_firings`), and a new process seeds the
   trigger with those on the same basis since the last futility reset. A new
   input or a reset makes a firing that still stands worth one more retrain.
+  Each tick whose reading differs from the last prints one `[loop]
+  model-error` line per trigger: the latest window's reason and how far its
+  streak got, MAE and skill only (OMNI-286).
   **The real sensor is `EIASensor`** (OMNI-33, `sis/adapters_real.py`): EIA's
-  bulk file `PET.zip` (no key), five weekly series (PADD 5 gasoline stocks;
-  California, Los Angeles, San Francisco and US retail prices) and, since
-  OMNI-163, the daily Los Angeles RBOB spot price. **The spot price is
+  bulk file `PET.zip` (no key), six weekly series (PADD 5 gasoline stocks and
+  refinery utilisation; California, Los Angeles, San Francisco and US retail
+  prices) and, since OMNI-163, the daily Los Angeles RBOB spot price. The
+  utilisation feeds the refinery-outage flag of `sis/events.py` (OMNI-227,
+  POLICY-FORBIDDEN): a week whose utilisation fell by at least
+  `OUTAGE_DROP_POINTS` from the week before, written to
+  `runtime/sensor_traces/events.jsonl`; a training split may show it, no gate
+  reads it. **The spot price is
   Thomson Reuters' data under licence to EIA** ("Protected materials", checked
   by Olaf on 2026-10-30): it may be modelled, never redistributed. It is
   `redistributable=False`, the trace is gitignored, and a public fixture shows
@@ -345,7 +353,8 @@ touch the code a rule is about. History (what changed when) belongs in
     live canary only.
   - **Class 2** (`FeatureContract` — build what a spec describes, no
     pre-existing version to diff against): `ast.parse` → `mypy --strict` →
-    interface → acceptance → invariant gate → backtest gate → SLO gate. No
+    interface → acceptance → invariant gate → pretest gate (OMNI-325) →
+    backtest gate → SLO gate. No
     no-op (nothing to be identical to) and no differential/benchmark (no
     reference exists, and "faster" isn't what makes a feature correct).
     **The loop builds one** (OMNI-147; `--contract roman`, or a forecasting
@@ -409,6 +418,72 @@ touch the code a rule is about. History (what changed when) belongs in
     persistence's). Its fixture is private, so the contract is registered only
     once `specs/ca_price_wholesale/private.json` is promoted; a malformed one
     makes only this contract unavailable, with the reason (OMNI-176).
+  - **A stochastic contract changes only the backtest's comparator** (OMNI-313,
+    Phase C 2). With `determinism: stochastic` the gate batches `sampled_runs`
+    calls (a contract field, default 32) per episode in the candidate's worker,
+    each call receiving its own copy of the arguments; the seeds are drawn from
+    the validation's seed (`backtest.sample_seeds`), which a rejection reports,
+    fresh for every validation from `secrets` (`gauntlet.validation_seed`,
+    OMNI-338) and kept in the private episodic log (`gauntlet_seed`), so no
+    two judgements share noise draws; and each episode gets its own set hashed from them and the episode
+    (`backtest.episode_seeds`, OMNI-334), so a model drawing from its seed
+    alone shows independent noise on every question.
+    Every sample must be a finite number; re-asking a middle seed and the first
+    seed must give the same samples, or the candidate is rejected as not
+    reproducible; a candidate whose held-out samples never vary is rejected as
+    ignoring its seed. The per-backtest comparator is not used. With a
+    `BacktestSkill` (which requires at least two held-out episodes), each
+    held-out episode is scored by CRPS (the exam's own copy of
+    `sis/scoring.py`) for the candidate and the baseline (a number or a
+    sequence of samples), and `scoring.paired_comparison` must accept the
+    candidate at the skill's margin (unmeasurable baseline comparisons fail as
+    harness faults, not candidate rejections); on a retrain the incumbent is
+    asked with the episode's same seeds and must lose at margin 0, a tie losing. Failures
+    of the incumbent and rejections behave as above. A deterministic contract
+    runs the script it ran before, byte for byte
+    (`tests/test_stochastic_backtest.py`), and the validation is still one
+    holdout judgement however many samples it draws.
+  - **A stochastic forecast must also be calibrated** (OMNI-314, Phase C 3):
+    calibrated without skill is an always-climatology model, skilled without
+    calibration is over-confident, so both are checked, calibration first. For
+    each held-out episode the outcome's rank among the samples gives a PIT
+    (`scoring.pit`, deterministic mid-rank on ties); the share inside each
+    central interval (contract field `calibration`, a `scoring.CalibrationCheck`:
+    levels 0.5 and 0.9, band `z * sqrt(p * (1 - p) / n)` with z = 2 around the
+    discrete rank grid's `scoring.attainable_coverage(sampled_runs, level)` —
+    OMNI-335) must lie in its band, or the candidate is rejected as over- or
+    under-confident, naming the level, never a coverage. A stochastic contract
+    with held-out episodes must name a skill check, hold at least
+    `calibration.min_questions` (default 20, floor 5) of them, and use a
+    `sampled_runs` whose attainable coverage lies strictly in `(0, 1)` for every
+    declared level, or it is refused at declaration.
+  - **Shock weeks a known input explains count more** (OMNI-320, Phase C 5a;
+    Olaf's decision of 2026-12-19). A stochastic `FeatureContract` may set
+    `shocks` (`backtest.ShockWeighting`: an oracle `context` function, a
+    `weight` from 1 to 10, a `quantile`). The threshold is that quantile of the
+    training split's weekly moves of its target (`backtest.target_changes`,
+    `scoring.shock_threshold`), never of held-out answers. A held-out week whose
+    outcome moved beyond it from the context's `previous` is a shock; it weighs
+    `weight` in the skill and incumbent comparisons only when the context says
+    a known input moved with it (`explained`). A shock no input explains keeps
+    weight 1, so fitting it earns nothing, and is counted: the result carries
+    `unexplained_shocks` and its reason says "likely missing input", counts only
+    (M31). Weight 1 judges exactly as without weighting; calibration is never
+    weighted.
+  - **A stochastic contract's laws judge its samples, and its scenarios state
+    bounds** (OMNI-315, Phase C 4). The invariant gate does not branch: for a
+    stochastic contract each law's predicate gets the list of `sampled_runs`
+    samples (seeds from the validation's seed) instead of one output, and every
+    sample must be a finite number. Field `bounds` holds
+    `invariant.ScenarioBound`s: an oracle (or `specs/invariants.py`) function
+    `scenario(seed) -> {case: args}`, drawn `seeds` times (default 5,
+    `invariant.scenario_seeds`), and `scoring.Bound`s on the samples per case
+    (median, mean, central-interval lower/upper/width at a level, compared with
+    another case or a number; a tie never meets a strict bound). A broken bound
+    is an invariant rejection naming the scenario, its scenario seed and the
+    bound; a scenario that raises or lacks a case is a harness fault. Bounds
+    only refute (D4): a contract with them must be stochastic and have a
+    held-out skill check, or it is refused at declaration.
   - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`,
     OMNI-207, D5). Every accept or reject tells the loop a little about the
     held-out episodes, so a loop that retries until something clears the skill
@@ -419,7 +494,9 @@ touch the code a rule is about. History (what changed when) belongs in
     earlier gate, a harness fault at or before the backtest, a resubmission
     (the row's `resubmitted` field, never the reason's words, OMNI-236) and
     a cycle with no candidate do not; a timeout, tampering or exception that
-    may have reached it counts (an over-count only stops sooner). Each
+    may have reached it counts (an over-count only stops sooner). Where a
+    fault happened is the gate its reason names last: `validate` appends
+    `[at the <gate> gate]` to any that would name another (OMNI-299). Each
     candidate (`candidate_sha`) counts once per fixture (`holdout.counts`,
     OMNI-224): the same code on the same weeks gets the same verdict, so the
     "already built" re-check of a merged module, run on every cycle after the
@@ -442,7 +519,10 @@ touch the code a rule is about. History (what changed when) belongs in
     and the contract's input *basis*) and asks `Guard.may_start` before the
     next one. A retrain improved if the error after it (the MAE that started
     the next, or the window's now) is at most `1 - brakes.futility_min_improvement`
-    of the error that started it. `brakes.futility_retrains` non-improving ones
+    of the error that started it; a retrain whose error after it was measured
+    on the predictor version it started from (`trigger_predictor`: rejected,
+    or not merged yet) did not improve, whatever the market did (OMNI-299).
+    `brakes.futility_retrains` non-improving ones
     in a row stop the trigger for that contract: a `futile_stopped` record, one
     WARNING page naming the weeks with the largest errors (the contract's
     most recently scored predictor's), and no further
@@ -461,10 +541,15 @@ touch the code a rule is about. History (what changed when) belongs in
     open (`review_requested`, `rolled_back`, `feature_step`) goes on at the
     next tick as the same retrain (`RetrainBrake.resume`, OMNI-256): no new
     record, page or futility check, so a weekly run that stops when idle still
-    revises or tries again within `--loop-max-cycles`. Over budget, the
+    revises or tries again within `--loop-max-cycles`. It is also recorded
+    (`retrain_open`, then `retrain_closed` once a cycle finishes it), so a run
+    that ends first hands it to the next box, whose loop carries it on before
+    any new firing (`futility.open_retrain`, OMNI-287). Over budget, the
     trigger is not asked at all (OMNI-257): it would page that a cycle starts. The basis is
     the contract's training split, its span and series (`loop.futility_basis`),
-    so a rotation or a new input series starts a fresh count.
+    so a rotation or a new input series starts a fresh count. While the held-out
+    fixture holds an adopted column its digest is part of the basis too; one
+    that lost and was taken out leaves the basis, and an earlier stop, as before.
   - **A held-out set is replaced only by weeks no candidate has seen judged**
     (`holdout.plan_rotation`, OMNI-225, D5's rotation). `scripts/build_fixture.py
     --fixture <name> --rotate` takes the unbroken run of weeks after the
@@ -475,6 +560,8 @@ touch the code a rule is about. History (what changed when) belongs in
     digest starts its budget at zero. It refuses with fewer than
     `brakes.holdout_rotation_min_weeks` fresh weeks and says which week makes
     enough: a small held-out set lets a lucky candidate clear the skill margin.
+    Only weeks the build makes episodes of count (OMNI-298): a catch-up week or
+    a withdrawn one is no episode. The new set starts at its first episode.
     A plain build or `--training` of a promoted private fixture keeps its
     committed weeks, because adding fresh weeks to a judged set would give
     judged weeks a new budget. The training split stays public series only.
@@ -498,6 +585,20 @@ touch the code a rule is about. History (what changed when) belongs in
     a later turn that raises loses none of it. A turn cut off mid-way is
     discarded and the model told. `proposer.workbench_runs=0` keeps the
     one-shot proposal; the stub and Class 1 always do.
+  - **A forecast is screened on its training split's last weeks before a
+    held-out judgement is spent** (`sis/pretest.py`, gate `pretest`,
+    OMNI-325). The last 8 scored weeks of the split are a validation tail,
+    asked as the held-out fixture asks its weeks; the candidate must beat the
+    merged model there and be no worse than the baseline, or beat the
+    baseline when nothing is merged yet. An episode shows only the series the
+    held-out fixture shows, never the split's own context. The proposer's
+    prompt and workbench show the split only as known before the tail's first
+    question. A rejection is the `pretest` gate's, before the backtest, so it
+    spends no holdout judgement. No screen, and nothing hidden, for a stochastic
+    contract (eight weeks leave its comparison inconclusive), when the split
+    is too short (under 34 scored weeks) or when any held-out episode shows a
+    series the split lacks: the licensed LA spot price, a private sensor
+    column. A screen, not a verdict: only the held-out judgement promotes.
   - **Candidate output is compared only as plain values, and never shares an
     input object with the other side** (OMNI-46/47). `sis/canonical.py`
     rebuilds output from exact builtins before every `==` — differential,
@@ -566,25 +667,38 @@ touch the code a rule is about. History (what changed when) belongs in
     canonicaliser (`sis/canonical.py`), the hot-deploy sandbox
     worker (`sis/sandbox_worker.py`, `sis/sandbox_worker_main.py`), what `develop`'s
     blue serves (`sis/develop_platform.py`, OMNI-133), the agent's own review
-    (`sis/review.py`, OMNI-131), the contract layer (`sis/contract.py`, `sis/backtest.py`, `sis/invariant.py`,
+    (`sis/review.py`, OMNI-131), who may merge a verified feature into
+    `develop` (`sis/promotion.py`, OMNI-132), the contract layer (`sis/contract.py`, `sis/backtest.py`, `sis/invariant.py`,
     `sis/slo.py`, `sis/clock.py`), the ports with the `Sensor` and the shape
     of a reading (`sis/ports.py`, OMNI-31), the door sensor data comes in
     through (`sis/sensor_input.py`, OMNI-32), the capture trace
-    (`sis/sensor_trace.py`, OMNI-33), what a replay shows a model and the
+    (`sis/sensor_trace.py`, OMNI-33), the event signal derived from it
+    (`sis/events.py`, OMNI-227), which discovered sources a human approved
+    and whether their licence still reads as approved (`sis/sensor_sources.py`
+    with `specs/sensor_sources.json`, OMNI-323), what a replay shows a model and the
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
-    OMNI-35), which scenario generator drives a twin (`sis/scenarios.py`,
+    OMNI-35), how a sensor column gets into a fixture, which one, and the
+    screen on training weeks (`sis/fixture_columns.py`, `sis/adoption.py`,
+    `sis/pretest.py`, OMNI-325), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
-    error is computed (`sis/prediction_error.py`, OMNI-36), how judgements of a
-    held-out fixture are counted (`sis/holdout.py`, OMNI-207), what the
+    error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
+    rules a stochastic forecast is judged by (`sis/scoring.py`, OMNI-312), how judgements of a
+    held-out fixture are counted (`sis/holdout.py`, OMNI-207), when retraining
+    stops as futile (`sis/futility.py`, OMNI-228), what the
     proposer's workbench may reach and spend (`sis/workbench.py`, OMNI-206),
     the contract-author approval gate
     (`sis/contract_author.py`), the door to the public landing page
     (`sis/site_export.py`, OMNI-229: only public series, and a rejection's
     verdict without its reason),
     `specs/` (the exam itself — oracles, acceptance tests, domain laws, backtest
-    fixtures), cost accounting (`sis/cost.py` — the breaker/threshold logic
-    itself lives in `sis/roles.py`, which is only STRICT; see KNOWN_ISSUES
-    L43), settings/secrets, **the configuration
+    fixtures), cost accounting (`sis/cost.py`), the brakes' decision logic
+    (`sis/brakes.py`, OMNI-87: which brake trips, how much a failed cycle adds
+    to the streak, whether an attempt fits the hard cap; the CEO actor that
+    holds the state, `sis/roles.py`, stays STRICT, and the thresholds are
+    `brakes.*` keys, `forbidden_` in the operator UI, so only a human edits
+    them, by hand, env or CLI), the LLM boundary (`sis/llm.py`, OMNI-275:
+    billing of lost calls, keys, transport, the reviewer's client),
+    settings/secrets, **the configuration
     (`sis/config.py` + `config.yml`, OMNI-27)**, the adapters,
     what a Serve replica runs and with which environment (`sis/serve_cloud.py`,
     `sis/serving.py`, OMNI-243), `Dockerfile.gauntlet` and its
@@ -598,13 +712,15 @@ touch the code a rule is about. History (what changed when) belongs in
     (the scenario generator's working copy, OMNI-34, D7),
     `runtime/ca_price_persistence.py` (OMNI-36's predictor, Class 2, absent
     until built), `runtime/ca_price_wholesale.py` (OMNI-163's, likewise),
+    `runtime/ca_price_wholesale_dist.py` (OMNI-316's, likewise),
     extendable via
     `policy.target_paths` / `SIS_TARGET_PATHS`. **Guardrail classification always
     wins** — and that ordering is now load-bearing rather than tidy, because the
     target list is itself a config key: "name the config as a target, then
     rewrite the spend cap" is inert only because `classify` checks the guardrail
     list first. Asserted in `tests/test_config.py`.
-- **The one write path into `specs/` is human-approved** (`sis/contract_author.py`,
+- **The one write path into `specs/` is human-approved** (bar one sensor
+  column, below) (`sis/contract_author.py`,
   OMNI-21/26): a spec drafts into `runtime/contract_staging/` (loop-writable, no
   gate reads it), and `promote()` raises `RequiresHumanApproval` with no
   override. **What is promoted is what was reviewed** (OMNI-68): staging writes
@@ -616,6 +732,15 @@ touch the code a rule is about. History (what changed when) belongs in
   domain laws. A discrimination check runs the drafted exam against a null
   implementation before a human sees it, so an exam that asserts nothing is
   flagged rather than silently approved.
+  The exception (OMNI-325, `docs/SENSOR_ADOPTION.md`): with
+  `policy.sensor_adoption: auto_new_approved` (host-only), `sis/adoption.py`
+  promotes a staged change that is exactly one new input column from an
+  approved source, re-checked from disk by `sis/fixture_columns.py`, and
+  removes it again after a failed judgement. A private or licensed series goes
+  only into the gitignored fixture. The command holds the run lock, and each
+  write is audited and paged. The files, and the lineage that carries the
+  spent holdout judgements over, belong to the fixture, so every contract
+  judged on it shares them. Anything else stops at a human.
 - Branches: `feature/*` → `develop` → `main`. Never push to `develop`/`main` directly
   (see workflow below).
 - Secrets: `secrets.local.yml` (gitignored) locally; AWS Secrets Manager in cloud
@@ -646,6 +771,9 @@ touch the code a rule is about. History (what changed when) belongs in
   promotes it and records it as the agent's. A refusal leaves the PR for a
   human. Releases to `main` stay human-only.
 - Hard LLM spend cap + cost-per-accepted-improvement SLO + circuit breaker (CEO brakes).
+  Which brake trips and how much an outcome counts is decided by pure functions
+  in `sis/brakes.py` (FORBIDDEN, OMNI-87); the `CEO` actor in `sis/roles.py`
+  only holds the state and calls them.
   **Brake state fails closed** (OMNI-61): written atomically (`sis/atomic.py`);
   a state file that exists but cannot be read boots the CEO with the breaker
   *open* and a named reason, and is never overwritten; `episodic.store=none` is
@@ -801,7 +929,9 @@ touch the code a rule is about. History (what changed when) belongs in
   `poetry run pytest -m timing -n 0`, as CI's fast job does after its parallel
   run. That includes a full cycle on a Class 1 contract, whose gauntlet runs
   in a Ray actor. To find them, record where `benchmark_runs_decision` is
-  reached from the gauntlet (28 tests on 2026-12-09).
+  reached from the gauntlet (28 tests on 2026-12-09). A test whose verdict
+  rests on live latency, such as a develop blue/green judgment that must
+  switch or must retire a slower merge, is marked `timing` too (OMNI-310).
 - **Writing a Serve test: `deploy_canary` attaches green at
   `DEFAULT_CANARY_WEIGHT` (5%), not 0.** A test that asserts blue answered
   must `shift_traffic(v, 0.0)` first, or it fails one run in twenty.
@@ -821,7 +951,8 @@ touch the code a rule is about. History (what changed when) belongs in
   installed than on one that does not.
 - Twin viewer (OMNI-40): `poetry run python -m sis.viewer` replays the
   autumn-2022 fixture (`specs/ca_price_next_week`) week by week; `--trace
-  PATH` replays a capture instead, and a second tab drives generated
+  PATH` replays a capture instead (its latest weeks, or `--from`/`--to`),
+  asking the predictor of `--contract` (default: `contracts.default`), and a second tab drives generated
   scenarios (hatched, labelled SIMULATED, D4). It draws the chain as a tank
   and pumps, with refineries and demand drawn empty (no adapter yet), and a
   toggle between what was published by then and everything. What to show is
@@ -840,7 +971,8 @@ touch the code a rule is about. History (what changed when) belongs in
   - Precedence: **CLI flag > env var > `config.yml` > built-in default.** Every
     legacy `SIS_*` var still works — it is the env layer.
   - Sections: `brakes`, `sandbox`, `policy`, `episodic`, `adapters`, `proposer`,
-    `canary`, `loop`, `sensor`, `contracts`. Each key is prefixed `forbidden_` /
+    `reviewer`, `canary`, `loop`, `model_error`, `sensor`, `contracts`,
+    `frontend`. Each key is prefixed `forbidden_` /
     `strict_` / `soft_`.
   - **The prefix gates the human operator UI (OMNI-28), not the loop.** The loop
     is stopped by `config.yml` and `sis/config.py` both being POLICY-FORBIDDEN,
@@ -865,6 +997,8 @@ touch the code a rule is about. History (what changed when) belongs in
 - Operate a running loop: `poetry run python -m sis.admin status|pause|resume|reset-breaker
   --reason "..."` (OMNI-61) — acts on the live CEO, audited to
   `runtime/operator_audit.jsonl`. `pause` idles the loop without tripping anything.
+  With no loop running it changes the saved state instead, after settling a
+  reservation no cycle reported on as the next CEO would (OMNI-301).
 - Docker sandbox image: `docker build -t sis-gauntlet:latest -f Dockerfile.gauntlet .`
   It installs the gate tools (mypy, pytest and what they need; not hypothesis,
   whose invariant harness runs on the host since OMNI-146) from

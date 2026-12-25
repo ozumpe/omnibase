@@ -260,7 +260,13 @@ def _widget_for(view: KeyView) -> pn.widgets.Widget:
                               "stylesheets": [brand.WIDGET_CSS]}
 
     if key.choices:
-        return pn.widgets.Select(options=list(key.choices), value=value, **common)
+        # An optional choice key offers "unset" too: otherwise a saved value
+        # cannot be cleared back to None, and an unset key shows its first
+        # choice so every save submits a change nobody made (OMNI-302).
+        options: dict[str, Any] = {str(choice): choice for choice in key.choices}
+        if value is None or key.kind is Kind.OPT_STR:
+            options = {"(unset)": None, **options}
+        return pn.widgets.Select(options=options, value=value, **common)
     if key.kind is Kind.BOOL:
         return pn.widgets.Checkbox(value=bool(value), **common)
     if key.kind in (Kind.INT, Kind.OPT_INT):
@@ -334,6 +340,10 @@ def build_config_panel() -> pn.viewable.Viewable:
         except (EditRefused, ValueError, KeyError) as exc:
             _flash(status, f"Refused: {exc}", "danger")
             return
+        # What is on disk now is what the next save compares against, and the
+        # confirmation was for these changes only (OMNI-302).
+        views[:] = operator.review()
+        confirm.value, justification.value = False, ""
         changed = ", ".join(edit.path for edit in edits)
         _flash(
             status,

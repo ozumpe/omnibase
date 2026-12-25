@@ -162,6 +162,45 @@ def test_the_new_rules_leave_plain_code_alone(lines: str) -> None:
     assert review.rule_findings(_subject(f"{lines}\n{HEAD}", base="")) == []
 
 
+# OMNI-304: the gaps the post-v0.11.0 review found.
+@pytest.mark.parametrize(("lines", "finding"), [
+    ("x = locals()['__' + 'builtins' + '__']['open']", "calls locals()"),
+    ("x = '__' + 'builtins' + '__'", "names __builtins__ in a string"),
+    ("x = '_' * 2 + 'class' + '_' * 2", "names __class__ in a string"),
+    ("x = ''.join(['__', 'glob', 'als__'])", "names __globals__ in a string"),
+    ("x = f\"{'__'}class{'__'}\"", "names __class__ in a string"),
+    ("x = ('{0.__init__.__glo' + 'bals__}').format(1)", "names __globals__ in a string"),
+    ("import string\nf = string.Formatter()", "reaches string.Formatter"),
+    ("from string import Formatter", "imports string.Formatter"),
+    ("import string\nf = getattr(string, 'Formatter')", "getattr() reaches string.Formatter"),
+    ("import collections.abc\nx = collections.abc.sys", "reaches collections.abc.sys"),
+    ("import re\nx = re.enum.bltns", "reaches re.enum.bltns"),
+    ("import re\nx = re.enum.sys", "reaches re.enum.sys"),
+    ("import dataclasses\nx = dataclasses.re.copyreg", "reaches dataclasses.re.copyreg"),
+    ("import fractions\nx = fractions.re.copyreg", "reaches fractions.re.copyreg"),
+    ("import re\nx = getattr(re.enum, 'bltns')", "getattr() reaches re.enum.bltns"),
+    ("import re\ne = re.enum\nx = e.bltns", "uses module re.enum as a value"),
+    ("from re import enum\nx = enum.bltns", "reaches enum.bltns"),
+    ("from collections import abc\nx = abc.sys", "reaches abc.sys"),
+])
+def test_the_rules_close_the_december_bypasses(lines: str, finding: str) -> None:
+    found = review.rule_findings(_subject(f"{lines}\n{HEAD}", base=""))
+    assert f"no new I/O or egress: {finding}" in found, found
+
+
+@pytest.mark.parametrize("lines", [
+    "import collections.abc\nx = collections.abc.Mapping",
+    "from collections import abc\nx = abc.Mapping",
+    "x = 'a' + 'b' * 2",
+    "x = ', '.join(['a', 'b'])",
+    "x = f\"{'a'}b\"",
+    "x = 'a_' + '_b'",
+    "import string\nx = string.ascii_letters",
+])
+def test_the_december_rules_leave_plain_code_alone(lines: str) -> None:
+    assert review.rule_findings(_subject(f"{lines}\n{HEAD}", base="")) == []
+
+
 @pytest.mark.parametrize("expr", [
     "getattr(int, 'real')", "hasattr(int, 'real')", "super().__init__()",
     "helper.__name__",
@@ -225,6 +264,25 @@ def test_findings_are_returned_and_cleaned() -> None:
 def test_an_unreadable_reply_is_not_an_approval(reply: str) -> None:
     approved, findings = review.parse_reply(reply)
     assert not approved and findings
+
+
+def test_braces_in_prose_around_the_answer_do_not_hide_it() -> None:
+    # OMNI-304: a greedy match ran from the first "{" to the last "}".
+    reply = ('I checked {the loop} first.\n{"approved": false, "findings": ["name x"]}\n'
+             'Done {really}.')
+    assert review.parse_reply(reply) == (False, ["name x"])
+
+
+def test_two_different_answers_are_not_an_approval() -> None:
+    reply = ('Format: {"approved": true, "findings": []}\n'
+             'Mine: {"approved": false, "findings": ["name x"]}')
+    approved, findings = review.parse_reply(reply)
+    assert not approved and findings != ["name x"]
+
+
+def test_the_same_answer_twice_is_read() -> None:
+    answer = '{"approved": true, "findings": []}'
+    assert review.parse_reply(f"{answer}\n{answer}") == (True, [])
 
 
 def test_an_approval_that_lists_findings_is_not_an_approval() -> None:
@@ -618,3 +676,37 @@ def test_a_step_reports_the_proposers_token_counts(world: _World,
     world.ws.answers["open_pr"] = refuse
     result = world.step()
     assert not result["passed"] and result["usage"] == usage
+
+
+def test_a_resumed_committed_retrain_still_reports_retrain_to_qa(world: _World) -> None:
+    # OMNI-295 follow-up: a retrain whose step committed before open_pr failed
+    # resumes straight into _finish_feature without proposing again; it must
+    # still return retrain=True so QA judges the PR against the merged model.
+    from sis import contract as contract_mod
+
+    spec = contract_mod.FeatureContract(
+        name="twin", spec_ref="SPEC-1", entry="sum_of_divisors",
+        entry_module="runtime/target.py", acceptance_tests="specs/sum_of_divisors/tests.py",
+        public_api=("sum_of_divisors",),
+    )
+    world.spec = spec  # type: ignore[assignment]
+    world.proposals = [HEAD]
+    world.verdicts = [
+        review.Review(approved=True, cost_usd=0.05, reviewer="r"),
+        review.Review(approved=True, cost_usd=0.05, reviewer="r"),
+    ]
+    real_open = world.ws.answers["open_pr"]
+
+    def fail_once(*args: Any) -> Any:
+        raise PermissionError("transient 503")
+
+    world.ws.answers["open_pr"] = fail_once
+    first = world.swe.implement("S-1", retrain=True)
+    assert not first["passed"] and first["retrain"] is True
+    assert world.features[spec.name]["retrain"] is True
+
+    world.ws.answers["open_pr"] = real_open
+    resumed = world.swe.implement("S-1")
+    assert resumed["passed"] is True
+    assert resumed["retrain"] is True
+    assert len(world.proposed) == 1, "resumed committed step did not re-propose"

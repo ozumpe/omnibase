@@ -25,6 +25,7 @@ from typing import Any, Literal
 import ray
 
 from sis import (
+    brakes,
     config,
     contract,
     contract_author,
@@ -34,6 +35,7 @@ from sis import (
     policy,
     promotion,
     proposer,
+    workbench,
 )
 from sis import feature as feature_mod
 from sis import review as review_mod
@@ -58,185 +60,11 @@ LIVE_CANARY_CONCURRENCY = 8
 # Repo-relative key the contract registry is keyed by (see SelfModel).
 _TARGET_REL = TARGET_PATH.relative_to(PROJECT_ROOT).as_posix()
 
-# CEO spend-brake defaults, read off the config schema rather than restated here.
-# They were previously literals in this module *and* the documented defaults in
-# the README — the drift that OMNI-27 exists to end. One declaration in
-# sis/config.py now feeds CEO.__init__, ceo_config_from_env, config.yml, and the
-# --brakes-* flags, so a configured run and a default run cannot disagree.
-DEFAULT_BUDGET_USD: float = config.key_for("brakes.budget_usd").default
-DEFAULT_BREAKER_THRESHOLD: int = config.key_for("brakes.breaker_threshold").default
-DEFAULT_MAX_COST_PER_ACCEPTED_USD: float = config.key_for(
-    "brakes.max_cost_per_accepted_usd").default
-DEFAULT_SLO_MIN_SPEND_USD: float = config.key_for("brakes.slo_min_spend_usd").default
-DEFAULT_SLO_FAILURE_WEIGHT: float = config.key_for("brakes.slo_failure_weight").default
 
 # --------------------------------------------------------------------------
 # Shared helpers
 # --------------------------------------------------------------------------
 
-
-@dataclass(frozen=True)
-class CEOConfig:
-    """The CEO's spend brakes — the hard cap and the two SLO thresholds."""
-
-    budget_usd: float = DEFAULT_BUDGET_USD
-    breaker_threshold: int = DEFAULT_BREAKER_THRESHOLD
-    max_cost_per_accepted_usd: float = DEFAULT_MAX_COST_PER_ACCEPTED_USD
-    slo_min_spend_usd: float = DEFAULT_SLO_MIN_SPEND_USD
-    slo_failure_weight: float = DEFAULT_SLO_FAILURE_WEIGHT
-
-    def __post_init__(self) -> None:
-        check_slo_failure_weight(self.slo_failure_weight)
-
-
-def check_slo_failure_weight(weight: float) -> float:
-    """Reject a weight outside (0, 1]. Pure.
-
-    The config schema already refuses zero and negatives; the upper bound lives
-    here because it is a property of the breaker, not of number parsing. Above
-    1.0 a correct-but-slow cycle would count for *more* than a wrong one, which
-    inverts the whole point of weighing them differently. Zero is refused for
-    the opposite reason: it would silently switch SLO failures off.
-    """
-    if not 0.0 < weight <= 1.0:
-        raise ValueError(
-            f"brakes.slo_failure_weight must be in (0, 1], got {weight} — 1.0 counts an "
-            "over-budget cycle like a wrong one; smaller values count it for less"
-        )
-    return weight
-
-
-def failure_weight(reject_gate: str | None, *, slo_failure_weight: float) -> float:
-    """How much one failed cycle adds to the consecutive-failure streak. Pure.
-
-    Only a correct-but-over-budget rejection (``slo``) is discounted. Everything
-    else — including ``slo_error``, a candidate that *raised* on the SLO
-    workload, which is a wrong answer rather than a slow one — counts in full.
-
-    ``harness`` (a broken sandbox, OMNI-37) also counts in full, deliberately.
-    A broken sandbox fails *every* cycle, and each one spends on a proposal
-    first, so the breaker stopping the loop after N of them is the right
-    outcome. What OMNI-37 fixed is the attribution — the bug says the
-    infrastructure failed, not the candidate — not whether it counts.
-    """
-    return slo_failure_weight if reject_gate == "slo" else 1.0
-
-
-def ceo_config_from_env(env: Mapping[str, str] | None = None) -> CEOConfig:
-    """Build the CEO's spend brakes from configuration (pure — unit-testable).
-
-    Lets a run set a deliberately tiny budget without editing source
-    (KNOWN_ISSUES.md M5), now through the whole precedence chain rather than the
-    environment alone: ``--brakes-budget-usd`` > ``SIS_BUDGET_USD`` >
-    ``config.yml``'s ``brakes.forbidden_budget_usd`` > the built-in default. An
-    unparseable or negative value raises rather than falling back — a typo'd
-    ``0.1O`` that quietly became $5 would defeat the whole point of the gate.
-
-    Keeps its *env mapping* parameter because that is what makes it unit-testable
-    without touching the process environment; the mapping is threaded into
-    :func:`sis.config.resolve` as that layer.
-    """
-    cfg = config.config(env=env).brakes
-    return CEOConfig(
-        budget_usd=cfg.budget_usd,
-        breaker_threshold=cfg.breaker_threshold,
-        max_cost_per_accepted_usd=cfg.max_cost_per_accepted_usd,
-        slo_min_spend_usd=cfg.slo_min_spend_usd,
-        slo_failure_weight=cfg.slo_failure_weight,
-    )
-
-
-# Tolerance for comparing the weighted failure streak with its threshold.
-_STREAK_EPSILON = 1e-9
-
-
-def evaluate_brakes(
-    *,
-    spent: float,
-    budget: float,
-    consecutive_failures: float,
-    threshold: int,
-    accepted: int,
-    max_cost_per_accepted: float,
-    slo_min_spend: float,
-) -> str | None:
-    """Return the name of the tripped brake, or None. Pure — easy to unit-test.
-
-    Order is intentional: the hard spend cap dominates, then the regression
-    breaker, then the economics SLO (only judged once real money is spent).
-
-    *consecutive_failures* is a weighted streak (OMNI-24): a correct-but-over-
-    budget cycle adds ``brakes.slo_failure_weight`` rather than 1, so it may be
-    fractional. It is compared with a small tolerance: a weight like 0.1 summed
-    ten times is 0.9999999999999999 in binary floating point, and a breaker
-    that never reaches its threshold because of rounding is a breaker that
-    never trips.
-    """
-    if spent > budget:
-        return "hard spend cap exceeded"
-    if consecutive_failures + _STREAK_EPSILON >= threshold:
-        return "consecutive failure threshold"
-    cost_per_accepted = spent / accepted if accepted else float("inf")
-    if spent >= slo_min_spend and cost_per_accepted > max_cost_per_accepted:
-        return "cost-per-accepted-improvement SLO breached"
-    return None
-
-
-def brake_persistence_problem(
-    store: str, proposer_backend: str, adapters_mode: str
-) -> str | None:
-    """Why this configuration may not run with ephemeral brakes, or None. Pure.
-
-    OMNI-61, decided 2026-09-26: ``episodic.store = none`` is refused only when
-    the brakes protect something. With ``none``, every ``python main.py``
-    rehydrates nothing and starts at ``spent=0`` — repeated runs have no spend
-    cap at all — and the episodic log reconciled against the provider's bill is
-    discarded too. That matters when a real proposer spends money or real
-    adapters touch real systems; with the stub and in-memory adapters (the
-    default run and the whole test suite) nothing is spent and nothing leaves
-    the process, so per-process brakes cost nothing.
-
-    No override flag, deliberately unlike M1: ``jsonl`` writes to the gitignored
-    ``runtime/``, so the safe alternative costs nothing, and an override on a
-    spend guardrail would be a permanent off-switch.
-    """
-    if store != "none" or (proposer_backend == "stub" and adapters_mode != "real"):
-        return None
-    return (
-        f"episodic.store=none with proposer.backend={proposer_backend!r} and "
-        f"adapters.mode={adapters_mode!r}: brake state would be per-process, so "
-        "every restart starts at spent=0 (no durable spend cap), and the episodic "
-        "log that reconciles spend against the bill is discarded (no audit trail). "
-        "Use episodic.store=jsonl (the default; it writes to the gitignored runtime/)."
-    )
-
-
-def ensure_brake_persistence() -> None:
-    """Raise if the configured store cannot back the brakes (see above)."""
-    problem = brake_persistence_problem(
-        str(config.get("episodic.store")), str(config.get("proposer.backend")),
-        str(config.get("adapters.mode")))
-    if problem:
-        raise RuntimeError(problem)
-
-
-def unreadable_brake_state(detail: str) -> dict[str, Any]:
-    """The state a CEO boots with when its persisted state cannot be read. Pure.
-
-    Fails closed (OMNI-61): the breaker is open and says why. Spend is unknown,
-    not zero — so no cycle runs until a human has looked, repaired or moved the
-    file aside, and reset the breaker on purpose (``python -m sis.admin
-    reset-breaker``). The store refuses to overwrite the unreadable file, so the
-    evidence survives until then.
-    """
-    return {
-        "tripped": True,
-        "trip_reason": (
-            f"brake state unreadable ({detail}); spend and failure streak are unknown. "
-            "Inspect it, repair it or move it aside, then run "
-            "`python -m sis.admin reset-breaker`."
-        ),
-    }
 
 
 def unknown_contract(source: str, wanted: str, known: list[str]) -> str:
@@ -363,15 +191,18 @@ class CEO(Role):
          the $ per *accepted* improvement must stay under the ceiling. This
          catches the "many low-value cycles that each cost money" failure the
          regression breaker alone misses.
+
+    Which brake trips, and how much an outcome counts, is decided in
+    :mod:`sis.brakes` (FORBIDDEN, OMNI-87); this actor holds the state.
     """
 
     def __init__(
         self,
-        budget_usd: float = DEFAULT_BUDGET_USD,
-        breaker_threshold: int = DEFAULT_BREAKER_THRESHOLD,
-        max_cost_per_accepted_usd: float = DEFAULT_MAX_COST_PER_ACCEPTED_USD,
-        slo_min_spend_usd: float = DEFAULT_SLO_MIN_SPEND_USD,
-        slo_failure_weight: float = DEFAULT_SLO_FAILURE_WEIGHT,
+        budget_usd: float = brakes.DEFAULT_BUDGET_USD,
+        breaker_threshold: int = brakes.DEFAULT_BREAKER_THRESHOLD,
+        max_cost_per_accepted_usd: float = brakes.DEFAULT_MAX_COST_PER_ACCEPTED_USD,
+        slo_min_spend_usd: float = brakes.DEFAULT_SLO_MIN_SPEND_USD,
+        slo_failure_weight: float = brakes.DEFAULT_SLO_FAILURE_WEIGHT,
         state: dict[str, Any] | None = None,
     ) -> None:
         super().__init__("CEO", "CEO")
@@ -380,7 +211,7 @@ class CEO(Role):
         self._threshold = breaker_threshold
         self._max_cost_per_accepted = max_cost_per_accepted_usd
         self._slo_min_spend = slo_min_spend_usd  # don't judge the SLO on pennies
-        self._slo_failure_weight = check_slo_failure_weight(slo_failure_weight)
+        self._slo_failure_weight = brakes.check_slo_failure_weight(slo_failure_weight)
         # Weighted (OMNI-24): an over-budget cycle adds less than a wrong one.
         self._consecutive_failures = 0.0
         self._accepted = 0
@@ -435,7 +266,9 @@ class CEO(Role):
             return
         self._spent += self._reserved
         self._reserved = 0.0
-        self._consecutive_failures += 1
+        self._consecutive_failures = brakes.streak_after(
+            self._consecutive_failures, success=False, reject_gate=None,
+            slo_failure_weight=self._slo_failure_weight)
         self._version += 1
         self._evaluate_brakes()
 
@@ -444,7 +277,8 @@ class CEO(Role):
         if self._tripped:
             return False
         # An outstanding reservation is spend, until an outcome says otherwise.
-        if self._spent + self._reserved + estimate_usd > self._budget:
+        if not brakes.within_budget(spent=self._spent, reserved=self._reserved,
+                                    estimate=estimate_usd, budget=self._budget):
             ray.get(self._ws.emit.remote("budget.denied", estimate=estimate_usd,
                                          spent=self._spent, budget=self._budget))
             return False
@@ -475,7 +309,8 @@ class CEO(Role):
         """
         if self._tripped:
             return False
-        if self._spent + spent_usd + estimate_usd > self._budget:
+        if not brakes.within_budget(spent=self._spent + spent_usd, reserved=0.0,
+                                    estimate=estimate_usd, budget=self._budget):
             ray.get(self._ws.emit.remote("budget.denied", estimate=estimate_usd,
                                          spent=self._spent + spent_usd,
                                          budget=self._budget, retry=True))
@@ -525,12 +360,11 @@ class CEO(Role):
         self._spent += cost_usd
         self._reserved = 0.0   # what the cycle really cost replaces its reservation
         self._version += 1
+        self._consecutive_failures = brakes.streak_after(
+            self._consecutive_failures, success=success, reject_gate=reject_gate,
+            slo_failure_weight=self._slo_failure_weight)
         if success:
-            self._consecutive_failures = 0.0
             self._accepted += 1
-        else:
-            self._consecutive_failures += failure_weight(
-                reject_gate, slo_failure_weight=self._slo_failure_weight)
         if halt and not self._tripped:
             self._tripped = True
             self._trip_reason = halt
@@ -556,7 +390,7 @@ class CEO(Role):
 
     def _evaluate_brakes(self) -> str | None:
         """Evaluate all three brakes against current state; trip once."""
-        reason = evaluate_brakes(
+        reason = brakes.evaluate_brakes(
             spent=self._spent,
             budget=self._budget,
             consecutive_failures=self._consecutive_failures,
@@ -862,6 +696,10 @@ class SWE(Role):
         # (a 429, a 5xx, a dropped connection) retrained nothing, so it is no
         # futility strike and acts on no firing (OMNI-254).
         result.setdefault("proposed", bool(paid.get("proposed")))
+        result.setdefault("gauntlet_seed", paid.get("gauntlet_seed"))
+        # A revision of a retrain is a retrain though the driver did not say
+        # so (OMNI-295): QA must judge it against the merged model too.
+        result.setdefault("retrain", bool(paid.get("retrain")))
         if (usage := proposer.last_usage()) is not None:
             result["usage"] = usage  # token counts only, never text (OMNI-220)
         return result
@@ -955,7 +793,8 @@ class SWE(Role):
                 # OMNI-135), and a full one's PR failed to open (OMNI-55).
                 # Finished now, without paying for another proposal; the
                 # review's spend is reported even if what follows raises.
-                paid.update(contract=spec.name, cost=0.0)
+                paid.update(contract=spec.name, cost=0.0,
+                            retrain=bool(building and (retrain or feature.get("retrain"))))
                 return self._finish_feature(
                     story_id, spec, feature, head, _sha(head),
                     "all gates passed" if building else str(enough), paid)
@@ -1008,6 +847,7 @@ class SWE(Role):
                     if isinstance(spec, contract.OptimizationContract) else 0.0)
         # From here on an error is reported with what the proposal cost (M16).
         paid["contract"] = spec.name
+        paid["retrain"] = bool(building and (retrain or bool(feature and feature.get("retrain"))))
         paid["proposing"] = True
         try:
             candidate = proposer.propose(
@@ -1016,6 +856,19 @@ class SWE(Role):
                 findings=(feature_mod.review_state(feature)["findings"]
                           if revising else ()),
                 output_limit=output_limit)
+        except workbench.WorkbenchRefused as exc:
+            if output_limit is None:
+                raise
+            # A cut-off retry's larger output limit exceeded workbench_spend_usd
+            # before any turn was sent (OMNI-292): a proposer refusal at $0,
+            # not an engine crash after a paid call.
+            paid.update(proposing=False, proposed=False, cost=0.0)
+            reason = f"proposer: not retried at {output_limit}: {exc}"
+            ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, reason))
+            ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=reason))
+            return {"passed": False, **verdict_mod.carried(reason, "proposer"), "pr_id": None,
+                    "cost_usd": 0.0, "candidate_sha": None,
+                    "contract": spec.name, "model": proposer.last_model()}
         except proposer.ProposalCutOff as exc:
             # The proposer answered: what fails from here on is the step's.
             paid.update(proposing=False, proposed=True, cost=proposer.last_cost_usd())
@@ -1070,6 +923,8 @@ class SWE(Role):
             report = gauntlet.validate(
                 candidate, baseline, baseline_source=judged_against or None, contract=spec,
                 incumbent_source=replaces)
+            # The fresh seed it ran with, for the private episodic log (OMNI-338).
+            paid["gauntlet_seed"] = report.seed
 
         if not report.passed:
             judged = verdict_mod.failure_of(report)
@@ -1091,10 +946,10 @@ class SWE(Role):
             if (feature["steps"] and not revising
                     and feature_mod.ends_feature(judged)):
                 # The head cannot be beaten: the feature is finished, and
-                # its PR carries the head, not this rejected candidate. Not
-                # while a review's changes are open: that head was sent back.
+                # its PR carries the head, not this rejected candidate (OMNI-291).
+                # Not while a review's changes are open: that head was sent back.
                 return self._finish_feature(
-                    story_id, spec, feature, current_source, candidate_sha,
+                    story_id, spec, feature, current_source, _sha(current_source),
                     f"no further gain ({report.reason})", paid, model=model)
             ray.get(self._sm.set_feature.remote(spec.name, feature))
             return {"passed": False, "reason": report.reason, verdict_mod.KEY: judged.to_dict(),
@@ -1141,8 +996,9 @@ class SWE(Role):
         ray.get(self._ws.write_file.remote(
             feature["branch"], spec.target_path, candidate,
             feature_mod.step_message(spec.name, plan, step, baseline, report.latency_seconds,
-                                     building=building)))
-        feature = feature_mod.with_step(feature, story_id, baseline, report.latency_seconds)
+                                     building=building, model=model)))
+        feature = feature_mod.with_step(feature, story_id, baseline, report.latency_seconds,
+                                        model=model)
         paid["feature"] = feature  # committed: an error from here on keeps the step
         ray.get(self._sm.record.remote("commit", feature["branch"], story=story_id, step=step))
         if revising:
@@ -1220,6 +1076,8 @@ class SWE(Role):
         ray.get(self._sm.set_feature.remote(spec.name, None))
         ray.get(self._sm.set_plan.remote(spec.name, None))
         first, last = feature["steps"][0], feature["steps"][-1]
+        authored_models, model_unknown = feature_mod.step_models(feature)
+        reported_model = authored_models[-1] if authored_models else model
         ray.get(self._sm.record.remote(
             "pr", pr.id, story=story_id, steps=len(feature["steps"]),
             baseline=first["baseline_s"], candidate=last["candidate_s"]))
@@ -1227,10 +1085,13 @@ class SWE(Role):
                 "steps": len(feature["steps"]), "finished_because": finished_because,
                 "baseline": first["baseline_s"], "candidate_latency": last["candidate_s"],
                 "cost_usd": cost_usd, "candidate_sha": candidate_sha,
-                "contract": spec.name, "model": model, "review": verdict.summary(),
-                # What an 'ai' promotion is pinned to (OMNI-132): the reviewed
-                # head and the one file its PR may change.
+                "contract": spec.name, "model": reported_model, "review": verdict.summary(),
+                # What an 'ai' promotion is pinned to (OMNI-132, OMNI-291): the
+                # reviewed head, every model that authored its steps, and the
+                # one file its PR may change.
                 "review_approved": True, "review_model": verdict.model,
+                "proposer_models": authored_models,
+                "proposer_model_unknown": model_unknown,
                 "head_sha256": promotion.content_sha256(head),
                 "target_path": spec.target_path}
 
@@ -1316,7 +1177,7 @@ class QA(Role):
                 local.read_text(encoding="utf-8") if local.exists() else None)
             report = gauntlet.validate(
                 pr.artifact, 0.0, baseline_source=baseline_source, contract=spec,
-                incumbent_source=merged if (retrain and merged) else None)
+                incumbent_source=qa_incumbent(retrain, baseline_source))
             ok = report.passed
             reason = report.reason
             judged = verdict_mod.of_result(report)
@@ -1326,6 +1187,16 @@ class QA(Role):
             ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, "QA found discrepancy"))
         ray.get(self._sm.record.remote("outcome", story_id, passed=ok, by="QA"))
         return ok, reason, judged.to_dict() if judged else None
+
+
+def qa_incumbent(retrain: bool, baseline_source: str | None) -> str | None:
+    """The model a retrain must beat at QA: what the SWE judged it against. Pure.
+
+    The merged module, or the local file where nothing is merged (the memory
+    adapters, the Phase B demo). Only the merged one used to count, so a
+    retrain there skipped the check (OMNI-295).
+    """
+    return baseline_source if retrain and baseline_source else None
 
 
 @ray.remote

@@ -103,10 +103,9 @@ class _Unstarted:
 @pytest.fixture(scope="module")
 def slots():  # type: ignore[no-untyped-def]
     """Blue and green up at once, running *different* source."""
-    import logging
+    from tests.conftest import ensure_ray_serve, reset_serve_apps
 
-    ray.init(logging_level=logging.ERROR, ignore_reinit_error=True)
-    serve.start(logging_config={"log_level": "ERROR"})
+    ensure_ray_serve()
     blue = serve.run(
         serving.build(SORT, source=_BLUE_SRC, version="v1", slot=serving.BLUE),
         name=serving.app_name(SORT, serving.BLUE),
@@ -116,8 +115,7 @@ def slots():  # type: ignore[no-untyped-def]
         name=serving.app_name(SORT, serving.GREEN),
         route_prefix=serving.route_prefix(SORT, serving.GREEN))
     yield {"blue": blue, "green": green}
-    serve.shutdown()
-    ray.shutdown()
+    reset_serve_apps()
 
 
 def test_the_served_target_answers(slots) -> None:  # type: ignore[no-untyped-def]

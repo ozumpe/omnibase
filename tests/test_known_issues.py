@@ -81,8 +81,22 @@ def unresolved_references(text: str) -> list[str]:
     return sorted(bad + [key for key in used if key not in targets])
 
 
+def duplicate_targets(text: str) -> list[str]:
+    """Ticket link targets defined more than once at the bottom of the file."""
+    seen: set[str] = set()
+    dups: set[str] = set()
+    for line in text.splitlines():
+        target = _TARGET.match(line)
+        if target:
+            key = target.group(1)
+            if key in seen:
+                dups.add(key)
+            seen.add(key)
+    return sorted(dups)
+
+
 _OPEN_SECTIONS = frozenset({"High", "Medium", "Low"})
-_ISSUE_ID = re.compile(r"^\s*- \[OMNI-\d+\] \*\*([HML]\d+)\*\*")
+_ISSUE_ID = re.compile(r"^\s*- \[OMNI-\d+\] \*\*([HML]\d+)\b")
 
 
 def open_and_resolved(text: str) -> list[str]:
@@ -117,6 +131,7 @@ def test_every_known_issue_has_a_jira_ticket() -> None:
 def test_every_ticket_reference_resolves_to_its_own_issue() -> None:
     text = KNOWN_ISSUES.read_text(encoding="utf-8")
     assert unresolved_references(text) == []
+    assert duplicate_targets(text) == []
 
 
 def test_the_issue_sections_are_all_still_there() -> None:
@@ -172,5 +187,11 @@ def test_the_checks_catch_what_they_exist_to_catch() -> None:
     assert unresolved_references(doc) == ["OMNI-2", "OMNI-3"]
     twice = "\n".join(
         ["## Low", "- [OMNI-9] **L9** — open.", "- [OMNI-8] **L8** — open.",
-         "## Resolved (Low)", "- [OMNI-9] **L9** — fixed."])
-    assert open_and_resolved(twice) == ["L9"]
+         "## Resolved (Low)", "- [OMNI-9] **L9** — fixed.",
+         "## Medium", "- [OMNI-10] **M10** — open.",
+         "## Resolved", "- [OMNI-10] **M10 — fixed in resolved format**"])
+    assert open_and_resolved(twice) == ["L9", "M10"]
+    dup = "\n".join(
+        ["[OMNI-1]: https://olafzumpe.atlassian.net/browse/OMNI-1",
+         "[OMNI-1]: https://olafzumpe.atlassian.net/browse/OMNI-1"])
+    assert duplicate_targets(dup) == ["OMNI-1"]

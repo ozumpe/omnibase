@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import pathlib
 import sys
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -33,6 +34,8 @@ def _private(name: str, fixture: str = A, expect: str = B) -> Backtest:
 
 
 def _never(path: str) -> bytes:
+    if path.endswith("holdout_lineage.json"):
+        raise FileNotFoundError(path)
     raise AssertionError(f"a private episode's file was read: {path}")
 
 
@@ -145,6 +148,59 @@ def test_an_exception_counts_only_once_a_candidate_existed() -> None:
     assert holdout.judged_holdout(_event(outcome="error", reason="error: X: y")) is True
     assert holdout.judged_holdout(
         _event(outcome="error", reason="error: X: y", candidate_sha=None)) is False
+
+
+# OMNI-299 (M62): harness reasons the gauntlet gives after a backtest pass
+# that name no gate, or name another one; each is said at the gate it lists.
+_AFTER_BACKTEST_FAULTS = [
+    ("differential_benchmark", "harness: the contract oracle does not load (ImportError: x)"),
+    ("differential_benchmark", "harness: the benchmark's workers cannot be started (x)"),
+    ("differential_benchmark", "harness: the baseline did not start in its sandbox (x)"),
+    ("differential_benchmark", "harness: the baseline's worker failed (x)"),
+    ("differential_benchmark", "harness: the benchmark's workers could not swap CPUs (x)"),
+    ("slo", "harness: the SLO names workload 'w' but the contract's oracle has none"),
+    ("slo", "harness: the slo timing script crashed"),
+    ("slo", "harness: the slo timing script returned unreadable timings"),
+    # The candidate's own words in a reason cannot move it before the backtest.
+    ("slo", "harness: the slo timing script crashed (it printed: the ast gate)"),
+    ("differential_benchmark", "gauntlet sandbox timed out after 60s"),
+]
+
+
+def _faulted_at(monkeypatch: pytest.MonkeyPatch, gate: str, reason: str,
+                kind: str = "harness") -> EpisodicEvent:
+    """The episodic record of a cycle whose *gate* gave *reason* as a *kind* fault."""
+    from sis import gauntlet
+    from sis import verdict as verdict_mod
+    from sis.contract import GateName
+
+    for name in GateName:
+        monkeypatch.setitem(gauntlet._GATES, name, lambda ctx: None)
+    at = GateName(gate)
+    monkeypatch.setitem(gauntlet._GATES, at, lambda ctx: gauntlet._reject(kind, reason))
+    monkeypatch.setattr(FeatureContract, "gate_profile",
+                        lambda self: (GateName.AST, GateName.BACKTEST, at))
+    result = gauntlet.validate("def f(): ...\n", contract=ROMAN, baseline_source="")
+    assert not result.passed and result.verdict is not None
+    return replace(event_from_cycle_result(
+        {"status": "rolled_back", "reason": result.reason, "contract": "k",
+         "holdout_digest": "d", "candidate_sha": "sha", "resubmitted": False,
+         verdict_mod.KEY: result.verdict.to_dict()}), cycle_id="c1")
+
+
+@pytest.mark.parametrize(("gate", "reason"), _AFTER_BACKTEST_FAULTS)
+def test_a_fault_after_the_backtest_counts_whatever_its_wording(
+    monkeypatch: pytest.MonkeyPatch, gate: str, reason: str,
+) -> None:
+    kind = "timeout" if "timed out" in reason else "harness"
+    assert holdout.judged_holdout(_faulted_at(monkeypatch, gate, reason, kind)) is True
+
+
+def test_a_fault_before_the_backtest_does_not_count_whatever_it_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    event = _faulted_at(monkeypatch, "ast", "harness: x (it printed: the slo gate)")
+    assert holdout.judged_holdout(event) is False
 
 
 # --- the count ---------------------------------------------------------------
@@ -375,3 +431,84 @@ def test_the_loop_stops_after_a_refused_cycle_rather_than_polling_into_it() -> N
     line = stop_summary(None, 1, max_cycles=10, interrupted=True, trip_reason=None,
                         spent_usd=0.0, budget_usd=1.0, converged_note=note)
     assert "holdout budget" in line and "interrupted" not in line
+
+
+# --- a column added on the same weeks carries the budget over (OMNI-325) ------
+
+
+def test_a_column_change_carries_the_judgements_over() -> None:
+    old = (_private("w1"),)
+    new = (_private("w1", fixture="c" * 64),)
+    before = holdout.fixture_digest(old, _never)
+    after = holdout.fixture_digest(new, _never)
+    assert before != after
+    events = [_event(str(n), reason=_FAIL, digest=before) for n in range(3)]
+    fresh = holdout.budget("k", new, 5, 50, events, _never, carried=frozenset())
+    assert fresh is not None and fresh.used == 0
+    carried = holdout.budget("k", new, 5, 50, events, _never, carried={before})
+    assert carried is not None and carried.used == 3 and carried.remaining == 2
+
+
+def test_the_lineage_file_is_read_from_the_contract_and_must_be_well_formed() -> None:
+    from sis import fixture_columns
+
+    held = _shared("w1")
+    text = fixture_columns.lineage_after(A, [B], weeks=["w1"]).encode()
+    read: list[str] = []
+    assert holdout.carried_digests(held, lambda path: (read.append(path), text)[1]) == {A, B}
+    assert read == ["specs/k/holdout_lineage.json"]
+
+    def fails(exc: Exception) -> Callable[[str], bytes]:
+        def reader(path: str) -> bytes:
+            raise exc
+        return reader
+
+    assert holdout.carried_digests(held, fails(FileNotFoundError())) == frozenset()
+    # A file that is there and cannot be read must not hand judgements back.
+    with pytest.raises(PermissionError):
+        holdout.carried_digests(held, fails(PermissionError()))
+    good = json.loads(text)
+    for bad in ({"digests": ["short"]}, {"schema": True}, {"digests": [A.upper()]},
+                {"weeks": None}, {"origin": "x"}, {"note": 1}, {"digests": ["z" * 64]}):
+        with pytest.raises(ValueError):
+            holdout.carried_digests(held, lambda path, bad=bad: json.dumps(
+                {**good, **bad}).encode())
+
+
+def _shared(*weeks: str, sha: str = "c" * 64) -> tuple[Backtest, ...]:
+    return tuple(Backtest(name=w, fixture=f"specs/k/private/backtests/{w}_fixture.json",
+                          expect=f"specs/k/private/backtests/{w}_expect.json",
+                          fixture_sha256=sha, expect_sha256=sha) for w in weeks)
+
+
+def test_contracts_on_one_fixture_share_its_lineage_until_it_rotates() -> None:
+    # PR 333 review, H1: ca_price_wholesale_dist is judged on ca_price_wholesale's
+    # fixture; a column added there reset the other's budget to zero spent.
+    from sis import fixture_columns
+
+    old, new = _shared("w1", sha="d" * 64), _shared("w1")
+    before = holdout.fixture_digest(old, _never)
+    assert before is not None
+    files = {"specs/k/holdout_lineage.json":
+             fixture_columns.lineage_after(before, weeks=["w1"]).encode()}
+    for name in ("k", "k_dist"):
+        events = [_event(str(n), reason=_FAIL, digest=before) for n in range(3)]
+        for event in events:
+            event.contract = name
+        found = holdout.budget(name, new, 5, 50, events, files.__getitem__)
+        assert found is not None and found.used == 3
+    assert holdout.carried_digests(_shared("w2"), files.__getitem__) == frozenset()
+    assert holdout.fixture_home(_shared("w1", "w2")) == "specs/k"
+    mixed = (*_shared("w1"), Backtest(name="w2", fixture="specs/j/private/backtests/x.json",
+                                      expect="specs/j/private/backtests/y.json"))
+    assert holdout.fixture_home(mixed) is None
+    assert holdout.fixture_home((Backtest(
+        name="w", fixture="specs/k/private/../../j/a.json", expect="x"),)) is None
+
+
+def test_the_same_code_on_a_new_column_uses_a_judgement() -> None:
+    events = [_event("1", reason=_FAIL, digest=A), _event("2", reason=_FAIL, digest=A),
+              _event("3", reason=_FAIL, digest=B)]
+    for event in events:
+        event.candidate_sha = "same"
+    assert holdout.spent(events, "k", B, carried={A}) == 2

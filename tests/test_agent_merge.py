@@ -8,7 +8,6 @@ for its own cluster.
 
 from __future__ import annotations
 
-import logging
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -19,6 +18,7 @@ ray = pytest.importorskip("ray")
 
 from sis import episodic, org, promotion  # noqa: E402
 from sis.adapters import InMemoryTelemetry, InMemoryVersionControl  # noqa: E402
+from tests.conftest import ensure_ray_cluster  # noqa: E402
 
 TARGET = "runtime/target.py"
 SOURCE = "def f():\n    return 2\n"
@@ -58,9 +58,8 @@ class _DevOps:
 
 @pytest.fixture(scope="module")
 def cluster() -> Iterator[None]:
-    ray.init(logging_level=logging.ERROR, ignore_reinit_error=True)
+    ensure_ray_cluster()
     yield
-    ray.shutdown()
 
 
 def _handles(env: dict[str, Any] | None) -> dict[str, Any]:

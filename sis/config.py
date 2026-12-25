@@ -191,6 +191,8 @@ DEFAULT_TARGET_PATHS: tuple[str, ...] = (
     # The wholesale-price predictor (OMNI-163), Class 2: absent until built
     # from specs/ca_price_wholesale/.
     "runtime/ca_price_wholesale.py",
+    # Its probabilistic sibling (OMNI-316, Phase C), likewise.
+    "runtime/ca_price_wholesale_dist.py",
 )
 
 SCHEMA: tuple[Key, ...] = (
@@ -281,6 +283,14 @@ SCHEMA: tuple[Key, ...] = (
         "'ai' (the loop merges a PR its own review approved and every gate "
         "verified). Never into main. Set only by the env var or the CLI flag.",
         choices=("human", "ai"), host_only=True),
+    # Who writes an adopted sensor's column into specs/ (OMNI-325).
+    Key("policy", "sensor_adoption", ConfigTier.FORBIDDEN, Kind.STR, "human",
+        "SIS_SENSOR_ADOPTION",
+        "Who writes a staged sensor column into specs/: 'human' (a person "
+        "promotes it) or 'auto_new_approved' (the loop promotes one new input "
+        "column from an approved source, and removes it after a failed "
+        "judgement). Set only by the env var or the CLI flag.",
+        choices=("human", "auto_new_approved"), host_only=True),
 
     # --- episodic: the dataset the system learns from. -----------------------
     # Forbidden for *every* transition, not merely for switching to 'none'. The
@@ -529,6 +539,81 @@ SCHEMA: tuple[Key, ...] = (
         "Passed to a consumer as an argument, never read from the environment "
         "inside an actor.",
         choices=("sim", "real")),
+
+    # --- discovery: the sensor researcher (OMNI-323). ------------------------
+    # It searches the web for sources that could explain the weeks the twin
+    # can't, pre-scans their licences and files a proposal; it reads no data.
+    # Its spend and reach are forbidden like the brakes; where it files is not.
+    Key("discovery", "proposal_project", ConfigTier.STRICT, Kind.STR, "TES",
+        "SIS_DISCOVERY_PROPOSAL_PROJECT",
+        "Jira project key the sensor researcher files its proposals in."),
+    Key("discovery", "proposal_assignee", ConfigTier.STRICT, Kind.OPT_STR, None,
+        "SIS_DISCOVERY_PROPOSAL_ASSIGNEE",
+        "Jira account id a sensor proposal is assigned to, the person who approves "
+        "licences. Unset: unassigned."),
+    Key("discovery", "research_spend_usd", ConfigTier.FORBIDDEN, Kind.FLOAT, 5.0,
+        "SIS_DISCOVERY_RESEARCH_SPEND_USD",
+        "What one research run may spend on the model and on searches, or what "
+        "brakes.budget_usd has left if less, checked on a worst case before each "
+        "call. A run that would pass it files what it has and says it stopped on "
+        "budget.", positive=True),
+    Key("discovery", "research_min_ratio", ConfigTier.FORBIDDEN, Kind.FLOAT, 1.0,
+        "SIS_DISCOVERY_RESEARCH_MIN_RATIO",
+        "How serious a change must be before a paid search for a new sensor: an "
+        "unexplained week is researched only when its miss is at least this many "
+        "times its shock threshold. A week the futility stop named is researched "
+        "whatever its miss (1.0: every week on the worklist).", positive=True),
+    Key("discovery", "research_max_tries", ConfigTier.FORBIDDEN, Kind.INT, 2,
+        "SIS_DISCOVERY_RESEARCH_MAX_TRIES",
+        "Paid research runs a week may get without a usable answer; after that it "
+        "is not paid for again.", positive=True),
+    Key("discovery", "research_max_searches", ConfigTier.FORBIDDEN, Kind.INT, 8,
+        "SIS_DISCOVERY_RESEARCH_MAX_SEARCHES",
+        "Web searches one research run may make."),
+    Key("discovery", "research_max_fetches", ConfigTier.FORBIDDEN, Kind.INT, 16,
+        "SIS_DISCOVERY_RESEARCH_MAX_FETCHES",
+        "Pages (documentation and licence pages, never data) one research run may "
+        "fetch."),
+    Key("discovery", "research_turn_limit", ConfigTier.FORBIDDEN, Kind.INT, 8000,
+        "SIS_DISCOVERY_RESEARCH_TURN_LIMIT",
+        "Output token limit of one researcher turn, thinking included; the final "
+        "proposal gets twice it.", positive=True),
+    Key("discovery", "research_page_chars", ConfigTier.FORBIDDEN, Kind.INT, 8000,
+        "SIS_DISCOVERY_RESEARCH_PAGE_CHARS",
+        "Characters of a fetched page the researcher is shown; the rest is cut.",
+        positive=True),
+    Key("discovery", "search_model", ConfigTier.STRICT, Kind.STR, "claude-haiku-4-5",
+        "SIS_DISCOVERY_SEARCH_MODEL",
+        "Model that runs Anthropic's web search for the researcher's search port. "
+        "Needs a price row in sis/cost.py."),
+    Key("discovery", "scout_max_fetches", ConfigTier.FORBIDDEN, Kind.INT, 40,
+        "SIS_DISCOVERY_SCOUT_MAX_FETCHES",
+        "Data pages one scout run may fetch from approved sources, all sources together.",
+        positive=True),
+    Key("discovery", "scout_max_fetches_per_source", ConfigTier.FORBIDDEN, Kind.INT, 8,
+        "SIS_DISCOVERY_SCOUT_MAX_FETCHES_PER_SOURCE",
+        "Data pages one scout run may fetch from one approved source.", positive=True),
+    Key("discovery", "text_spend_usd", ConfigTier.FORBIDDEN, Kind.FLOAT, 0.5,
+        "SIS_DISCOVERY_TEXT_SPEND_USD",
+        "Most one text-signals run may spend extracting flags from approved text "
+        "sources, reserved under the hard spend cap first.", positive=True),
+    Key("discovery", "text_max_documents", ConfigTier.FORBIDDEN, Kind.INT, 20,
+        "SIS_DISCOVERY_TEXT_MAX_DOCUMENTS",
+        "Documents one text-signals run may send to the model, all sources together.",
+        positive=True),
+    Key("discovery", "text_doc_chars", ConfigTier.FORBIDDEN, Kind.INT, 12000,
+        "SIS_DISCOVERY_TEXT_DOC_CHARS",
+        "Characters of a document the extractor is shown; the rest is cut.", positive=True),
+    Key("discovery", "text_output_limit", ConfigTier.FORBIDDEN, Kind.INT, 8000,
+        "SIS_DISCOVERY_TEXT_OUTPUT_LIMIT",
+        "Output token limit of one extraction, thinking included.", positive=True),
+    Key("researcher", "llm_provider", ConfigTier.STRICT, Kind.OPT_STR, None,
+        "SIS_RESEARCHER_LLM_PROVIDER",
+        "LLM vendor of the sensor researcher. Unset: the proposer's provider."),
+    Key("researcher", "llm_model", ConfigTier.STRICT, Kind.OPT_STR, None,
+        "SIS_RESEARCHER_LLM_MODEL",
+        "Model id of the sensor researcher. Unset: the proposer's model if the "
+        "provider is the proposer's, otherwise that provider's default."),
 
     # --- contracts: which target a cycle optimises. --------------------------
     Key("contracts", "default", ConfigTier.SOFT, Kind.OPT_STR, None,
@@ -992,6 +1077,7 @@ class PolicyConfig:
     target_paths: tuple[str, ...]
     allow_strict_changes: bool
     feature_promotion: str
+    sensor_adoption: str
 
 
 @dataclass(frozen=True)
@@ -1071,6 +1157,32 @@ class SensorConfig:
 
 
 @dataclass(frozen=True)
+class DiscoveryConfig:
+    proposal_project: str
+    proposal_assignee: str | None
+    research_spend_usd: float
+    research_min_ratio: float
+    research_max_tries: int
+    research_max_searches: int
+    research_max_fetches: int
+    research_turn_limit: int
+    research_page_chars: int
+    search_model: str
+    scout_max_fetches: int
+    scout_max_fetches_per_source: int
+    text_spend_usd: float
+    text_max_documents: int
+    text_doc_chars: int
+    text_output_limit: int
+
+
+@dataclass(frozen=True)
+class ResearcherConfig:
+    llm_provider: str | None
+    llm_model: str | None
+
+
+@dataclass(frozen=True)
 class ContractsConfig:
     default: str | None
 
@@ -1098,6 +1210,8 @@ class Config:
     loop: LoopConfig
     model_error: ModelErrorConfig
     sensor: SensorConfig
+    discovery: DiscoveryConfig
+    researcher: ResearcherConfig
     contracts: ContractsConfig
     frontend: FrontendConfig
 
@@ -1132,6 +1246,8 @@ def config(*, env: Mapping[str, str] | None = None) -> Config:
         loop=LoopConfig(**_section("loop", env)),
         model_error=ModelErrorConfig(**_section("model_error", env)),
         sensor=SensorConfig(**_section("sensor", env)),
+        discovery=DiscoveryConfig(**_section("discovery", env)),
+        researcher=ResearcherConfig(**_section("researcher", env)),
         contracts=ContractsConfig(**_section("contracts", env)),
         frontend=FrontendConfig(**_section("frontend", env)),
     )

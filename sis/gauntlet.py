@@ -39,6 +39,7 @@ the candidate passes all gates.
 """
 
 import ast
+import atexit
 import contextlib
 import dataclasses
 import functools
@@ -64,21 +65,32 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from sis import canonical, config
+from sis import canonical, config, pretest, scoring
 from sis import verdict as verdict_mod
 from sis.backtest import (
+    DEFAULT_COMPARATOR,
+    DEFAULT_TOLERANCE,
     EXIT_BAD_FIXTURE,
+    EXIT_IGNORES_SEED,
+    EXIT_MISCALIBRATED,
     EXIT_MISMATCH,
     EXIT_NO_BASELINE,
     EXIT_NO_COMPARATOR,
     EXIT_NO_ENTRY,
     EXIT_NO_GAIN,
+    EXIT_NO_INCUMBENT,
+    EXIT_NO_SHOCK_CONTEXT,
     EXIT_NO_SKILL,
+    EXIT_NOT_REPRODUCIBLE,
+    EXIT_TOO_FEW_TO_CALIBRATE,
+    Backtest,
     build_script,
     parse_expectation,
     parse_fixture,
     plan_entry,
+    sample_seeds,
     sha256_hex,
+    target_changes,
 )
 from sis.contract import (
     DEFAULT_BENCH_BATCH,
@@ -88,20 +100,25 @@ from sis.contract import (
     DEFAULT_MAX_LATENCY_RATIO,
     Contract,
     Determinism,
+    FeatureContract,
     GateName,
     OptimizationContract,
     default_contract,
 )
 from sis.invariant import (
     DEFAULT_SEED,
+    EXIT_BAD_SCENARIO,
+    EXIT_OUT_OF_BOUNDS,
     EXIT_STRATEGY_ERROR,
     EXIT_UNRESOLVED,
     EXIT_VIOLATED,
+    bound_plan_entry,
 )
 from sis.invariant import EXIT_NO_ENTRY as EXIT_NO_ENTRY_INV
 from sis.invariant import build_script as invariant_script
 from sis.invariant import plan_entry as invariant_plan_entry
 from sis.paths import COMPARATORS_PATH, INVARIANTS_PATH, PROJECT_ROOT, SCENARIOS_PATH
+from sis.scoring import t_quantile as _t_quantile
 from sis.slo import (
     EXIT_BAD_WORKLOAD,
     EXIT_NO_WORKLOAD,
@@ -370,19 +387,61 @@ def benchmark_cpus(
     return first, others[0]
 
 
-def _docker_kill(name: str) -> None:
-    """Best-effort stop of a container after a timeout.
+# How long a killed container may take to stop before the kill is reported as
+# failed, and the first pause between tries (it doubles, up to 2 s).
+DOCKER_KILL_WAIT_S = 15.0
+_DOCKER_KILL_POLL_S = 0.2
+
+
+def _docker_kill(name: str, *, wait_s: float = DOCKER_KILL_WAIT_S) -> bool:
+    """Stop a container after a timeout, and return only once it has stopped.
 
     ``subprocess.run(timeout=)`` SIGKILLs the ``docker run`` *client*, but the
     container keeps running detached — so an infinite-loop candidate would burn
     host CPU forever despite the gate reporting a timeout. Killing it by name
-    stops it (``--rm`` then removes it). Swallows errors: if the container
-    already exited or was never created, there is nothing to clean up.
+    stops it (``--rm`` then removes it). ``docker kill`` can time out or return
+    before the container has stopped on a loaded host, so the kill is repeated
+    until docker reports the container stopped or gone, for up to ``wait_s``.
+    Every docker call, and the growing pause between tries, is held to what is
+    left of ``wait_s``. Returns whether it stopped; one still running after that is warned about on
+    stderr, never raised: the caller is already reporting a failure of its own.
     """
+    deadline = time.monotonic() + wait_s
+    pause = _DOCKER_KILL_POLL_S
+
+    def left() -> float:
+        return min(10.0, max(0.1, deadline - time.monotonic()))
+
+    while True:
+        try:
+            subprocess.run(["docker", "kill", name], capture_output=True, timeout=left())
+        except (subprocess.SubprocessError, OSError):
+            pass
+        if not _docker_running(name, timeout=left()):
+            return True
+        if time.monotonic() >= deadline:
+            print(f"[sis] WARNING: container {name} still runs {wait_s:g}s after "
+                  "docker kill; stop it by hand", file=sys.stderr)
+            return False
+        time.sleep(min(pause, max(0.01, deadline - time.monotonic())))
+        pause = min(2 * pause, 2.0)
+
+
+def _docker_running(name: str, *, timeout: float = 10.0) -> bool:
+    """Whether docker may still be running the container. Only a clear answer
+    (stopped, or no such container) counts as stopped: a docker that cannot be
+    asked leaves the container possibly running."""
     try:
-        subprocess.run(["docker", "kill", name], capture_output=True, timeout=10)
+        proc = subprocess.run(["docker", "inspect", "--format", "{{.State.Running}}", name],
+                              capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return False  # no docker client here: it started no container
     except (subprocess.SubprocessError, OSError):
-        pass
+        return True
+    if proc.returncode != 0:
+        said = proc.stderr.lower()
+        return "no such container" not in said and "no such object" not in said
+    return proc.stdout.strip() != "false"
 
 
 def _timeout_seconds() -> float:
@@ -503,11 +562,14 @@ class Result:
     reason: str
     latency_seconds: float | None = None
     errors: list[str] = field(default_factory=list)
-    # The invariant gate's generation seed, on a violation — and the benchmark
-    # gate's input seed on a reject or inconclusive (OMNI-41). Also carried in the
-    # reason string so it survives into the episodic log's reject_reason without
-    # every caller having to plumb a new field.
+    # The validation's seed, on every result validate() returns (OMNI-338): the
+    # loop records it in the private episodic log, so a verdict can be rerun.
+    # The invariant and benchmark gates also put it in their reason (OMNI-41).
     seed: int | None = None
+    # Held-out shock weeks no known input explains (OMNI-320), when the
+    # contract weighs shocks: a count, never which weeks. Above 0 it means a
+    # likely missing input, and the reason says so.
+    unexplained_shocks: int | None = None
     # Which gate refused the candidate and what kind of refusal it is
     # (OMNI-208). Set on every failure validate() returns; None on a pass.
     # Code reads this, never the reason's wording.
@@ -590,6 +652,8 @@ class _GateContext:
     seed: int = DEFAULT_SEED
     # Filled in by the differential+benchmark gate; reported on success.
     candidate_latency: float | None = None
+    # Set by the backtest gate when the contract weighs shocks (OMNI-320).
+    unexplained_shocks: int | None = None
     # The sandbox's own writable directory (HOME/TMPDIR, tool caches), kept
     # apart from ``tmp`` and off ``sys.path`` (OMNI-45, M9). None for a hand-built
     # context, which keeps the old single directory.
@@ -762,7 +826,7 @@ import sys
 sys.path.append({root!r})
 from sis import sandbox_worker  # noqa: E402
 
-sandbox_worker.install_proxy(
+_sis_worker = sandbox_worker.install_proxy(
     globals(), source_path={source!r}, entry={entry!r}, exports={exports!r},
     optional={optional!r}, worker_name={name!r}, call_timeout_s={timeout!r},
 )
@@ -831,27 +895,40 @@ def _harness_env(ctx: _GateContext) -> dict[str, str]:
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONHASHSEED": "0",
         "HYPOTHESIS_STORAGE_DIRECTORY": str(scratch / ".hypothesis"),
+        # Acceptance suites are stdlib+pytest only; skipping third-party plugin
+        # discovery (xdist, hypothesis, panel/bokeh, ...) halves pytest startup.
+        "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
     })
     return env
 
 
 def _run_harness(
-    ctx: _GateContext, argv: list[str], worker: str
+    ctx: _GateContext, argv: list[str], worker: str, *, timeout: float | None = None
 ) -> subprocess.CompletedProcess[str]:
-    """Run a gate's harness on the host, with the gate's timeout.
+    """Run a gate's harness on the host, with the gate's timeout unless *timeout* says.
+
+    *argv* is what follows ``python``. A script (``-c``) goes in on standard
+    input: Linux takes no argument over 128 KiB, and a backtest over years of
+    weeks, each with its own seeds, is longer.
 
     A timeout kills the harness's whole process group (its worker too, in the
     subprocess sandbox) and the worker's container by name (in docker).
     """
-    cmd = [sys.executable, *argv]
-    timeout = _timeout_seconds()
-    try:
-        # Bounded like every gate's output (OMNI-259): the harness relays what
-        # the candidate's worker says, so it is the candidate's to grow.
-        result = _bounded_run(cmd, timeout=timeout, cwd=ctx.tmp / _HARNESS,
-                              env=_harness_env(ctx))
-    except subprocess.TimeoutExpired:
-        result = _timeout_result(cmd, timeout)
+    script = argv[1] if argv[0] == "-c" else None
+    cmd = [sys.executable, *(argv if script is None else ["-", *argv[2:]])]
+    timeout = _timeout_seconds() if timeout is None else timeout
+    # An unnamed file, so the script and its verdict token are on no path a
+    # candidate could look for.
+    with tempfile.TemporaryFile() as stdin:
+        stdin.write((script or "").encode("utf-8"))
+        stdin.seek(0)
+        try:
+            # Bounded like every gate's output (OMNI-259): the harness relays what
+            # the candidate's worker says, so it is the candidate's to grow.
+            result = _bounded_run(cmd, timeout=timeout, cwd=ctx.tmp / _HARNESS,
+                                  env=_harness_env(ctx), stdin=stdin)
+        except subprocess.TimeoutExpired:
+            result = _timeout_result(cmd, timeout)
     if result.returncode != 0 and sandbox_mode() == "docker":
         _docker_kill(worker)  # a harness that did not end normally did not close it
     return result
@@ -900,7 +977,7 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
     anything later.
     """
     spec = ctx.contract
-    if not spec.invariants:
+    if not spec.invariants and not spec.bounds:
         return None
 
     shared_src = pathlib.Path(INVARIANTS_PATH)
@@ -919,6 +996,13 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
     seed = ctx.seed
     nonce = secrets.token_hex(8)
     worker = _install_proxy(ctx)
+    # Stochastic (OMNI-315): a law judges the N seeded samples, and scenario
+    # bounds are checked with the exam's copy of sis.scoring. Seeds come from
+    # the validation's seed, which a rejection reports.
+    stochastic = spec.determinism is Determinism.STOCHASTIC
+    scoring_path = (str(ctx.put(f"{_HARNESS}/_sis_scoring.py",
+                                pathlib.Path(scoring.__file__).read_text(encoding="utf-8")))
+                    if stochastic else None)
     script = invariant_script(
         candidate_path=str(ctx.tmp / _HARNESS / "target.py"),
         canonical_path=str(_install_canonical(ctx)),
@@ -930,6 +1014,9 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
         examples=spec.invariant_examples,
         seed=seed,
         nonce=nonce,
+        samples=sample_seeds(seed, spec.sampled_runs) if stochastic else None,
+        scoring_path=scoring_path,
+        bounds=[bound_plan_entry(b, seed) for b in spec.bounds],
     )
     result = _run_harness(ctx, ["-c", script], worker)
     if failure := _worker_failure(result, "invariant", spec):
@@ -951,6 +1038,21 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
         return _harness("harness: an invariant's strategy raised while generating inputs "
                    f"({detail.removeprefix('STRATEGY').strip()})",
             errors=result.stdout.splitlines(),
+        )
+    if result.returncode == EXIT_BAD_SCENARIO:
+        return _harness("harness: a scenario bound's scenario could not be drawn "
+                   f"({detail.removeprefix('BADSCENARIO').strip()})",
+            errors=result.stdout.splitlines(),
+        )
+    if result.returncode == EXIT_OUT_OF_BOUNDS:
+        broken = _json_after(detail, "OUTOFBOUNDS")
+        return _reject(
+            "invariant",
+            f"invariant violated in sandbox (seed={seed}): scenario bound "
+            f"{broken.get('scenario')} (scenario seed={broken.get('scenario_seed')}): "
+            f"{broken.get('bound')}",
+            errors=result.stdout.splitlines(),
+            seed=seed,
         )
     if result.returncode == EXIT_VIOLATED:
         return _reject(
@@ -978,8 +1080,86 @@ def _gate_invariant(ctx: _GateContext) -> Result | None:
     return None
 
 
-def _gate_backtest(ctx: _GateContext) -> Result | None:
+def _json_after(stdout: str, tag: str) -> dict[str, Any]:
+    """The JSON object a harness printed after *tag* on its last such line, or {}."""
+    for line in reversed(stdout.splitlines()):
+        if line.startswith(tag + " "):
+            try:
+                found = json.loads(line[len(tag) + 1:])
+            except ValueError:
+                return {}
+            return found if isinstance(found, dict) else {}
+    return {}
+
+
+_PRETEST_TIE = 1e-9
+
+
+def _gate_pretest(ctx: _GateContext) -> Result | None:
+    """The validation tail of the training split, before any held-out judgement.
+
+    OMNI-325, :mod:`sis.pretest`. The backtest gate's own machinery runs on
+    the tail's episodes instead of the held-out ones: the candidate must beat
+    the merged model, and be no worse than the baseline (the margin is the
+    held-out judgement's), or beat the baseline where nothing is merged yet.
+    It passes, unjudged, a stochastic contract, one with no training split or
+    skill, a split too short for a tail, and one whose held-out episodes show
+    a series the split lacks (the licensed LA spot price, a private sensor
+    column): there the tail could not screen a model that reads it. A
+    rejection here is the ``pretest`` gate's, which spends no holdout
+    judgement.
+    """
+    spec = ctx.contract
+    if not isinstance(spec, FeatureContract) or spec.training is None or spec.skill is None:
+        return None
+    try:
+        shown = pretest.screened_series(spec)
+        if shown is None:
+            return None
+        tail = pretest.episodes(spec.training, series=shown, ask_after=spec.ask_after)
+    except ValueError as exc:
+        return _harness(f"harness: the pretest gate cannot read the training split — {exc}")
+    # Like the held-out episodes, the tail is written on the host and copied
+    # in by the backtest gate, which checks what it copies.
+    like = spec.backtests[0] if spec.backtests else None
+    with tempfile.TemporaryDirectory(prefix="sis-pretest-") as source:
+        backtests = []
+        for index, (name, fixture, expect) in enumerate(tail):
+            fixture_path = pathlib.Path(source) / f"{index}_fixture.json"
+            expect_path = pathlib.Path(source) / f"{index}_expect.json"
+            fixture_path.write_text(fixture, encoding="utf-8")
+            expect_path.write_text(expect, encoding="utf-8")
+            backtests.append(Backtest(
+                name=name, fixture=str(fixture_path), expect=str(expect_path),
+                compare=like.compare if like else DEFAULT_COMPARATOR,
+                tolerance=like.tolerance if like else DEFAULT_TOLERANCE))
+        # No training split on the screen: its episodes are inside it, and
+        # the split is only read for the shock threshold, not used here.
+        # Without a merged model a tie with the baseline is no model: any margin
+        # above zero refuses it.
+        margin = _PRETEST_TIE if ctx.incumbent_code is None else 0.0
+        screen = dataclasses.replace(spec, backtests=tuple(backtests), training=None,
+                                     shocks=None,
+                                     skill=dataclasses.replace(spec.skill, margin=margin))
+        result = _gate_backtest(dataclasses.replace(ctx, contract=screen), judged=False)
+    if result is None or result.verdict is None:
+        return result
+    if result.verdict.gate != "backtest":  # a timeout or a fault, at this gate
+        where = result.reason.replace("backtest gate", "pretest gate", 1)
+        return dataclasses.replace(result, reason=where,
+                                   verdict=Verdict.of(result.verdict.gate, where))
+    reason = (result.reason.replace("backtest failed", "pretest failed", 1)
+              .replace("on held-out history", "on the training split's last "
+                       f"{len(tail)} weeks, which it was not shown", 1)
+              + " (no holdout judgement spent)")
+    return _reject("pretest", reason, errors=result.errors, seed=result.seed)
+
+
+def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
     """Run the contract's backtests in the sandbox. Returns None when they pass.
+
+    *judged* False is the pretest gate's screen: no shock weighting and no
+    calibration check, which belong to the held-out judgement.
 
     **Ordered after acceptance and before the differential gate**, which differs
     from the list in docs/CLASS2_CONTRACT.md. Cheapest-first: replaying a handful
@@ -1060,12 +1240,35 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
     # when the two look alike: a tie must lose, never skip the check (OMNI-253).
     incumbent: dict[str, Any] | None = None
     if spec.skill is not None and ctx.incumbent_code is not None:
-        from sis.sandbox_worker import DEFAULT_CALL_TIMEOUT_S
-
+        # As long as the candidate gets, all its calls together; the harness
+        # gets that much more time (OMNI-295).
         incumbent = {"source": str(ctx.put("incumbent.py", ctx.incumbent_code)),
                      "root": str(PROJECT_ROOT),
-                     "timeout": min(DEFAULT_CALL_TIMEOUT_S, _timeout_seconds() / 4),
+                     "timeout": _timeout_seconds(),
                      "worker": f"sis-gate-{uuid.uuid4().hex[:12]}"}
+    # Stochastic (OMNI-313): only the comparator changes. N seeded samples per
+    # episode, scored by CRPS with the exam's own copy of sis.scoring; the
+    # seeds come from the validation's seed, which a rejection reports.
+    stochastic = spec.determinism is Determinism.STOCHASTIC
+    seeds = sample_seeds(ctx.seed, spec.sampled_runs) if stochastic else None
+    scoring_path = (str(ctx.put(f"{_HARNESS}/_sis_scoring.py",
+                                pathlib.Path(scoring.__file__).read_text(encoding="utf-8")))
+                    if stochastic else None)
+    seen = {"seed": ctx.seed} if stochastic else {}
+    weighting = getattr(spec, "shocks", None) if stochastic and judged else None
+    shocks: dict[str, Any] | None = None
+    training = getattr(spec, "training", None)
+    if weighting is not None:
+        try:
+            if training is None:
+                raise ValueError("it declares none")
+            threshold = scoring.shock_threshold(target_changes(training),
+                                                weighting.quantile)
+        except ValueError as exc:
+            return _harness(f"harness: the contract's shock threshold cannot be fitted on "
+                            f"its training split — {exc}")
+        shocks = {"context": weighting.context, "weight": float(weighting.weight),
+                  "threshold": threshold}
     script = build_script(
         candidate_path=str(ctx.tmp / _HARNESS / "target.py"),
         canonical_path=str(_install_canonical(ctx)),
@@ -1078,8 +1281,15 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
         nonce=nonce,
         skill=spec.skill,
         incumbent=incumbent,
+        seeds=seeds,
+        scoring_path=scoring_path,
+        calibration=({"levels": list(spec.calibration.levels), "z": spec.calibration.z,
+                      "min_questions": spec.calibration.min_questions}
+                     if stochastic and judged else None),
+        shocks=shocks,
     )
-    result = _run_harness(ctx, ["-c", script], worker)
+    result = _run_harness(ctx, ["-c", script], worker,
+                          timeout=_timeout_seconds() * (2 if incumbent is not None else 1))
     if incumbent is not None and result.returncode != 0 and sandbox_mode() == "docker":
         _docker_kill(str(incumbent["worker"]))
     if failure := _worker_failure(result, "backtest", spec):
@@ -1099,22 +1309,69 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                    "or did not return a number",
             errors=result.stdout.splitlines(),
         )
+    missing = _unexplained_shocks(result.stdout) if shocks is not None else None
+    if missing is not None:
+        ctx.unexplained_shocks = missing
+        seen = {**seen, "unexplained_shocks": missing}
+    note = _missing_input_note(missing)
+    error = ("mean CRPS of its samples" if stochastic else "mean absolute error")
     if result.returncode == EXIT_NO_SKILL:
         detail = result.stdout.strip().rpartition("NOSKILL")[2].strip()
         return _reject(
             "backtest",
             "backtest failed: candidate did not beat the baseline on held-out "
-                   f"history (mean absolute error not far enough below it) — {detail}",
-            errors=result.stdout.splitlines(),
+                   f"history ({error} not far enough below it) — {detail}{note}",
+            errors=result.stdout.splitlines(), **seen,
         )
     if result.returncode == EXIT_NO_GAIN:
         detail = result.stdout.strip().rpartition("NOGAIN")[2].strip()
         return _reject(
             "backtest",
             "backtest failed: candidate did not beat the merged model it would replace on "
-                   f"held-out history (mean absolute error not below it) — {detail}",
-            errors=result.stdout.splitlines(),
+                   f"held-out history ({error} not below it) — {detail}{note}",
+            errors=result.stdout.splitlines(), **seen,
         )
+    if result.returncode == EXIT_NOT_REPRODUCIBLE:
+        detail = result.stdout.strip().rpartition("NOTREPRODUCIBLE")[2].strip()
+        return _reject(
+            "backtest",
+            "backtest failed: candidate is not reproducible under its seed (the same seed "
+                   f"gave a different sample, seed={ctx.seed}) — {detail}",
+            errors=result.stdout.splitlines(), **seen,
+        )
+    if result.returncode == EXIT_NO_SHOCK_CONTEXT:
+        return _harness("harness: the contract's shock context does not exist in its "
+                        "oracle, or did not return {previous, explained}",
+                        errors=result.stdout.splitlines())
+    if result.returncode == EXIT_MISCALIBRATED:
+        detail = result.stdout.strip().rpartition("MISCALIBRATED")[2].strip()
+        miscal = _json_after(result.stdout, "MISCALIBRATED")
+        wrong = ("over-confident: too few outcomes inside its central intervals"
+                 if miscal.get("verdict") == "overconfident" else
+                 "under-confident: too many outcomes inside its central intervals")
+        return _reject(
+            "backtest",
+            f"backtest failed: candidate's forecast is not calibrated on held-out history "
+                   f"({wrong}) — {detail}{note}",
+            errors=result.stdout.splitlines(), **seen,
+        )
+    if result.returncode == EXIT_TOO_FEW_TO_CALIBRATE:
+        return _harness("harness: too few held-out episodes to judge calibration, so the "
+                        "candidate was not judged (the contract's calibration.min_questions)",
+                        errors=result.stdout.splitlines())
+    if result.returncode == EXIT_IGNORES_SEED:
+        detail = result.stdout.strip().rpartition("IGNORESSEED")[2].strip()
+        return _reject(
+            "backtest",
+            "backtest failed: candidate ignores its seed (every episode gave one value "
+                   f"for every seed, so it forecasts no distribution) — {detail}",
+            errors=result.stdout.splitlines(), **seen,
+        )
+    if result.returncode == EXIT_NO_INCUMBENT:
+        detail = result.stdout.strip().rpartition("NOINCUMBENT")[2].strip()
+        return _harness("harness: the merged model this retrain would replace could not be "
+                        f"asked, so the retrain was not judged — {detail}",
+                        errors=result.stdout.splitlines())
     if result.returncode == EXIT_BAD_FIXTURE:
         return _harness("harness: a backtest fixture could not be read in the sandbox",
             errors=result.stdout.splitlines(),
@@ -1124,7 +1381,7 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
         return _reject(
             "backtest",
             f"backtest failed: candidate did not reproduce recorded history — {detail}",
-            errors=result.stdout.splitlines(),
+            errors=result.stdout.splitlines(), **seen,
         )
     if result.returncode != 0:
         return _harness("harness: the backtest script crashed",
@@ -1138,6 +1395,26 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
             errors=result.stdout.splitlines(),
         )
     return None
+
+
+def _unexplained_shocks(stdout: str) -> int | None:
+    """The unexplained-shock count a stochastic backtest printed, or None (OMNI-320)."""
+    for line in stdout.splitlines():
+        if line.startswith("SHOCKS "):
+            try:
+                count = json.loads(line.removeprefix("SHOCKS "))["unexplained"]
+            except (ValueError, KeyError, TypeError):
+                return None
+            return count if type(count) is int and count >= 0 else None
+    return None
+
+
+def _missing_input_note(missing: int | None) -> str:
+    """What a verdict says when held-out shocks went unexplained (OMNI-320). Pure."""
+    if not missing:
+        return ""
+    return (f"; likely missing input: {missing} held-out shock week(s) no known input "
+            "explains")
 
 
 def ensure_sandbox_ready() -> None:
@@ -1342,6 +1619,27 @@ def _attribute(failure: Result, gate: GateName, ctx: _GateContext) -> Result:
     )
 
 
+def _at_gate(failure: Result, gate: GateName) -> Result:
+    """*failure*, its reason ending on the gate it happened at if it is a fault. Pure.
+
+    The holdout budget counts a harness fault, a timeout or tampering by the
+    gate its reason names last (:func:`sis.verdict.gate_named`): after the
+    backtest, the candidate may have run on the held-out episodes. Many
+    harness reasons name no gate ("the slo timing script crashed"), and some
+    carry the candidate's own words, which could name an earlier one. So
+    unless the gate named last is *gate*, it is appended (OMNI-299). Any
+    other refusal is the gate's own verdict, and left as it is.
+    """
+    judged = failure.verdict
+    if judged is None or not (judged.kind == "harness" or judged.gate in ("timeout", "tampering")):
+        return failure
+    if verdict_mod.gate_named(failure.reason) == gate.value:
+        return failure
+    reason = f"{failure.reason} [at the {gate.value} gate]"
+    return dataclasses.replace(failure, reason=reason,
+                               verdict=dataclasses.replace(judged, detail=reason))
+
+
 def _gate_ast(ctx: _GateContext) -> Result | None:
     """Syntax. The nearest thing Python has to "does it compile"."""
     try:
@@ -1369,9 +1667,48 @@ def _gate_noop(ctx: _GateContext) -> Result | None:
     return None
 
 
+_MYPY_STDLIB_WARMUP = (
+    "import collections, datetime, functools, itertools, json, math, os, "
+    "random, re, statistics, sys, time, typing\n"
+)
+
+
+@functools.cache
+def _mypy_stdlib_cache() -> pathlib.Path | None:
+    """A process-private read-only stdlib `.mypy_cache` seed (copied per candidate).
+
+    Each `_gate_mypy` run gets its own fresh writable copy inside its own tmpdir
+    so candidates never share mutable cache state while avoiding re-parsing
+    Python's stdlib typeshed on every validation. Skipped in docker mode.
+    """
+    root = pathlib.Path(tempfile.mkdtemp(prefix="sis-mypy-seed-"))
+    atexit.register(shutil.rmtree, root, True)
+    seed = root / ".mypy_cache"
+    warm = root / "_warmup.py"
+    warm.write_text(_MYPY_STDLIB_WARMUP, encoding="utf-8")
+    try:
+        proc = subprocess.run(
+            [_PY, "-m", "mypy", "--strict", "--cache-dir", str(seed), str(warm)],
+            cwd=str(root), capture_output=True, text=True, timeout=30.0,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0 or not seed.is_dir():
+        return None
+    for leftover in seed.rglob("_warmup.*"):
+        with contextlib.suppress(OSError):
+            leftover.unlink()
+    return seed
+
+
 def _gate_mypy(ctx: _GateContext) -> Result | None:
     """Static types. Generated code must be fully annotated — see DESIGN.md §5."""
     cache = pathlib.Path(ctx.env.get("HOME", ctx.tmpdir)) / ".mypy_cache"
+    if sandbox_mode() != "docker" and not cache.exists():
+        seed = _mypy_stdlib_cache()
+        if seed is not None:
+            with contextlib.suppress(OSError):
+                shutil.copytree(seed, cache)
     result = _run(
         [_PY, "-m", "mypy", "--strict", "--cache-dir", str(cache), str(ctx.candidate)],
         ctx.tmpdir, ctx.env,
@@ -1665,57 +2002,6 @@ def run_score(pairs: Sequence[tuple[float, float]]) -> float | None:
     if len(usable) < _MIN_RUN_PAIRS:
         return None
     return sum(c for c, _ in usable) / sum(b for _, b in usable)
-
-
-def _betacf(a: float, b: float, x: float) -> float:
-    """Continued fraction for the regularised incomplete beta function."""
-    tiny = 1e-300
-    qab, qap, qam = a + b, a + 1.0, a - 1.0
-    c, d = 1.0, 1.0 - qab * x / qap
-    d = 1.0 / (d if abs(d) > tiny else tiny)
-    h = d
-    for m in range(1, 300):
-        m2 = 2 * m
-        for aa in (m * (b - m) * x / ((qam + m2) * (a + m2)),
-                   -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))):
-            d = 1.0 + aa * d
-            d = 1.0 / (d if abs(d) > tiny else tiny)
-            c = 1.0 + aa / c
-            c = c if abs(c) > tiny else tiny
-            h *= d * c
-        if abs(d * c - 1.0) < 1e-14:
-            break
-    return h
-
-
-def _betainc(a: float, b: float, x: float) -> float:
-    """Regularised incomplete beta ``I_x(a, b)``."""
-    if x <= 0.0:
-        return 0.0
-    if x >= 1.0:
-        return 1.0
-    front = math.exp(math.lgamma(a + b) - math.lgamma(a) - math.lgamma(b)
-                     + a * math.log(x) + b * math.log1p(-x))
-    if x < (a + 1.0) / (a + b + 2.0):
-        return front * _betacf(a, b, x) / a
-    return 1.0 - front * _betacf(b, a, 1.0 - x) / b
-
-
-def _t_quantile(p: float, df: int) -> float:
-    """The *p* quantile of Student's t with *df* degrees of freedom, p > 0.5."""
-    def upper_tail(t: float) -> float:
-        return 0.5 * _betainc(df / 2.0, 0.5, df / (df + t * t))
-
-    low, high = 0.0, 1.0
-    while upper_tail(high) > 1.0 - p:
-        high *= 2.0
-    for _ in range(100):
-        mid = (low + high) / 2.0
-        if upper_tail(mid) > 1.0 - p:
-            low = mid
-        else:
-            high = mid
-    return (low + high) / 2.0
 
 
 def benchmark_runs_decision(
@@ -2389,38 +2675,60 @@ def _slo_round(ctx: _GateContext, slo: DomainSLO, *, start: int) -> Result | lis
     """One round of the SLO gate: per-input times, or the gate's verdict.
 
     Each round is a fresh sandbox process with a fresh scratch, so nothing the
-    candidate cached in one round answers a timed call in the next (OMNI-86).
+    candidate cached in one round answers a timed call in the next (OMNI-86),
+    and with an isolated code directory so backtest fixtures in ``ctx.tmpdir``
+    are never mounted or named in its environment (OMNI-290).
     """
     spec = ctx.contract
-    script = slo_script(
-        candidate_path=str(ctx.candidate),
-        oracle_path=str(ctx.oracle) if ctx.oracle is not None else None,
-        entry=spec.entry,
-        slo=slo,
-        start=start,
-    )
-    with tempfile.TemporaryDirectory(prefix="sis-slo-") as scratch:
-        env = {**ctx.env, "HOME": scratch, "TMPDIR": scratch,
-               "HYPOTHESIS_STORAGE_DIRECTORY": os.path.join(scratch, ".hypothesis")}
-        result = _run([_PY, "-c", script], ctx.tmpdir, env)
+    nonce = secrets.token_hex(8)
+    with (tempfile.TemporaryDirectory(prefix="sis-slo-code-") as code_dir,
+          tempfile.TemporaryDirectory(prefix="sis-slo-") as scratch):
+        code_root = pathlib.Path(code_dir)
+        (code_root / "sitecustomize.py").write_text(_NETWORK_GUARD, encoding="utf-8")
+        candidate_dst = code_root / "target.py"
+        candidate_dst.write_text(ctx.code_str, encoding="utf-8")
+        oracle_dst: pathlib.Path | None = None
+        if slo.workload is not None and ctx.oracle is not None:
+            oracle_dst = code_root / "oracle.py"
+            oracle_dst.write_bytes(ctx.oracle.read_bytes())
+        script = slo_script(
+            candidate_path=str(candidate_dst),
+            oracle_path=str(oracle_dst) if oracle_dst is not None else None,
+            entry=spec.entry,
+            slo=slo,
+            start=start,
+            nonce=nonce,
+        )
+        env = _sandbox_env(scratch, code_dir)
+        result = _run([_PY, "-c", script], code_dir, env)
     if timed_out := _timed_out(result, "slo"):
         return timed_out
-    if result.returncode == EXIT_NO_ENTRY_SLO:
+    lines = [line.strip() for line in result.stdout.splitlines() if line.strip()]
+    started_tag = f"STARTED {nonce}"
+    timings_prefix = f"TIMINGS {nonce} "
+    raised_prefix = f"RAISED {nonce} "
+    if result.returncode == EXIT_NO_ENTRY_SLO and any(
+            line.startswith(f"NOENTRY {nonce} ") for line in lines):
         return _reject("interface", f"interface: candidate does not export {spec.entry!r} "
                    f"(required by contract {spec.name!r})",
             errors=result.stdout.splitlines(),
         )
-    if result.returncode in (EXIT_NO_WORKLOAD, EXIT_BAD_WORKLOAD):
+    if result.returncode in (EXIT_NO_WORKLOAD, EXIT_BAD_WORKLOAD) and any(
+            line.startswith((f"NOWORKLOAD {nonce} ", f"BADWORKLOAD {nonce} ")) for line in lines):
+        detail = lines[-1].split(f"{nonce} ", 1)[-1]
         return _harness(f"harness: the SLO workload {slo.workload!r} could not be produced "
-                   f"({result.stdout.strip()}) — the slo gate cannot run",
+                   f"({detail}) — the slo gate cannot run",
             errors=result.stdout.splitlines(),
         )
-    if result.returncode == EXIT_RAISED:
+    if result.returncode == EXIT_RAISED and any(line.startswith(raised_prefix) for line in lines):
+        raised_line = next(line for line in reversed(lines) if line.startswith(raised_prefix))
+        has_holdout = any(bt.split.value == "holdout" for bt in spec.backtests)
+        shown = ("held out: no message shown" if has_holdout
+                 else raised_line.removeprefix(raised_prefix).strip()[:300])
         return _reject(
             "slo_error",
-            "slo workload raised: the candidate raised on an SLO workload input "
-                   f"({result.stdout.strip().removeprefix('RAISED').strip()})",
-            errors=result.stdout.splitlines(),
+            f"slo workload raised: the candidate raised on an SLO workload input ({shown})",
+            errors=[] if has_holdout else result.stdout.splitlines(),
         )
     if _was_cut(result.stdout):
         # Only the candidate prints without bound here; the timing line is
@@ -2430,17 +2738,24 @@ def _slo_round(ctx: _GateContext, slo: DomainSLO, *, start: int) -> Result | lis
             f"slo workload flooded stdout: the candidate printed more than the gate keeps "
             f"({SANDBOX_OUTPUT_BYTES} bytes), so its timings were lost",
         )
-    out = result.stdout.strip()
-    if result.returncode != 0 or not out.startswith("TIMINGS"):
-        return _harness("harness: the slo timing script crashed",
-            errors=result.stderr.splitlines(),
+    timing_lines = [line for line in lines if line.startswith(timings_prefix)]
+    if result.returncode == 0 and timing_lines:
+        try:
+            return [float(t) for t in json.loads(timing_lines[-1].removeprefix(timings_prefix))]
+        except (ValueError, TypeError):
+            return _harness("harness: the slo gate timing script returned unreadable timings",
+                errors=result.stdout.splitlines(),
+            )
+    if started_tag in lines:
+        # The harness started and handed control to the candidate, which exited
+        # the process (e.g. os._exit) without reaching the timing report.
+        return _reject(
+            "slo_error",
+            "slo workload exited: the candidate terminated the process before timings completed",
         )
-    try:
-        return [float(t) for t in json.loads(out.removeprefix("TIMINGS"))]
-    except (ValueError, TypeError):
-        return _harness("harness: the slo timing script returned unreadable timings",
-            errors=result.stdout.splitlines(),
-        )
+    return _harness("harness: the slo gate timing script crashed",
+        errors=result.stderr.splitlines(),
+    )
 
 
 _GATES: dict[GateName, Callable[[_GateContext], Result | None]] = {
@@ -2450,6 +2765,7 @@ _GATES: dict[GateName, Callable[[_GateContext], Result | None]] = {
     GateName.INTERFACE: _gate_interface,
     GateName.ACCEPTANCE: _gate_acceptance,
     GateName.INVARIANT: _gate_invariant,
+    GateName.PRETEST: _gate_pretest,
     GateName.BACKTEST: _gate_backtest,
     GateName.DIFFERENTIAL_BENCHMARK: _gate_differential_benchmark,
     GateName.SLO: _gate_slo,
@@ -2460,6 +2776,24 @@ _REJECT_GATE = {GateName.DIFFERENTIAL_BENCHMARK: "benchmark"}
 
 # Gates that need the baseline written into the sandbox.
 _NEEDS_BASELINE = frozenset({GateName.NOOP, GateName.DIFFERENTIAL_BENCHMARK})
+
+
+def validation_seed(seed: int | None = None) -> int:
+    """The seed one validation runs with: *seed* when the caller pins one, else fresh.
+
+    Fresh for every validation, from :mod:`secrets` (OMNI-338, Olaf's choice
+    2026-12-22): a fixed seed is a fixed input set and, for a stochastic
+    contract, fixed noise draws on every held-out week, which a candidate
+    resubmitted with small changes could be tuned to; and no seeding of the
+    process's ``random`` can make it predictable. Pinnable, because
+    reproducing a recorded verdict is the point of logging the seed.
+    """
+    return secrets.randbits(31) if seed is None else seed
+
+
+def _seeded(result: Result, seed: int) -> Result:
+    """*result* carrying the validation's seed, unless a gate already set one."""
+    return result if result.seed is not None else dataclasses.replace(result, seed=seed)
 
 
 def validate(
@@ -2498,11 +2832,7 @@ def validate(
     """
     spec: Contract = contract if contract is not None else default_contract()
     profile = spec.gate_profile()
-    # A fresh seed per validation unless the caller pins one. Fresh because a
-    # fixed seed means a fixed input set, and an input set a candidate could
-    # learn is exactly the hole the invariant gate exists to close; pinnable
-    # because reproducing a recorded violation is the point of logging the seed.
-    run_seed = random.randrange(2**31) if seed is None else seed
+    run_seed = validation_seed(seed)
 
     # Backstop: never execute untrusted proposer code in a soft sandbox (M1).
     ensure_sandbox_ready()
@@ -2565,27 +2895,31 @@ def validate(
                 # the candidate. Returned rather than raised, so the cycle keeps
                 # its episodic record, its spend and its breaker count (OMNI-64).
                 detail = " ".join(f"{type(exc).__name__}: {exc}".split())[:300]
-                return _harness(f"harness: the {gate_name.value} gate raised ({detail})",
-                                errors=traceback.format_exc().splitlines())
+                return _seeded(_at_gate(_harness(
+                    f"harness: the {gate_name.value} gate raised ({detail})",
+                    errors=traceback.format_exc().splitlines()), gate_name), run_seed)
             # Before anything is concluded from the gate: a gate that ran beside
             # a candidate which rewrote the exam has not judged it. Checked when
             # the gate passed too, since a pass is exactly what tampering buys.
             if changed := ctx.tampering():
-                return _reject(
+                return _seeded(_at_gate(_reject(
                     "tampering",
                     f"tampered: the candidate changed the exam files while the "
                            f"{gate_name.value} gate ran ({changed})",
-                )
+                ), gate_name), run_seed)
             if failure:
                 if failure.verdict is None:
                     # Every failure site sets its verdict; this only keeps a
                     # future one that forgets from reaching the org untyped.
                     failure = dataclasses.replace(failure, verdict=Verdict.of(
                         _REJECT_GATE.get(gate_name, gate_name.value), failure.reason))
-                return _attribute(failure, gate_name, ctx)
+                return _seeded(_at_gate(_attribute(failure, gate_name, ctx), gate_name),
+                               run_seed)
 
         return Result(
-            passed=True, reason="all gates passed", latency_seconds=ctx.candidate_latency
+            passed=True, reason="all gates passed" + _missing_input_note(ctx.unexplained_shocks),
+            latency_seconds=ctx.candidate_latency, unexplained_shocks=ctx.unexplained_shocks,
+            seed=run_seed,
         )
 
 

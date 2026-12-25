@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import datetime
 import math
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Protocol, runtime_checkable
@@ -451,3 +451,77 @@ class Sensor(Protocol):
         series, so the same world read twice gives the same list."""
         ...
 
+
+
+# --- sensor discovery: the web, read for research only (OMNI-323) ------------
+
+
+@dataclass(frozen=True)
+class SearchHit:
+    """One web search result: what a search engine says is at a URL."""
+
+    title: str
+    url: str
+    snippet: str = ""
+
+
+@dataclass(frozen=True)
+class WebPage:
+    """A fetched page reduced to text. *text* is an outsider's words: untrusted."""
+
+    url: str
+    text: str
+    content_type: str = "text/html"
+
+
+@dataclass(frozen=True)
+class SearchResult:
+    """The hits of one search and what the search cost (a paid search API bills it)."""
+
+    hits: tuple[SearchHit, ...]
+    cost_usd: float = 0.0
+
+
+class PageRefused(RuntimeError):
+    """A page was not fetched: not https, not text, too large, or the server said no."""
+
+
+@runtime_checkable
+class WebResearch(Protocol):
+    """Searches the web and fetches pages, for the sensor researcher only.
+
+    Default adapter: a replay of recorded searches and pages
+    (``RecordedWeb``). Real adapters in :mod:`sis.adapters_real`. A fetch
+    returns text pages only (documentation and licence pages): data files are
+    refused, so before a human approves a source the engine cannot read its
+    data through this port.
+    """
+
+    def search(self, query: str, *, limit: int) -> SearchResult: ...
+
+    def fetch(self, url: str) -> WebPage: ...
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """A sensor-source proposal filed in the work tracker, and the sources it names."""
+
+    key: str
+    summary: str
+    source_ids: tuple[str, ...]
+
+
+@runtime_checkable
+class ProposalTracker(Protocol):
+    """Where the sensor researcher files its proposals (OMNI-323). Default adapter: Jira.
+
+    The project is an argument, not the tracker's own default project, so the
+    proposals' project is a setting of its own (``discovery.proposal_project``).
+    """
+
+    def proposals(self, project: str, label: str) -> list[Proposal]: ...
+
+    def file_proposal(self, project: str, summary: str, body: str, *,
+                      labels: Sequence[str], source_ids: Sequence[str]) -> Proposal: ...
+
+    def comment(self, key: str, body: str) -> None: ...

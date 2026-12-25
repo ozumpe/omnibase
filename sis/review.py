@@ -43,7 +43,9 @@ from typing import Any
 from sis import config, llm, policy
 from sis.contract import Contract, FeatureContract
 
-MAX_TOKENS = 4000
+# Thinking counts toward it and Opus 5.6 cannot turn it off, so it is well above
+# the short JSON a review answers with.
+MAX_TOKENS = 8000
 # What a reply may carry: a few findings, each short. A review that wants to
 # say more has said enough to send the feature back.
 MAX_FINDINGS = 8
@@ -65,7 +67,7 @@ SAFE_MODULES: frozenset[str] = frozenset({
 # Builtins that reach the same things without an import.
 IO_CALLS: frozenset[str] = frozenset({
     "__import__", "breakpoint", "compile", "eval", "exec", "globals", "input",
-    "open", "vars",
+    "locals", "open", "vars",
 })
 
 # Dunder attributes a target may use: they name, document or initialise, and
@@ -74,6 +76,11 @@ IO_CALLS: frozenset[str] = frozenset({
 PLAIN_DUNDERS: frozenset[str] = frozenset({
     "__doc__", "__init__", "__name__", "__post_init__", "__qualname__",
 })
+
+# Members of allowlisted modules that read attributes by a name given at run
+# time, as ``getattr`` does: ``string.Formatter().get_field`` walks a field
+# name such as ``"0.__init__.__globals__"``.
+REFLECTIVE_MEMBERS: frozenset[tuple[str, str]] = frozenset({("string", "Formatter")})
 
 
 @dataclass(frozen=True)
@@ -129,7 +136,12 @@ def _top_imports(tree: ast.AST) -> set[str]:
 
 
 def _module_aliases(tree: ast.AST) -> dict[str, str]:
-    """Name an ``import`` binds -> the module (``import random as r`` binds ``r``)."""
+    """Name an import binds to a module -> the module.
+
+    ``import random as r`` binds ``r``; ``from collections import abc`` binds
+    ``abc`` to ``collections.abc``, so its members are checked like any other
+    module's.
+    """
     found: dict[str, str] = {}
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
@@ -139,6 +151,11 @@ def _module_aliases(tree: ast.AST) -> dict[str, str]:
                 else:
                     top = alias.name.split(".")[0]
                     found[top] = top
+        elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
+            for alias in node.names:
+                module = _submodule(node.module, alias.name)
+                if module is not None:
+                    found[alias.asname or alias.name] = module
     return found
 
 
@@ -151,21 +168,41 @@ def _from_imports(tree: ast.AST, module: str, names: Iterable[str]) -> dict[str,
             for alias in node.names if alias.name in wanted}
 
 
-def _member_is_foreign_module(module: str, name: str) -> bool:
-    """Is ``module.name`` itself a module that is not on the allowlist?
+def _submodule(module: str, name: str) -> str | None:
+    """The module ``module.name`` is, if it is one.
 
-    Asked only of an allowlisted module, which is safe to import here. It
-    catches a module re-exported under another name (``enum.bltns`` is
-    ``builtins``, OMNI-258), which no list of module names would.
+    Asked only of an allowlisted module, which is safe to import here.
     """
     if module.split(".")[0] not in SAFE_MODULES:
-        return False
+        return None
     try:
         member = getattr(importlib.import_module(module), name, None)
     except ImportError:
-        return False
-    return isinstance(member, types.ModuleType) \
-        and member.__name__.split(".")[0] not in SAFE_MODULES
+        return None
+    return member.__name__ if isinstance(member, types.ModuleType) else None
+
+
+def _member_is_foreign_module(module: str, name: str) -> bool:
+    """Is ``module.name`` itself a module that is not on the allowlist?
+
+    It catches a module re-exported under another name (``enum.bltns`` is
+    ``builtins``, OMNI-258), which no list of module names would.
+    """
+    found = _submodule(module, name)
+    return found is not None and found.split(".")[0] not in SAFE_MODULES
+
+
+def _resolve_module(node: ast.AST, modules: dict[str, str]) -> str | None:
+    """The module an expression names: a bound name, or a chain through modules.
+
+    ``re.enum`` is ``enum``, so ``re.enum.bltns`` is judged as ``enum.bltns``.
+    """
+    if isinstance(node, ast.Name):
+        return modules.get(node.id)
+    if isinstance(node, ast.Attribute):
+        owner = _resolve_module(node.value, modules)
+        return _submodule(owner, node.attr) if owner is not None else None
+    return None
 
 
 def _unsafe_member(name: str, module: str | None = None) -> bool:
@@ -178,6 +215,8 @@ def _unsafe_member(name: str, module: str | None = None) -> bool:
     if _is_dunder(name):
         return name not in PLAIN_DUNDERS
     if name.startswith("_") or (name in sys.stdlib_module_names and name not in SAFE_MODULES):
+        return True
+    if module is not None and (module, name) in REFLECTIVE_MEMBERS:
         return True
     return module is not None and _member_is_foreign_module(module, name)
 
@@ -194,6 +233,47 @@ def _docstrings(tree: ast.AST) -> set[int]:
 
 
 _DUNDER_IN_TEXT = re.compile(r"__[A-Za-z0-9_]+__")
+# The longest string a constant expression is folded to.
+_MAX_FOLDED = 1000
+
+
+def _folded(node: ast.AST) -> str | None:
+    """The string a constant expression builds, if it builds one.
+
+    Folds ``+``, ``*`` by a literal count, f-strings of constants and
+    ``"sep".join([...])`` of constants, so ``'__' + 'class' + '__'`` is read as
+    the dunder it spells. Anything computed at run time is ``None``.
+    """
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        left, right = _folded(node.left), _folded(node.right)
+        if left is None or right is None or len(left) + len(right) > _MAX_FOLDED:
+            return None
+        return left + right
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
+        for text_node, count_node in ((node.left, node.right), (node.right, node.left)):
+            text = _folded(text_node)
+            count = count_node.value if isinstance(count_node, ast.Constant) else None
+            if text is not None and type(count) is int and 0 <= count \
+                    and len(text) * count <= _MAX_FOLDED:
+                return text * count
+        return None
+    if isinstance(node, ast.JoinedStr):
+        parts = [_folded(part.value) if isinstance(part, ast.FormattedValue)
+                 and part.format_spec is None else _folded(part) for part in node.values]
+        return None if any(part is None for part in parts) else "".join(
+            part for part in parts if part is not None)
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
+            and node.func.attr == "join" and len(node.args) == 1 and not node.keywords \
+            and isinstance(node.args[0], (ast.List, ast.Tuple)):
+        sep = _folded(node.func.value)
+        items = [_folded(item) for item in node.args[0].elts]
+        if sep is None or any(item is None for item in items):
+            return None
+        joined = sep.join(item for item in items if item is not None)
+        return joined if len(joined) <= _MAX_FOLDED else None
+    return None
 _NAME_GETTERS = frozenset({"attrgetter", "methodcaller"})
 # Builtins that read or write an attribute by a name given at run time. Each
 # call is checked below; bound to another name (``g = getattr``) it is not.
@@ -236,10 +316,14 @@ def _indirect_reaches(tree: ast.AST) -> set[str]:
         elif isinstance(node, ast.Name) and node.id in modules \
                 and isinstance(node.ctx, ast.Load) and id(node) not in module_uses:
             found.add(f"uses module {node.id} as a value")
-        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
-                and node.value.id in modules and not _is_dunder(node.attr) \
-                and _unsafe_member(node.attr, modules[node.value.id]):
-            found.add(f"reaches {node.value.id}.{node.attr}")
+        elif isinstance(node, ast.Attribute) and not _is_dunder(node.attr) \
+                and (owner := _resolve_module(node.value, modules)) is not None \
+                and _unsafe_member(node.attr, owner):
+            found.add(f"reaches {ast.unparse(node.value)}.{node.attr}")
+        elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) \
+                and id(node) not in module_uses \
+                and _resolve_module(node, modules) is not None:
+            found.add(f"uses module {ast.unparse(node)} as a value")
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
                 and node.value.id in modules and node.attr in _NAME_GETTERS \
                 and modules[node.value.id] == "operator" and id(node) not in called:
@@ -248,9 +332,9 @@ def _indirect_reaches(tree: ast.AST) -> set[str]:
             for alias in node.names:
                 if node.module != "__future__" and _unsafe_member(alias.name, node.module):
                     found.add(f"imports {node.module}.{alias.name}")
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) \
-                and id(node) not in docstrings:
-            for dunder in sorted(set(_DUNDER_IN_TEXT.findall(node.value)) - PLAIN_DUNDERS):
+        elif isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr, ast.Call)) \
+                and id(node) not in docstrings and (text := _folded(node)) is not None:
+            for dunder in sorted(set(_DUNDER_IN_TEXT.findall(text)) - PLAIN_DUNDERS):
                 found.add(f"names {dunder} in a string")  # "{0.__class__}".format
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
                 and node.value.id in zones and node.attr in _ZONEINFO_FILE_ACCESS:
@@ -298,9 +382,9 @@ def _reflection_findings(func: str, node: ast.Call, modules: dict[str, str]) -> 
         return {f"{func}() with a computed name"}
     if _is_dunder(name.value):
         return set() if name.value in PLAIN_DUNDERS else {f"{func}() with a dunder name"}
-    if isinstance(target, ast.Name) and target.id in modules \
-            and _unsafe_member(name.value, modules[target.id]):
-        return {f"{func}() reaches {target.id}.{name.value}"}
+    owner = _resolve_module(target, modules)
+    if owner is not None and _unsafe_member(name.value, owner):
+        return {f"{func}() reaches {ast.unparse(target)}.{name.value}"}
     if name.value.startswith("_"):
         return {f"{func}() with a private name"}
     return set()
@@ -375,8 +459,28 @@ def _user_prompt(subject: Subject) -> str:
     )
 
 
-_OBJECT = re.compile(r"\{.*\}", re.DOTALL)
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _answers(text: str) -> list[dict[str, Any]]:
+    """Every JSON object in *text* that carries an ``approved`` key, in order.
+
+    Each ``{`` is tried as the start of an object, so braces in prose around
+    the answer are skipped rather than swallowed into it.
+    """
+    decoder = json.JSONDecoder()
+    found: list[dict[str, Any]] = []
+    at = text.find("{")
+    while at != -1:
+        try:
+            value, end = decoder.raw_decode(text, at)
+        except json.JSONDecodeError:
+            at = text.find("{", at + 1)
+            continue
+        if isinstance(value, dict) and "approved" in value:
+            found.append(value)
+        at = text.find("{", end)
+    return found
 
 
 def parse_reply(text: str) -> tuple[bool, list[str]]:
@@ -384,15 +488,14 @@ def parse_reply(text: str) -> tuple[bool, list[str]]:
 
     The reply is untrusted: anything that is not one JSON object with a boolean
     ``approved`` and a list of strings ``findings`` is a review that could not
-    be read, and so not an approval. An approval that also lists findings is
+    be read, and so not an approval. Prose around the object may hold braces;
+    a reply with two different such objects is not read. An approval that also lists findings is
     not one either. Findings are capped in number and length and stripped of
     control characters, since they travel on into the next prompt.
     """
-    match = _OBJECT.search(text)
-    try:
-        data: Any = json.loads(match.group(0)) if match else None
-    except json.JSONDecodeError:
-        data = None
+    answers = _answers(text)
+    # Two different answers in one reply are no answer at all.
+    data: Any = answers[0] if answers and all(a == answers[0] for a in answers) else None
     if (not isinstance(data, dict) or not isinstance(data.get("approved"), bool)
             or not isinstance(data.get("findings"), list)
             or not all(isinstance(f, str) for f in data["findings"])):

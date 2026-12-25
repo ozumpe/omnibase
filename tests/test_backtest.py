@@ -785,6 +785,73 @@ def test_a_broken_merged_model_is_scored_as_the_baseline_never_blamed_on_the_can
     assert _retrain_gate(tmp_path, incumbent) is None
 
 
+_SLOW = "import time\n\ndef sum_of_divisors(n):\n    time.sleep(60)\n    return 12.5\n"
+
+
+def test_a_merged_model_that_cannot_answer_in_time_judges_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-295: a timed-out incumbent was scored as persistence, so a retrain
+    # worse than the merged model passed. Now the gate cannot judge it: a
+    # harness verdict, neither accepted nor blamed on the candidate.
+    monkeypatch.setattr(gauntlet, "_timeout_seconds", lambda: 4.0)
+    result = _retrain_gate(tmp_path, _SLOW)
+    assert result is not None and not result.passed
+    assert result.reason.startswith("harness: the merged model"), result.reason
+    assert gate_from_reason(result.reason) == "harness"
+
+
+def test_a_slow_candidate_does_not_starve_the_incumbent_of_time(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-295 follow-up: the incumbent's timeout counts only the incumbent's
+    # own time, never the candidate's — otherwise a slow worse candidate could
+    # exhaust a wall-clock deadline and turn its rejection into a harness fault.
+    slow_candidate = (
+        "import time\n\n"
+        "def sum_of_divisors(n):\n"
+        "    time.sleep(1.1)\n"
+        "    return 12.0 if n == 6 else 18.0\n"
+    )
+    monkeypatch.setattr(gauntlet, "_timeout_seconds", lambda: 2.0)
+    spec = replace(default_contract(), backtests=_episodes(tmp_path, _RECORDED),
+                   skill=BacktestSkill(baseline="far", margin=0.10))
+    ctx = _ctx(tmp_path, spec, candidate_source=slow_candidate, oracle_source=_BASELINES)
+    ctx.incumbent_code = _EXACT
+    result = gauntlet._gate_backtest(ctx)
+    assert result is not None and not result.passed
+    assert "did not beat the merged model" in result.reason
+    assert gate_from_reason(result.reason) == "backtest"
+
+
+def test_a_merged_model_whose_sandbox_breaks_judges_nothing(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # The incumbent's worker starts in the harness: a broken sandbox there
+    # used to make every retrain pass against persistence instead.
+    real = gauntlet.build_script
+
+    def broken_start(**kwargs: Any) -> str:
+        script = real(**kwargs)
+        return script.replace("inc = _sw.SandboxWorker(",
+                              "raise _sw.WorkerStartError('down', harness=True); "
+                              "inc = _sw.SandboxWorker(")
+    monkeypatch.setattr(gauntlet, "build_script", broken_start)
+    result = _retrain_gate(tmp_path, _EXACT)
+    assert result is not None and result.reason.startswith("harness:"), result
+    assert "did not start" in result.reason
+
+
+def test_qa_judges_a_retrain_against_what_the_swe_did() -> None:
+    # OMNI-295: QA passed only the merged module, so with nothing merged
+    # (memory adapters, the Phase B demo) the retrain skipped the check.
+    from sis.roles import qa_incumbent
+
+    assert qa_incumbent(True, "local model") == "local model"
+    assert qa_incumbent(False, "local model") is None
+    assert qa_incumbent(True, None) is None
+
+
 @pytest.mark.parametrize("merged", [CANDIDATE_SOURCE, CANDIDATE_SOURCE + "\n\n",
                                     CANDIDATE_SOURCE.rstrip() + "   "],
                          ids=["same", "more-newlines", "trailing-spaces"])

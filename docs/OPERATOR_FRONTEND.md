@@ -125,6 +125,11 @@ Edits take effect on restart: `config.yml` is parsed once per process and
 cached, so this UI cannot change a running loop's behaviour mid-cycle, by
 design.
 
+A save reads, writes and audits `config.yml` under one lock
+(`runtime/config.lock`), so two saves at once cannot overwrite each other.
+After a save the page compares against the file as saved, and the `strict_`
+confirmation is cleared for the next change.
+
 ## Where an edit is written
 
 Straight into `config.yml`, the same committed file. The alternative — a
@@ -314,8 +319,9 @@ alongside the port-forwarding command, not only here.
 ## The twin viewer is a separate page (OMNI-40)
 
 `python -m sis.viewer` replays the twin's data: the recorded autumn-2022
-fixture by default, a capture with `--trace`, and generated scenarios in a
-second tab. It is not a console tab, because the console configures guardrails
+fixture by default, a capture with `--trace` (its latest 17 weeks, or the
+window `--from`/`--to` asks), and generated scenarios in a second tab. It asks
+the predictor of `--contract`, by default `contracts.default`. It is not a console tab, because the console configures guardrails
 and the viewer only reads. It writes nothing, opens nothing for writing and
 never reaches Ray or the actors (`tests/test_viewer.py`). It is served through
 `frontend.serve` under the same `frontend.*` settings and allowlist, so the same

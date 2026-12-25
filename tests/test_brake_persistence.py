@@ -39,10 +39,11 @@ class _DiskFull(episodic.JsonlEpisodicStore):
 
 @pytest.fixture(scope="module")
 def handles():  # type: ignore[no-untyped-def]
-    h = org.bootstrap()
-    ray.get(h["SWE"].__ray_call__.remote(_proposals_cost_money))
-    yield h
-    ray.shutdown()
+    from tests.conftest import fresh_org
+
+    with fresh_org() as h:
+        ray.get(h["SWE"].__ray_call__.remote(_proposals_cost_money))
+        yield h
 
 
 @pytest.fixture(autouse=True)
@@ -258,7 +259,7 @@ def test_a_ceo_that_could_not_read_its_state_saves_over_a_repaired_file(
 ) -> None:
     # The documented recovery: repair the file, reset the breaker. The repaired
     # file's higher version belongs to another lineage and must not block saves.
-    from sis.roles import unreadable_brake_state
+    from sis.brakes import unreadable_brake_state
 
     store = episodic.JsonlEpisodicStore(tmp_path / "episodic.jsonl")
     store.save_state("ceo", {"spent_usd": 0.40, "version": 57, "lineage": "before"})

@@ -176,12 +176,93 @@ def test_a_split_that_reaches_into_the_exam_is_refused_at_declaration(
         tmp_path: pathlib.Path) -> None:
     split = load_training(_write(tmp_path, _training_text()), root=pathlib.Path("/"))
     check_training(split, _contract(None).backtests, contract="c")
-    # Held out from a week the split already covers: the contract is refused.
-    with pytest.raises(ValueError, match="before the exam begins"):
+    # Held out from a week the split already covers: the contract is refused
+    # (its question was asked months after that week ended).
+    with pytest.raises(ValueError, match="before the exam begins|after the week"):
         _contract(split, names=("2022-06-06", "2022-09-05"))
     # A held-out episode that is not named for its week cannot be placed in time.
     with pytest.raises(ValueError, match="not named for its week"):
         _contract(split, names=("autumn",))
+
+
+def test_the_build_records_the_first_held_out_question(tmp_path: pathlib.Path) -> None:
+    # OMNI-297: the declaration check bounds known_at by the question, not
+    # by the week's start, so the build must say when the question was asked.
+    asked = datetime.datetime.fromisoformat(_training()["question_at"])
+    state = _training()["state"]
+    assert datetime.datetime.fromisoformat(state["as_of"]) < asked
+    split = load_training(_write(tmp_path, _training_text()), root=pathlib.Path("/"))
+    assert split.asked == asked
+
+
+def _split(known_at: str, question_at: str | None) -> TrainingSplit:
+    record = {"source": "eia", "series": CA, "event_time": "2022-08-29T00:00:00-04:00",
+              "known_at": known_at, "value": 5.0, "unit": "Dollars per Gallon"}
+    return TrainingSplit(path=TRAINING_FILE, target=CA, first="2022-01-03",
+                         state={"as_of": known_at, "readings": [record], "absent": []},
+                         question_at=question_at)
+
+
+def test_a_record_known_on_the_weeks_monday_before_a_tuesday_question_is_kept() -> None:
+    # OMNI-297: a reading first captured on Monday 2022-09-05, the first
+    # held-out week, before Tuesday's question: build() and build_training()
+    # keep it, and the declaration check used to refuse the promoted split.
+    split = _split("2022-09-05T10:00:00+00:00", "2022-09-06T17:00:00+00:00")
+    assert _contract(split).training is split
+
+
+def test_a_record_known_after_a_question_asked_before_the_week_is_refused() -> None:
+    # OMNI-297: asked on Thursday before the week; a record known on Sunday
+    # passed the old check, which only bounded known_at by Monday midnight.
+    split = _split("2022-09-04T12:00:00+00:00", "2022-09-01T17:00:00+00:00")
+    with pytest.raises(ValueError, match="first held-out question"):
+        _contract(split)
+
+
+def test_a_question_after_its_week_ended_is_refused() -> None:
+    split = _split("2022-09-10T12:00:00+00:00", "2022-09-12T00:00:00+00:00")
+    with pytest.raises(ValueError, match="after the week"):
+        _contract(split)
+
+
+def test_a_split_without_question_at_is_bounded_by_the_weeks_start() -> None:
+    # A split promoted before OMNI-297 is judged as it was.
+    assert _contract(_split("2022-09-04T12:00:00+00:00", None)).training is not None
+    with pytest.raises(ValueError, match="first held-out week"):
+        _contract(_split("2022-09-05T10:00:00+00:00", None))
+
+
+def test_a_split_whose_as_of_is_not_before_its_question_is_refused(
+        tmp_path: pathlib.Path) -> None:
+    body = _training()
+    body["question_at"] = body["state"]["as_of"]
+    with pytest.raises(ValueError, match="question_at"):
+        load_training(_write(tmp_path, body), root=pathlib.Path("/"))
+
+
+def test_loading_refuses_a_licensed_series(tmp_path: pathlib.Path) -> None:
+    # OMNI-297: the split goes into a model API's prompt. The build refuses a
+    # licensed series; a file that shows one anyway is refused on load too.
+    body = _training()
+    body["state"]["readings"][0]["series"] = SPOT
+    path = _write(tmp_path, body)
+    assert load_training(path, root=pathlib.Path("/")).state     # no list: not checked
+    with pytest.raises(ValueError, match="licensed"):
+        load_training(path, root=pathlib.Path("/"), licensed=EIA_RULES.licensed)
+
+
+def test_the_wholesale_contract_loads_its_split_with_the_licensed_list(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    from sis import contract as contract_mod
+
+    seen: dict[str, Any] = {}
+
+    def fake(path: str, **kwargs: Any) -> None:
+        seen.update(kwargs)
+
+    monkeypatch.setattr(contract_mod, "load_training", fake)
+    contract_mod._training(contract_mod.CA_PRICE_WHOLESALE_TRAINING)
+    assert seen.get("licensed") == EIA_RULES.licensed
 
 
 # --- the gate and the prompt -----------------------------------------------------------

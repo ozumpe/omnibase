@@ -39,9 +39,15 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
-from sis import config, llm, workbench
+from sis import config, llm, pretest, workbench
 from sis.backtest import TrainingSplit
-from sis.contract import Contract, FeatureContract, OptimizationContract, default_contract
+from sis.contract import (
+    Contract,
+    Determinism,
+    FeatureContract,
+    OptimizationContract,
+    default_contract,
+)
 from sis.paths import PROJECT_ROOT
 
 MODEL = llm.DEFAULT_ANTHROPIC_MODEL  # back-compat: the default model
@@ -297,14 +303,18 @@ def _build_prompt(current_source: str, spec: FeatureContract,
         laws = "\n".join(f"- {inv.name}: `{inv.check}` must hold for every input "
                          f"`{inv.strategy}` generates" for inv in spec.invariants)
         parts.append(f"Domain laws, checked on generated inputs:\n{laws}\n")
-    if (spec.invariants or spec.skill is not None) and spec.oracle_path is not None:
+    if (spec.invariants or spec.skill is not None or spec.bounds
+            or spec.shocks is not None) and spec.oracle_path is not None:
         oracle = (PROJECT_ROOT / spec.oracle_path).read_text(encoding="utf-8")
         parts.append(f"\nThe module that defines those laws, inputs and baselines:\n\n"
                      f"{oracle}\n")
     if spec.backtests:
         parts.append(_backtest_bar(spec))
-    if spec.training is not None:
-        parts.append(_training_section(spec.training))
+    split = pretest.shown(spec)
+    if split is not None:
+        # Less the pretest gate's validation tail when it screens (OMNI-325):
+        # the tail's answers stay out of sample.
+        parts.append(_training_section(split))
     parts.append(
         f"\nThe current module, which fails a gate (fix it):\n\n{current_source}\n"
         if current_source.strip() else "\nThere is no module yet: write it from scratch.\n")
@@ -319,6 +329,8 @@ def _backtest_bar(spec: FeatureContract) -> str:
     baseline the mean error must fall. Never a fixture's name, path or value:
     the episodes are held out, and some show licensed data (OMNI-163).
     """
+    if spec.determinism is Determinism.STOCHASTIC:
+        return _sampled_bar(spec)
     lines = [f"\nIt must also pass {len(spec.backtests)} recorded episode(s), held out "
              "and not shown here, each called like the entry point with the state "
              "known at that moment. Every episode must be passed:"]
@@ -340,6 +352,55 @@ def _backtest_bar(spec: FeatureContract) -> str:
             "carry information the baseline ignores.")
     lines.append("A rejection names the rule and the episode that failed it, never a "
                  "recorded value or by how much it was missed.")
+    return "\n".join(lines) + "\n"
+
+
+def _sampled_bar(spec: FeatureContract) -> str:
+    """The backtest bar of a stochastic contract (Phase C): a distribution, not a value.
+
+    A sampled answer is not within a tolerance of anything, so the deterministic
+    bar would tell the model to chase the mean error and come out with an
+    interval far too narrow. Only the rules, as for :func:`_backtest_bar`.
+    """
+    lines = [f"\nIt must also pass {len(spec.backtests)} recorded episode(s), held out "
+             "and not shown here. Your entry point returns ONE random sample of the "
+             "answer, drawn with the `seed` argument; the gate calls it "
+             f"{spec.sampled_runs} times per episode, each with its own seed, and the "
+             "samples are your forecast distribution:",
+             "- every sample must be a finite number; the same seed must give the same "
+             "sample, and different seeds must not all give the same one (use "
+             "`random.Random(seed)`, never the global random state)"]
+    skill = spec.skill
+    if skill is not None:
+        lines.append(
+            "- over the held-out episodes, your mean CRPS (continuous ranked probability "
+            f"score, lower is better) must be at least {skill.margin:.0%} below that of "
+            f"the baseline `{skill.baseline}` defined in the module above, by a paired "
+            "comparison that a tie loses. A sharp forecast in the wrong place and a "
+            "needlessly wide one both score badly.")
+    calibration = spec.calibration
+    if calibration is not None:
+        levels = ", ".join(f"{level:.0%}" for level in calibration.levels)
+        lines.append(
+            f"- it must be calibrated: the central {levels} intervals of your samples "
+            "must hold the recorded value about that share of the time (within "
+            f"{calibration.z:g} standard errors). Too narrow an interval is a rejection.")
+    shocks = spec.shocks
+    if shocks is not None:
+        lines.append(
+            f"- a week that moved more than the training split's {shocks.quantile:.0%} "
+            f"quantile weekly move counts {shocks.weight:g} times when `{shocks.context}` "
+            "in the module above says a known input explains it, so getting those "
+            "weeks right matters most.")
+    if spec.bounds:
+        rules = "; ".join(
+            f"`{bound.name}` ({', '.join(b.describe() for b in bound.bounds)})"
+            for bound in spec.bounds
+        )
+        lines.append(f"- the scenario bounds defined in the module above must hold for "
+                     f"your samples: {rules}.")
+    lines.append("A rejection names the rule that failed, never a recorded value or by "
+                 "how much it was missed.")
     return "\n".join(lines) + "\n"
 
 
@@ -483,7 +544,16 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
                                             client.model))
         if not open_:
             _add_text(messages[-1], _WORKBENCH_CLOSED)
+            if turns > 0:
+                size += len(_WORKBENCH_CLOSED.encode("utf-8"))
         limit = limits.turn_limit if open_ else final_limit
+        if _last_cost_usd + workbench.turn_bound_usd(size, limit, client.model) > limits.spend_usd:
+            raise ProposalCutOff(
+                f"the workbench reached its ${limits.spend_usd:g} spend limit before the "
+                f"final answer (max_tokens={limit}) could be sent")
+        remember = getattr(client, "remember_input_count", None)
+        if callable(remember):
+            remember(size)
         try:
             turn = client.converse(system=system, messages=messages, tools=tools,
                                    max_tokens=limit, allow_tools=open_)

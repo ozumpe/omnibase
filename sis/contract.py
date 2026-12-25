@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import datetime
 import importlib.util
+import math
 import sys
 import types
 from dataclasses import dataclass
@@ -33,17 +34,23 @@ from enum import Enum
 from typing import Protocol
 
 from sis.backtest import (
+    DEFAULT_SAMPLED_RUNS,
     TRAINING_FILE,
     Backtest,
     BacktestSkill,
+    ShockWeighting,
     TrainingSplit,
+    check_sampled_runs,
     check_skill,
     check_training,
+    holdout,
     load_training,
     private_backtests,
 )
-from sis.invariant import DEFAULT_INVARIANT_EXAMPLES, Invariant
+from sis.invariant import DEFAULT_INVARIANT_EXAMPLES, Invariant, ScenarioBound
 from sis.paths import PROJECT_ROOT
+from sis.scoring import MIN_QUESTIONS as MIN_STOCHASTIC_HOLDOUT
+from sis.scoring import Bound, CalibrationCheck, attainable_coverage
 from sis.slo import DomainSLO
 
 
@@ -90,6 +97,9 @@ class GateName(str, Enum):
     INTERFACE = "interface"
     ACCEPTANCE = "acceptance"
     INVARIANT = "invariant"
+    # The validation tail of the training split (OMNI-325, sis.pretest): a
+    # screen before a held-out judgement is spent.
+    PRETEST = "pretest"
     BACKTEST = "backtest"
     DIFFERENTIAL_BENCHMARK = "differential_benchmark"
     # A latency *budget*, not a correctness gate (OMNI-24, sis.slo). Last in any
@@ -103,6 +113,87 @@ def check_holdout_budget(limit: int | None, *, contract: str) -> None:
     if limit is not None and (type(limit) is not int or limit < 1):
         raise ValueError(f"contract {contract!r}: holdout_budget must be a whole number of "
                          f"at least 1, or None for brakes.holdout_budget; got {limit!r}")
+
+
+def check_shocks(shocks: ShockWeighting | None, spec: FeatureContract, *,
+                 contract: str) -> None:
+    """Refuse shock weighting that could not be applied, at declaration (OMNI-320).
+
+    It weighs a stochastic contract's skill comparison, so it needs one; its
+    threshold is fitted on the training split, so it needs that too; and its
+    context function lives in the oracle.
+    """
+    if shocks is None:
+        return
+    if spec.determinism is not Determinism.STOCHASTIC or spec.skill is None:
+        raise ValueError(f"contract {contract!r}: shock weighting weighs a stochastic "
+                         "contract's skill comparison, and this contract has none")
+    if spec.training is None:
+        raise ValueError(f"contract {contract!r}: a shock threshold is fitted on the "
+                         "training split, and this contract declares none")
+    if spec.oracle_path is None:
+        raise ValueError(f"contract {contract!r}: shock context {shocks.context!r} is "
+                         "resolved in the contract's oracle, but it has none")
+
+
+def check_stochastic(spec: Contract, *, contract: str) -> None:
+    """Refuse a stochastic contract its held-out split cannot judge, at declaration.
+
+    With held-out episodes it must name a skill check, because a calibrated
+    model that always forecasts climatology is useless (OMNI-314, §3 E2), and
+    hold at least ``calibration.min_questions`` of them, because with fewer a
+    coverage band passes by chance. A deterministic contract is not touched.
+    """
+    if spec.determinism is not Determinism.STOCHASTIC:
+        return
+    held = holdout(spec.backtests)
+    if not held:
+        return
+    if spec.skill is None:
+        raise ValueError(f"contract {contract!r}: a stochastic contract judged on held-out "
+                         "episodes needs a skill check; calibration alone passes a model "
+                         "that always forecasts climatology")
+    if len(held) < spec.calibration.min_questions:
+        raise ValueError(f"contract {contract!r}: calibration needs at least "
+                         f"{spec.calibration.min_questions} held-out episodes, got "
+                         f"{len(held)}; with fewer it would pass by chance")
+    for level in spec.calibration.levels:
+        coverage = attainable_coverage(spec.sampled_runs, level)
+        if coverage >= 1.0:
+            need = max(1, math.floor(level / (1.0 - level)))
+            while attainable_coverage(need, level) >= 1.0:
+                need += 1
+            raise ValueError(
+                f"contract {contract!r}: sampled_runs={spec.sampled_runs} cannot resolve "
+                f"calibration level {level:g} (need at least {need} samples so an outcome "
+                "outside all samples falls outside that central interval)"
+            )
+        if coverage <= 0.0:
+            raise ValueError(
+                f"contract {contract!r}: sampled_runs={spec.sampled_runs} cannot resolve "
+                f"calibration level {level:g} (no rank falls inside that central interval)"
+            )
+
+
+def check_bounds(spec: Contract, *, contract: str) -> None:
+    """Refuse scenario bounds a contract could promote on, at declaration (OMNI-315).
+
+    A bound is about a distribution, so the contract is stochastic. Scenarios
+    can only refute (D4): a contract with bounds must also be judged on held-out
+    history, so passing them never promotes a candidate on its own.
+    """
+    if not spec.bounds:
+        return
+    if spec.determinism is not Determinism.STOCHASTIC:
+        raise ValueError(f"contract {contract!r}: scenario bounds are on a sampled "
+                         "forecast, and this contract is deterministic")
+    if spec.skill is None:
+        raise ValueError(f"contract {contract!r}: scenario bounds can only refute a "
+                         "candidate (D4); a contract with them also needs a held-out "
+                         "skill check")
+    names = [b.name for b in spec.bounds]
+    if len(names) != len(set(names)):
+        raise ValueError(f"contract {contract!r} has duplicate scenario bound names")
 
 
 class Contract(Protocol):
@@ -127,6 +218,16 @@ class Contract(Protocol):
     @property
     def determinism(self) -> Determinism:
         """Whether the entry point returns a value or a distribution."""
+        ...
+
+    @property
+    def sampled_runs(self) -> int:
+        """Samples per question for a stochastic contract (OMNI-313); unused otherwise."""
+        ...
+
+    @property
+    def calibration(self) -> CalibrationCheck:
+        """How a stochastic contract's held-out coverage is judged (OMNI-314)."""
         ...
 
     @property
@@ -157,6 +258,11 @@ class Contract(Protocol):
     @property
     def invariant_examples(self) -> int:
         """How many generated examples per invariant."""
+        ...
+
+    @property
+    def bounds(self) -> tuple[ScenarioBound, ...]:
+        """Scenarios with expected bounds on a stochastic forecast (OMNI-315)."""
         ...
 
     def gate_profile(self) -> tuple[GateName, ...]:
@@ -314,10 +420,16 @@ class OptimizationContract:
     # precisely why determinism is a field here rather than a third contract
     # class. See Determinism.
     determinism: Determinism = Determinism.DETERMINISTIC
+    # Samples per held-out question when stochastic (OMNI-313), one per seed.
+    sampled_runs: int = DEFAULT_SAMPLED_RUNS
+    # Coverage of central intervals on the held-out split (OMNI-314), human-set.
+    calibration: CalibrationCheck = CalibrationCheck()
     invariants: tuple[Invariant, ...] = ()
     # Mirrors ``diff_trials``' role: statistical power is a property of the
     # target, not of the engine, so it is a contract field rather than a constant.
     invariant_examples: int = DEFAULT_INVARIANT_EXAMPLES
+    # Scenarios with expected bounds, when stochastic (OMNI-315); refute-only.
+    bounds: tuple[ScenarioBound, ...] = ()
 
     def gate_profile(self) -> tuple[GateName, ...]:
         """The Class-1 profile: agreement with a reference, and faster."""
@@ -358,6 +470,7 @@ class OptimizationContract:
         if not 0.5 < self.bench_confidence < 1.0:
             raise ValueError(
                 f"bench_confidence must be in (0.5, 1.0), got {self.bench_confidence}")
+        check_sampled_runs(self.sampled_runs, contract=self.name)
         if self.diff_trials < 1:
             raise ValueError(f"diff_trials must be >= 1, got {self.diff_trials}")
         names = [b.name for b in self.backtests]
@@ -367,8 +480,14 @@ class OptimizationContract:
                 f"{sorted({n for n in names if names.count(n) > 1})} — names identify a "
                 "fixture in the episodic log, so they have to be unique to be useful"
             )
-        check_skill(self.skill, self.backtests, contract=self.name, has_oracle=True)
+        check_skill(
+            self.skill, self.backtests, contract=self.name, has_oracle=True,
+            min_holdout=(MIN_STOCHASTIC_HOLDOUT
+                         if self.determinism is Determinism.STOCHASTIC else 1),
+        )
         check_holdout_budget(self.holdout_budget, contract=self.name)
+        check_stochastic(self, contract=self.name)
+        check_bounds(self, contract=self.name)
 
     @property
     def slo(self) -> DomainSLO | None:
@@ -470,6 +589,9 @@ class FeatureContract:
     # History the proposer may see and fit on (OMNI-205): all of it known before
     # the first held-out episode. No gate reads it.
     training: TrainingSplit | None = None
+    # Held-out shock weeks a known input explains count more (OMNI-320);
+    # None, the default, weighs every week alike. Human-set.
+    shocks: ShockWeighting | None = None
     # For a forecast: how long after the week's value first became known its
     # question is asked, as its fixture asks it (fixture_builder.Question).
     # The live error series asks the same moment (OMNI-239), or it scores the
@@ -483,10 +605,16 @@ class FeatureContract:
     # brakes.holdout_count_repeats. See sis.holdout.counts_repeats.
     holdout_count_repeats: bool | None = None
     determinism: Determinism = Determinism.DETERMINISTIC
+    # Samples per held-out question when stochastic (OMNI-313), one per seed.
+    sampled_runs: int = DEFAULT_SAMPLED_RUNS
+    # Coverage of central intervals on the held-out split (OMNI-314), human-set.
+    calibration: CalibrationCheck = CalibrationCheck()
     invariants: tuple[Invariant, ...] = ()
     # Mirrors ``diff_trials``' role: statistical power is a property of the
     # target, not of the engine, so it is a contract field rather than a constant.
     invariant_examples: int = DEFAULT_INVARIANT_EXAMPLES
+    # Scenarios with expected bounds, when stochastic (OMNI-315); refute-only.
+    bounds: tuple[ScenarioBound, ...] = ()
     # A latency budget from the spec (OMNI-24). None — the default, and every
     # shipped contract today — skips the gate entirely. A workload-form SLO
     # resolves its function in ``oracle_path``, so it needs one.
@@ -513,10 +641,18 @@ class FeatureContract:
                 f"contract {self.name!r} has duplicate backtest names: "
                 f"{sorted({n for n in names if names.count(n) > 1})}"
             )
-        check_skill(self.skill, self.backtests, contract=self.name,
-                    has_oracle=self.oracle_path is not None)
+        check_skill(
+            self.skill, self.backtests, contract=self.name,
+            has_oracle=self.oracle_path is not None,
+            min_holdout=(MIN_STOCHASTIC_HOLDOUT
+                         if self.determinism is Determinism.STOCHASTIC else 1),
+        )
         check_training(self.training, self.backtests, contract=self.name)
+        check_shocks(self.shocks, self, contract=self.name)
         check_holdout_budget(self.holdout_budget, contract=self.name)
+        check_sampled_runs(self.sampled_runs, contract=self.name)
+        check_stochastic(self, contract=self.name)
+        check_bounds(self, contract=self.name)
 
     def gate_profile(self) -> tuple[GateName, ...]:
         """The Class-2 profile: the right shape, the spec's cases, and history."""
@@ -526,6 +662,7 @@ class FeatureContract:
             GateName.INTERFACE,
             GateName.ACCEPTANCE,
             GateName.INVARIANT,
+            GateName.PRETEST,
             GateName.BACKTEST,
             GateName.SLO,
         )
@@ -687,7 +824,10 @@ def _training(path: str) -> TrainingSplit | None:
     """
     if not (PROJECT_ROOT / path).exists():
         return None
-    return load_training(path)
+    from sis.adapters_real import EIA_RULES  # lazy: only a promoted split needs it
+
+    # It goes into a model API's prompt: never a licensed series (OMNI-297).
+    return load_training(path, licensed=EIA_RULES.licensed)
 
 
 def _promoted_wholesale() -> tuple[FeatureContract | None, str | None]:
@@ -712,16 +852,69 @@ def _promoted_wholesale() -> tuple[FeatureContract | None, str | None]:
 
 CA_PRICE_WHOLESALE, _WHOLESALE_PROBLEM = _promoted_wholesale()
 
+# The first stochastic contract (OMNI-316, Phase C, Olaf's design of
+# 2026-12-19): ca_price_wholesale's question and held-out weeks, answered with
+# seeded samples and scored by CRPS. The deterministic contract stays as the
+# control. Its skill baseline is persistence plus the training split's weekly
+# changes, so noise added to persistence does not beat it. The calibration band
+# is three standard errors, not two: 354 autocorrelated weeks move together.
+# Explained shock weeks (a spot jump, a US retail move, or a stocks drop)
+# weigh 3. Its holdout budget is its own (by contract name).
+
+
+def ca_price_wholesale_dist(index: str = CA_PRICE_WHOLESALE_INDEX) -> FeatureContract:
+    """The ``ca_price_wholesale_dist`` contract, judged on the episodes *index* lists."""
+    return FeatureContract(
+        name="ca_price_wholesale_dist",
+        spec_ref="OMNI-316",
+        entry="predict_next_week",
+        entry_module="runtime/ca_price_wholesale_dist.py",
+        acceptance_tests="specs/ca_price_wholesale_dist/tests.py",
+        public_api=("predict_next_week",),
+        oracle_path="specs/ca_price_wholesale_dist/oracle.py",
+        stub_candidate_path="runtime/candidates/ca_price_wholesale_dist.py",
+        invariants=(Invariant(name="plausible_prices", strategy="fuel_scenario_states",
+                              check="plausible_prices"),),
+        bounds=(ScenarioBound("supply_shock", "supply_shock",
+                              (Bound("median", "after", ">", "before"),)),),
+        backtests=private_backtests(index, tolerance=0.15),
+        skill=BacktestSkill(baseline="persistence_samples", margin=0.10),
+        training=_training(CA_PRICE_WHOLESALE_TRAINING),
+        shocks=ShockWeighting(context="shock_context", weight=3.0, quantile=0.9),
+        ask_after=datetime.timedelta(days=1),
+        holdout_budget=25,
+        determinism=Determinism.STOCHASTIC,
+        sampled_runs=32,
+        calibration=CalibrationCheck(levels=(0.5, 0.9), z=3.0),
+    )
+
+
+def _promoted_dist() -> tuple[FeatureContract | None, str | None]:
+    """The distribution contract when the wholesale index is promoted and sound, else why not."""
+    if not (PROJECT_ROOT / CA_PRICE_WHOLESALE_INDEX).exists():
+        return None, None
+    try:
+        return ca_price_wholesale_dist(), None
+    except ValueError as exc:
+        print(f"[sis] contract 'ca_price_wholesale_dist' is unavailable: {exc}", file=sys.stderr)
+        return None, str(exc)
+
+
+CA_PRICE_WHOLESALE_DIST, _DIST_PROBLEM = _promoted_dist()
+
 # Contracts that are declared but cannot be judged now, with the reason: named
 # in the refusal when one is chosen, so it never reads as a typo.
-UNAVAILABLE: dict[str, str] = (
-    {"ca_price_wholesale": _WHOLESALE_PROBLEM} if _WHOLESALE_PROBLEM else {})
+UNAVAILABLE: dict[str, str] = {
+    name: problem for name, problem in (("ca_price_wholesale", _WHOLESALE_PROBLEM),
+                                        ("ca_price_wholesale_dist", _DIST_PROBLEM))
+    if problem}
 
 # Kept apart from DEFAULT_CONTRACTS, which are the served (Class-1) targets:
 # the Serve canary, the load generator and ``serve_cloud`` need a reference
 # oracle and a benchmark, and a feature has neither.
 FEATURE_CONTRACTS: tuple[FeatureContract, ...] = (
-    ROMAN, CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()))
+    ROMAN, CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()),
+    *((CA_PRICE_WHOLESALE_DIST,) if CA_PRICE_WHOLESALE_DIST else ()))
 
 # Every contract the loop can run (OMNI-147): what ``bootstrap`` registers and
 # ``--contract`` selects from. The SWE builds a feature where it optimises a

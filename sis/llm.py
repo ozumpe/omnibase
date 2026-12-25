@@ -31,7 +31,7 @@ from typing import Any, Protocol, runtime_checkable
 from sis import config
 
 DEFAULT_PROVIDER = "anthropic"
-DEFAULT_ANTHROPIC_MODEL = "claude-opus-4-8"
+DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-6"
 
 # Above about 21000 output tokens the anthropic SDK refuses a non-streaming
 # call (it expects one that long to run past ten minutes). The proposer's
@@ -66,20 +66,25 @@ def refused_before_billing(exc: BaseException) -> bool:
     return isinstance(status, int) and status >= 400
 
 
-def worst_case_usd(request: Mapping[str, Any], model: str) -> float:
+def worst_case_usd(request: Mapping[str, Any], model: str, *,
+                   input_tokens: int | None = None) -> float:
     """The most a call sending *request* can cost on *model*. Pure.
 
-    Each input token is at least one byte of the request as JSON, billed at the
+    Uses *input_tokens* when a pre-counted upper bound is already known (e.g.
+    the workbench's ``count_input`` bound, OMNI-292); otherwise each input
+    token is at least one byte of the request as JSON, billed at the
     cache-write rate (the dearest), and the output runs to ``max_tokens``.
     """
     from sis.cost import price
 
     in_price, out_price = price(model)
-    size = len(json.dumps(request, default=str).encode())
+    size = (input_tokens if input_tokens is not None
+            else len(json.dumps(request, default=str).encode()))
     return (size * 1.25 * in_price + int(request["max_tokens"]) * out_price) / 1_000_000
 
 
-def _send(client: Any, request: dict[str, Any], model: str) -> Any:
+def _send(client: Any, request: dict[str, Any], model: str, *,
+          input_tokens: int | None = None) -> Any:
     """Send *request*, streamed if it must be; a call lost after sending raises
     :class:`LLMCallFailed` with its worst-case cost (OMNI-267)."""
     try:
@@ -92,7 +97,7 @@ def _send(client: Any, request: dict[str, Any], model: str) -> Any:
     except Exception as exc:
         if refused_before_billing(exc):
             raise
-        worst = worst_case_usd(request, model)
+        worst = worst_case_usd(request, model, input_tokens=input_tokens)
         raise LLMCallFailed(
             f"the {model} call failed after it was sent ({type(exc).__name__}: {exc}); "
             f"charged its worst case, ${worst:.4f}", cost_usd=worst, model=model) from exc
@@ -142,7 +147,8 @@ def unmetered(usage: TokenUsage | None, *, answered: bool) -> bool:
 
 
 def turn_charge(usage: TokenUsage | None, *, answered: bool, request: Mapping[str, Any],
-                max_tokens: int, model: str) -> tuple[float, TokenUsage | None]:
+                max_tokens: int, model: str,
+                input_tokens: int | None = None) -> tuple[float, TokenUsage | None]:
     """The cost to charge for one answered turn, and the usage to report (OMNI-276).
 
     Priced from the reply's token counts, cache tokens included. A reply whose
@@ -156,7 +162,8 @@ def turn_charge(usage: TokenUsage | None, *, answered: bool, request: Mapping[st
         return cost_usd(usage.input_tokens, usage.output_tokens,
                         cache_creation_tokens=usage.cache_creation_tokens,
                         cache_read_tokens=usage.cache_read_tokens, model=model), usage
-    worst = worst_case_usd({**request, "max_tokens": max_tokens}, model)
+    worst = worst_case_usd({**request, "max_tokens": max_tokens}, model,
+                           input_tokens=input_tokens)
     print(f"[sis] WARNING: the {model} reply reported no usable token counts ({usage}); "
           f"charged its worst case, ${worst:.4f}", file=sys.stderr)
     return worst, None
@@ -248,6 +255,16 @@ class AnthropicClient:
 
         price(model)   # an unpriced model is refused before any call (L25)
         self.model = model
+        self._next_input_tokens: int | None = None
+
+    def remember_input_count(self, tokens: int) -> None:
+        """Bind a pre-counted input token upper bound to the next ``converse`` turn (OMNI-292)."""
+        self._next_input_tokens = tokens
+
+    def _pop_input_tokens(self) -> int | None:
+        tokens = self._next_input_tokens
+        self._next_input_tokens = None
+        return tokens
 
     def complete(self, *, system: str, user: str, max_tokens: int) -> LLMResponse:
         import anthropic
@@ -288,17 +305,20 @@ class AnthropicClient:
             system=[{"type": "text", "text": system,
                      "cache_control": {"type": "ephemeral"}}],
             messages=_cache_last_turn(messages),
-            tools=tools,
-            tool_choice={"type": "auto" if allow_tools else "none"},
         )
-        message = _send(client, request, self.model)
+        if tools:   # no tools: no tool fields at all
+            request["tools"] = tools
+            request["tool_choice"] = {"type": "auto" if allow_tools else "none"}
+        counted = self._pop_input_tokens()
+        message = _send(client, request, self.model, input_tokens=counted)
         text = "".join(block.text for block in message.content if block.type == "text")
         calls = tuple(ToolCall(id=str(block.id), name=str(block.name),
                                input=dict(block.input) if isinstance(block.input, dict) else {})
                       for block in message.content if block.type == "tool_use")
         charged, usage = turn_charge(TokenUsage.from_anthropic(message.usage),
                                      answered=bool(text) or bool(calls), request=request,
-                                     max_tokens=max_tokens, model=self.model)
+                                     max_tokens=max_tokens, model=self.model,
+                                     input_tokens=counted)
         response = LLMResponse(
             text=text, cost_usd=charged, model=self.model,
             truncated=message.stop_reason == "max_tokens", usage=usage,
@@ -311,8 +331,9 @@ class AnthropicClient:
         """``POST /v1/messages/count_tokens``: free, and no completion is made."""
         import anthropic
 
-        request: dict[str, Any] = dict(model=self.model, system=system,
-                                       messages=messages, tools=tools)
+        request: dict[str, Any] = dict(model=self.model, system=system, messages=messages)
+        if tools:
+            request["tools"] = tools
         counted = _anthropic(anthropic).messages.count_tokens(**request)
         return int(counted.input_tokens)
 
@@ -526,12 +547,22 @@ class OpenAICompatibleClient:
         price(model)   # an unpriced model is refused before any call (L25)
         self.model = model
         self.base_url = (base_url or str(config.get("adapters.openai_base_url"))).rstrip("/")
+        self._next_input_tokens: int | None = None
+
+    def remember_input_count(self, tokens: int) -> None:
+        self._next_input_tokens = tokens
+
+    def _pop_input_tokens(self) -> int | None:
+        tokens = self._next_input_tokens
+        self._next_input_tokens = None
+        return tokens
 
     def _headers(self) -> dict[str, str]:
         key = api_key("openai")
         return {"Authorization": f"Bearer {key}"} if key else {}
 
-    def _turn(self, request: dict[str, Any], max_tokens: int) -> tuple[LLMResponse, dict[str, Any]]:
+    def _turn(self, request: dict[str, Any], max_tokens: int, *,
+              input_tokens: int | None = None) -> tuple[LLMResponse, dict[str, Any]]:
         """Send *request*; the completion and the reply's message. A call lost
         after sending raises :class:`LLMCallFailed` with its worst case."""
         try:
@@ -545,7 +576,8 @@ class OpenAICompatibleClient:
         except Exception as exc:
             if refused_before_billing(exc):
                 raise
-            worst = worst_case_usd({**request, "max_tokens": max_tokens}, self.model)
+            worst = worst_case_usd({**request, "max_tokens": max_tokens}, self.model,
+                                   input_tokens=input_tokens)
             raise LLMCallFailed(
                 f"the {self.model} call failed after it was sent ({type(exc).__name__}: "
                 f"{exc}); charged its worst case, ${worst:.4f}",
@@ -553,7 +585,8 @@ class OpenAICompatibleClient:
         finish = choice.get("finish_reason")
         text = str(message.get("content") or "")
         charged, usage = turn_charge(tokens, answered=bool(text) or bool(message.get("tool_calls")),
-                                     request=request, max_tokens=max_tokens, model=self.model)
+                                     request=request, max_tokens=max_tokens, model=self.model,
+                                     input_tokens=input_tokens)
         response = LLMResponse(
             text=text, cost_usd=charged,
             model=self.model, truncated=finish == "length", usage=usage,
@@ -578,7 +611,8 @@ class OpenAICompatibleClient:
         if tools:   # an empty list is refused by the real API
             request["tools"] = to_chat_tools(tools)
             request["tool_choice"] = "auto" if allow_tools else "none"
-        response, message = self._turn(request, max_tokens)
+        response, message = self._turn(request, max_tokens,
+                                       input_tokens=self._pop_input_tokens())
         try:
             calls = chat_tool_calls(message.get("tool_calls"))
         except Exception as exc:
@@ -622,6 +656,11 @@ def to_gemini_contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
     gave it; a ``tool_result`` becomes a ``functionResponse`` part, which
     names the function, so the name is looked up by the call's id. Thinking
     blocks and cache marks are dropped.
+
+    A user turn holding both tool results and text (the workbench's closing
+    note) folds the text into the last ``functionResponse`` output rather than
+    mixing ``text`` and ``functionResponse`` parts or emitting two consecutive
+    ``user`` turns — Gemini ``v1beta`` rejects both with HTTP 400 (OMNI-294).
     """
     names: dict[str, str] = {}
     out: list[dict[str, Any]] = []
@@ -651,7 +690,15 @@ def to_gemini_contents(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 parts.append({"functionResponse": {
                     "id": call_id, "name": names.get(call_id, "tool"),
                     "response": {"output": _result_text(block.get("content"))}}})
-        if parts:
+        responses = [part for part in parts if "functionResponse" in part]
+        if responses and len(responses) < len(parts):
+            notes = [part["text"] for part in parts if "text" in part]
+            if notes:
+                last = responses[-1]["functionResponse"]["response"]
+                prefix = f"{last['output']}\n\n" if last.get("output") else ""
+                last["output"] = prefix + "\n\n".join(notes)
+            out.append({"role": role, "parts": responses})
+        elif parts:
             out.append({"role": role, "parts": parts})
     return out
 
@@ -704,6 +751,15 @@ class GeminiClient:
         price(model)   # an unpriced model is refused before any call (L25)
         self.model = model
         self.base_url = (base_url or str(config.get("adapters.gemini_base_url"))).rstrip("/")
+        self._next_input_tokens: int | None = None
+
+    def remember_input_count(self, tokens: int) -> None:
+        self._next_input_tokens = tokens
+
+    def _pop_input_tokens(self) -> int | None:
+        tokens = self._next_input_tokens
+        self._next_input_tokens = None
+        return tokens
 
     def _headers(self) -> dict[str, str]:
         key = api_key("gemini")
@@ -712,7 +768,8 @@ class GeminiClient:
     def _url(self, method: str = "") -> str:
         return f"{self.base_url}/models/{self.model}{method}"
 
-    def _turn(self, request: dict[str, Any], max_tokens: int) -> tuple[LLMResponse, list[Any]]:
+    def _turn(self, request: dict[str, Any], max_tokens: int, *,
+              input_tokens: int | None = None) -> tuple[LLMResponse, list[Any]]:
         """Send *request*; the completion and the reply's parts. A call lost
         after sending raises :class:`LLMCallFailed` with its worst case."""
         try:
@@ -730,7 +787,8 @@ class GeminiClient:
         except Exception as exc:
             if refused_before_billing(exc):
                 raise
-            worst = worst_case_usd({**request, "max_tokens": max_tokens}, self.model)
+            worst = worst_case_usd({**request, "max_tokens": max_tokens}, self.model,
+                                   input_tokens=input_tokens)
             raise LLMCallFailed(
                 f"the {self.model} call failed after it was sent ({type(exc).__name__}: "
                 f"{exc}); charged its worst case, ${worst:.4f}",
@@ -743,7 +801,8 @@ class GeminiClient:
         text = "".join(str(p.get("text") or "") for p in parts
                        if isinstance(p, dict) and "text" in p and not p.get("thought"))
         charged, usage = turn_charge(tokens, answered=bool(text) or calls, request=request,
-                                     max_tokens=max_tokens, model=self.model)
+                                     max_tokens=max_tokens, model=self.model,
+                                     input_tokens=input_tokens)
         response = LLMResponse(
             text=text,
             cost_usd=charged,
@@ -770,7 +829,8 @@ class GeminiClient:
             request["tools"] = to_gemini_tools(tools)
             request["toolConfig"] = {"functionCallingConfig": {
                 "mode": "AUTO" if allow_tools else "NONE"}}
-        response, parts = self._turn(request, max_tokens)
+        response, parts = self._turn(request, max_tokens,
+                                     input_tokens=self._pop_input_tokens())
         try:
             calls, blocks = gemini_tool_calls(parts)
         except Exception as exc:
@@ -784,10 +844,13 @@ class GeminiClient:
     def count_input(self, *, system: str, messages: list[dict[str, Any]],
                     tools: list[dict[str, Any]]) -> int:
         """``models/{model}:countTokens``: free, and no completion is made."""
-        request = {"generateContentRequest": {
+        inner: dict[str, Any] = {
             "model": f"models/{self.model}",
             "systemInstruction": {"parts": [{"text": system}]},
-            "contents": to_gemini_contents(messages), "tools": to_gemini_tools(tools)}}
+            "contents": to_gemini_contents(messages)}
+        if tools:
+            inner["tools"] = to_gemini_tools(tools)
+        request = {"generateContentRequest": inner}
         counted = _http_transport("POST", self._url(":countTokens"), request,
                                   self._headers(), 30.0)
         total = counted.get("totalTokens")
@@ -838,7 +901,10 @@ KEY_ENV: dict[str, str] = {
 }
 
 # The roles that call a model, each with its own provider and model (OMNI-275).
-ROLES = ("proposer", "reviewer")
+ROLES = ("proposer", "reviewer", "researcher")
+# The roles a loop cycle calls, which its spend estimate and price check cover.
+# The researcher runs outside cycles under its own budget (OMNI-323).
+CYCLE_ROLES = ("proposer", "reviewer")
 
 
 def api_key(provider: str) -> str | None:
@@ -853,9 +919,9 @@ def role_choice(role: str = "proposer") -> tuple[str, str | None]:
     """The ``(provider, model)`` configured for *role*; model None means the
     provider's default. Reads the configuration.
 
-    The reviewer's unset keys fall back to the proposer's; its model falls
-    back only while its provider is the proposer's, since a model id belongs
-    to one provider.
+    The reviewer's and the researcher's unset keys fall back to the
+    proposer's; a model falls back only while its provider is the proposer's,
+    since a model id belongs to one provider.
     """
     if role not in ROLES:
         raise ValueError(f"unknown LLM role {role!r} (known: {', '.join(ROLES)})")
@@ -863,7 +929,7 @@ def role_choice(role: str = "proposer") -> tuple[str, str | None]:
     model = config.get("proposer.llm_model")
     if role == "proposer":
         return provider, model
-    own_provider, own_model = config.get("reviewer.llm_provider"), config.get("reviewer.llm_model")
+    own_provider, own_model = config.get(f"{role}.llm_provider"), config.get(f"{role}.llm_model")
     if own_provider and str(own_provider).lower() != provider:
         return str(own_provider).lower(), own_model
     return provider, own_model or model
@@ -893,7 +959,7 @@ def ensure_proposer_priced() -> None:
         return
     from sis.cost import UnpricedModel
 
-    for role in ROLES:
+    for role in CYCLE_ROLES:
         try:
             get_llm_client(role=role)
         except UnpricedModel as exc:
