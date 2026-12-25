@@ -102,7 +102,8 @@ times each exchange and decodes each answer.
 - the container flags (`--network none`, `--cap-drop ALL`, `--read-only`,
   the host user's uid, never root, CPU and memory caps);
 - the credential-free environment and the network guard;
-- the docker kill on timeout;
+- the docker kill on timeout, which returns only once docker reports the
+  container stopped (or warns on stderr after `gauntlet.DOCKER_KILL_WAIT_S`);
 - the self-check that tells a broken sandbox from a failing candidate
   (OMNI-37).
 

@@ -283,6 +283,14 @@ SCHEMA: tuple[Key, ...] = (
         "'ai' (the loop merges a PR its own review approved and every gate "
         "verified). Never into main. Set only by the env var or the CLI flag.",
         choices=("human", "ai"), host_only=True),
+    # Who writes an adopted sensor's column into specs/ (OMNI-325).
+    Key("policy", "sensor_adoption", ConfigTier.FORBIDDEN, Kind.STR, "human",
+        "SIS_SENSOR_ADOPTION",
+        "Who writes a staged sensor column into specs/: 'human' (a person "
+        "promotes it) or 'auto_new_approved' (the loop promotes one new input "
+        "column from an approved source, and removes it after a failed "
+        "judgement). Set only by the env var or the CLI flag.",
+        choices=("human", "auto_new_approved"), host_only=True),
 
     # --- episodic: the dataset the system learns from. -----------------------
     # Forbidden for *every* transition, not merely for switching to 'none'. The
@@ -543,11 +551,12 @@ SCHEMA: tuple[Key, ...] = (
         "SIS_DISCOVERY_PROPOSAL_ASSIGNEE",
         "Jira account id a sensor proposal is assigned to, the person who approves "
         "licences. Unset: unassigned."),
-    Key("discovery", "research_spend_usd", ConfigTier.FORBIDDEN, Kind.FLOAT, 1.0,
+    Key("discovery", "research_spend_usd", ConfigTier.FORBIDDEN, Kind.FLOAT, 5.0,
         "SIS_DISCOVERY_RESEARCH_SPEND_USD",
-        "What one research run may spend on the model and on searches, checked on "
-        "a worst case before each call. A run that would pass it files what it has "
-        "and says it stopped on budget.", positive=True),
+        "What one research run may spend on the model and on searches, or what "
+        "brakes.budget_usd has left if less, checked on a worst case before each "
+        "call. A run that would pass it files what it has and says it stopped on "
+        "budget.", positive=True),
     Key("discovery", "research_min_ratio", ConfigTier.FORBIDDEN, Kind.FLOAT, 1.0,
         "SIS_DISCOVERY_RESEARCH_MIN_RATIO",
         "How serious a change must be before a paid search for a new sensor: an "
@@ -1068,6 +1077,7 @@ class PolicyConfig:
     target_paths: tuple[str, ...]
     allow_strict_changes: bool
     feature_promotion: str
+    sensor_adoption: str
 
 
 @dataclass(frozen=True)

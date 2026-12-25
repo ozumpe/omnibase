@@ -13,6 +13,52 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-342: a sandbox kill after a timeout waits until docker reports the
+  container stopped, sending the kill again if needed, and warns if it
+  still runs after 15 s (fixes a CI flake where the worker reported a
+  container stopped that was still running).
+- OMNI-325 (sensor adoption, story 1): `sis/fixture_columns.py` (FORBIDDEN)
+  adds one input series to a held-out fixture, as known by each episode, and
+  refuses any other difference; `holdout_lineage.json` beside it lets
+  the new fixture inherit the old one's used holdout judgements.
+- OMNI-325 (story 2): `sis/adoption.py` (FORBIDDEN) picks the best approved
+  candidate series for a contract, stages it as a new input in
+  `runtime/contract_staging/` for a human to promote, and records staged,
+  rejected and adopted series per held-out weeks.
+- OMNI-325 (story 3): `policy.sensor_adoption` (host-only, `human` by
+  default). `auto_new_approved` lets the loop promote a staged column from an
+  approved source and page; `python -m sis.adoption settle` records the first
+  holdout verdict on it and, after a failed one, restores the contract (in
+  `human`, stages the restore), keeping the spent judgements.
+- OMNI-325 (story 4): a `pretest` gate before the backtest screens a forecast
+  on its training split's last 8 weeks, which the proposer's prompt and
+  workbench no longer show; a rejection there spends no holdout judgement.
+  Skipped, hiding nothing, when the held-out episodes show a series the
+  split lacks (so not for `ca_price_wholesale`, whose fixture shows the LA
+  spot price).
+- OMNI-325 (story 5): an end-to-end test on synthetic data adopts a planted
+  driver and takes a decoy out again, judged by the real backtest gate.
+- OMNI-325 (review of PR 333): contracts sharing a fixture share its holdout
+  lineage; a private source's series never reaches a git-tracked file; new
+  absences and extra fields go through the sensor door; only a backtest
+  rejection or a merge settles a column; promotion writes each file whole and
+  the index last; `sis.adoption` takes the run lock and audits each write; an
+  adopted private column resets the futility stop; `pretest` skips stochastic
+  contracts and shows only the held-out fixture's series.
+- OMNI-325 (second review of PR 333): a passed feature step or one declined PR
+  no longer blocks a column's verdict; taking a losing column out leaves an
+  earlier futility stop standing (the lineage records its `origin`); a column
+  is promoted only if the captured trace gives the same values; a sibling
+  contract passes over a series its fixture already holds.
+- OMNI-321: `discovery.research_spend_usd` is $5.00 (was $1.00), and a run
+  spends at most what the hard spend cap has left, where before a cap that
+  did not fit whole refused the run.
+- OMNI-343: the default Anthropic model is `claude-opus-5-6` ($4 / $20 per
+  MTok, was `claude-opus-4-8` at $5 / $25) for the proposer, the agent's
+  review, the sensor researcher and text signals. It needs an organization
+  without zero data retention. The review's token limit is 8000 (was 4000),
+  since thinking counts toward it and this model always thinks.
+  `discovery.search_model` stays on Haiku 4.5.
 - OMNI-341: the weekly AWS run can build `ca_price_wholesale_dist` (Phase C).
   It is a forecaster for the model-error trigger (after the twin, which stays
   the default); a stochastic predictor is scored by the median of its

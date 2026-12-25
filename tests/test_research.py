@@ -169,7 +169,7 @@ def test_the_target_project_comes_from_the_caller_not_a_constant() -> None:
 
 def test_the_default_project_and_budget_are_config() -> None:
     assert config.get("discovery.proposal_project") == "TES"
-    assert config.get("discovery.research_spend_usd") == 1.0
+    assert config.get("discovery.research_spend_usd") == 5.0
     keys = {k.path: k for k in config.SCHEMA}
     assert keys["discovery.research_spend_usd"].tier is config.ConfigTier.FORBIDDEN
     assert keys["discovery.research_max_searches"].tier is config.ConfigTier.FORBIDDEN
@@ -317,12 +317,26 @@ def test_the_run_reserves_under_the_hard_cap_and_charges_what_it_spent(
 def test_the_run_is_refused_before_spend_when_the_cap_has_no_room(
         box: dict[str, Any]) -> None:
     budget = brakes.ceo_config_from_env().budget_usd
-    box["store"].save_state("ceo", {"spent_usd": budget - 0.5, "consecutive_failures": 0.0,
+    box["store"].save_state("ceo", {"spent_usd": budget, "consecutive_failures": 0.0,
                                     "accepted": 0, "version": 1})
     client = _Fake()
     with pytest.raises(research.ResearchRefused, match="hard"):
         _run(box, client, InMemoryProposalTracker())
     assert client.requests == []
+
+
+def test_a_research_cap_above_the_run_budget_spends_what_is_left() -> None:
+    # The $5 cap on a $2.50 weekly run must not refuse every research run.
+    cfg = brakes.CEOConfig(budget_usd=2.5, breaker_threshold=3, max_cost_per_accepted_usd=2.0,
+                           slo_min_spend_usd=0.5, slo_failure_weight=0.5)
+    assert research.affordable(None, 5.0, cfg) == pytest.approx(2.5)
+    left = research.affordable({"spent_usd": 0.61}, 5.0, cfg)
+    assert left == pytest.approx(1.89)
+    assert brakes.reserve_saved({"spent_usd": 0.61}, left, cfg) is not None
+    assert research.affordable({"spent_usd": 0.61}, 1.0, cfg) == 1.0
+    assert research.affordable({"spent_usd": 2.5}, 5.0, cfg) == 0.0
+    # A reservation nobody reported on counts as spent.
+    assert research.affordable({"spent_usd": 0.5, "reserved_usd": 2.0}, 5.0, cfg) == 0.0
 
 
 # --- answer parsing ------------------------------------------------------------

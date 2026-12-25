@@ -61,6 +61,7 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 | `policy.target_paths` | `runtime/target.py`, `runtime/sort_target.py`, `runtime/roman.py`, `runtime/scenarios.py`, `runtime/ca_price_persistence.py`, `runtime/ca_price_wholesale.py`, `runtime/ca_price_wholesale_dist.py` | `SIS_TARGET_PATHS` | forbidden | Repo-relative paths in the SOFT tier — the designated optimisation targets. Guardrail paths always win over this list. |
 | `policy.allow_strict_changes` | `false` | `SIS_ALLOW_STRICT_CHANGES` | forbidden | Let the loop propose changes to STRICT engine code (still requires human approval and a justification). |
 | `policy.feature_promotion` | `human` | `SIS_FEATURE_PROMOTION` | forbidden | Who merges a feature PR into develop: 'human' (a person, as always) or 'ai' (the loop merges a PR its own review approved and every gate verified). Never into main. Set only by the env var or the CLI flag. One of `human`, `ai`. Env or CLI only; the file keeps the default. |
+| `policy.sensor_adoption` | `human` | `SIS_SENSOR_ADOPTION` | forbidden | Who writes a staged sensor column into specs/: 'human' (a person promotes it) or 'auto_new_approved' (the loop promotes one new input column from an approved source, and removes it after a failed judgement). Set only by the env var or the CLI flag. One of `human`, `auto_new_approved`. Env or CLI only; the file keeps the default. |
 
 ### episodic
 
@@ -152,7 +153,7 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 |---|---|---|---|---|
 | `discovery.proposal_project` | `TES` | `SIS_DISCOVERY_PROPOSAL_PROJECT` | strict | Jira project key the sensor researcher files its proposals in. |
 | `discovery.proposal_assignee` | unset | `SIS_DISCOVERY_PROPOSAL_ASSIGNEE` | strict | Jira account id a sensor proposal is assigned to, the person who approves licences. Unset: unassigned. |
-| `discovery.research_spend_usd` | `1.0` | `SIS_DISCOVERY_RESEARCH_SPEND_USD` | forbidden | What one research run may spend on the model and on searches, checked on a worst case before each call. A run that would pass it files what it has and says it stopped on budget. Above 0. |
+| `discovery.research_spend_usd` | `5.0` | `SIS_DISCOVERY_RESEARCH_SPEND_USD` | forbidden | What one research run may spend on the model and on searches, or what brakes.budget_usd has left if less, checked on a worst case before each call. A run that would pass it files what it has and says it stopped on budget. Above 0. |
 | `discovery.research_min_ratio` | `1.0` | `SIS_DISCOVERY_RESEARCH_MIN_RATIO` | forbidden | How serious a change must be before a paid search for a new sensor: an unexplained week is researched only when its miss is at least this many times its shock threshold. A week the futility stop named is researched whatever its miss (1.0: every week on the worklist). Above 0. |
 | `discovery.research_max_tries` | `2` | `SIS_DISCOVERY_RESEARCH_MAX_TRIES` | forbidden | Paid research runs a week may get without a usable answer; after that it is not paid for again. Above 0. |
 | `discovery.research_max_searches` | `8` | `SIS_DISCOVERY_RESEARCH_MAX_SEARCHES` | forbidden | Web searches one research run may make. |

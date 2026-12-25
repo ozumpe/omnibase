@@ -1,4 +1,54 @@
-# Sensor adoption (OMNI-325): design, not built
+# Sensor adoption (OMNI-325): design, built
+
+Built so far (`sis/fixture_columns.py`, `sis/adoption.py` and `sis/pretest.py`,
+all FORBIDDEN):
+- Story 1: the column step and its check (`sis/fixture_columns.py`), and the
+  budget carried over through `holdout_lineage.json` beside the fixture
+  (`sis/holdout.py`). Contracts judged on one fixture (`ca_price_wholesale`
+  and `ca_price_wholesale_dist`) share it; it counts only for the held-out
+  weeks it names, so a rotation starts fresh.
+- Story 2: `python -m sis.adoption stage --contract NAME` picks a candidate,
+  adds it to the fixture (and the training split unless the source is
+  private or licensed), checks the whole change and stages it; a human
+  promotes it with `python -m sis.contract_author promote`. `reject` and
+  `adopted` record the outcome in `runtime/discovery/adoptions.jsonl`, keyed
+  by the held-out weeks, so a rejected series is not tried again on them.
+- Story 3: `policy.sensor_adoption` (host-only, default `human`). With
+  `auto_new_approved`, `stage` also promotes the column itself, after
+  checking the staged files again against the live contract, the
+  approved file and the captured trace, and pages. `python -m sis.adoption settle --contract NAME`
+  reads the holdout judgements on the column's fixture. A model that passed
+  and was merged records the series as adopted. A candidate the backtest gate
+  refused records it as rejected; a fault, a review or a declined PR decides
+  nothing. A rejection restores the
+  contract from the copy kept at staging (refused unless it is exactly the
+  live contract less the column), keeping the spent judgements in the
+  lineage. In `human` the revert is staged for you to promote. No second
+  column is staged until the first is settled.
+
+- Story 4: the `pretest` gate (`sis/pretest.py`) screens a candidate on the
+  training split's last 8 weeks, which the proposer is not shown, before a
+  held-out judgement is spent. It does not screen a stochastic contract
+  (`ca_price_wholesale_dist`), nor `ca_price_wholesale` today:
+  its held-out fixture shows the licensed LA spot price, which the split
+  lacks, so the tail could not judge a model that reads it. The same goes
+  for a private sensor column.
+- Story 5: `tests/test_adoption_end_to_end.py` plants a driver and a decoy
+  in synthetic data; the decoy is adopted first, loses its judgement in the
+  real backtest gate and comes out; the driver is adopted and stays; the two
+  verdicts use two judgements of one shared budget. The scout's ranking is
+  tested on its own (`tests/test_scout.py`), so this test starts from its
+  candidates.
+
+Two differences from the flow below, both open for later:
+- The column is written to `specs/` and then judged, rather than judged
+  from staging (step 4): judging a staged fixture needs the gauntlet to read
+  one, and your decision 2 (the loop removes a column that lost) covers the
+  write that comes first.
+- The AWS box is rebuilt from git and the bucket each run, so an automatic
+  write there lasts one run. Nothing in the weekly run calls `sis.adoption`
+  yet; that wiring (bucket copy of the private files, a commit for
+  `private.json` and `training.json`) is a follow-up.
 
 Sensor discovery 4. Steps 1 to 3 and 5 (OMNI-322, 323, 324, 326) find weeks
 the twin can't explain, propose sources, check their licences, capture them

@@ -97,6 +97,9 @@ class GateName(str, Enum):
     INTERFACE = "interface"
     ACCEPTANCE = "acceptance"
     INVARIANT = "invariant"
+    # The validation tail of the training split (OMNI-325, sis.pretest): a
+    # screen before a held-out judgement is spent.
+    PRETEST = "pretest"
     BACKTEST = "backtest"
     DIFFERENTIAL_BENCHMARK = "differential_benchmark"
     # A latency *budget*, not a correctness gate (OMNI-24, sis.slo). Last in any
@@ -659,6 +662,7 @@ class FeatureContract:
             GateName.INTERFACE,
             GateName.ACCEPTANCE,
             GateName.INVARIANT,
+            GateName.PRETEST,
             GateName.BACKTEST,
             GateName.SLO,
         )

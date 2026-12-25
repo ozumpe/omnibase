@@ -7,6 +7,7 @@ import signal
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
 
@@ -249,6 +250,8 @@ def test_docker_timeout_kills_the_container(monkeypatch, ordinary_user) -> None:
         calls.append(cmd)
         if cmd[:2] == ["docker", "run"]:
             raise subprocess.TimeoutExpired(cmd, 1)  # candidate never terminates
+        if cmd[:2] == ["docker", "inspect"]:
+            return subprocess.CompletedProcess(cmd, 0, "false\n", "")  # it stopped
         return subprocess.CompletedProcess(cmd, 0, "", "")  # the docker kill
 
     monkeypatch.setattr(gauntlet.subprocess, "run", fake_run)
@@ -262,6 +265,103 @@ def test_docker_timeout_kills_the_container(monkeypatch, ordinary_user) -> None:
     run_cmd = next(c for c in calls if c[:2] == ["docker", "run"])
     name = run_cmd[run_cmd.index("--name") + 1]
     assert ["docker", "kill", name] in calls  # the leaked container was stopped
+
+
+class _Docker:
+    """A docker CLI double: ``kill`` answers from ``kills`` in turn, ``inspect``
+    from ``states`` in turn (each a CompletedProcess or an exception to raise),
+    on a fake clock that each sleep advances."""
+
+    def __init__(self, kills: list[object], states: list[object]) -> None:
+        self.kills, self.states = kills, states
+        self.calls: list[str] = []
+        self.now = 0.0
+
+    def run(self, cmd: list[str], *args: object, **kwargs: object) -> object:
+        verb = cmd[1]
+        self.calls.append(verb)
+        queue = self.kills if verb == "kill" else self.states
+        answer = queue.pop(0) if len(queue) > 1 else queue[0]
+        if isinstance(answer, BaseException):
+            raise answer
+        return answer
+
+    def sleep(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def _cp(code: int, out: str = "", err: str = "") -> subprocess.CompletedProcess[str]:
+    return subprocess.CompletedProcess(["docker"], code, out, err)
+
+
+@pytest.fixture
+def docker_cli(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _Docker]:
+    def install(kills: list[object], states: list[object]) -> _Docker:
+        fake = _Docker(kills, states)
+        monkeypatch.setattr(gauntlet.subprocess, "run", fake.run)
+        monkeypatch.setattr(gauntlet.time, "sleep", fake.sleep)
+        monkeypatch.setattr(gauntlet.time, "monotonic", lambda: fake.now)
+        return fake
+    return install
+
+
+def test_a_killed_container_is_waited_for_until_it_stops(
+        docker_cli: Callable[..., _Docker]) -> None:
+    # OMNI-342: `docker kill` returned while the container still ran on a loaded
+    # CI runner, and the worker reported it stopped. The kill now returns only
+    # once docker says the container has stopped.
+    fake = docker_cli([_cp(0)], [_cp(0, "true\n"), _cp(0, "true\n"), _cp(0, "false\n")])
+    assert gauntlet._docker_kill("sis-worker-x") is True
+    assert fake.calls.count("inspect") == 3 and fake.calls[-1] == "inspect"
+
+
+def test_a_kill_that_timed_out_is_sent_again(docker_cli: Callable[..., _Docker]) -> None:
+    fake = docker_cli([subprocess.TimeoutExpired(["docker"], 10), _cp(0)],
+                      [_cp(0, "true\n"), _cp(1, err="Error: No such object: sis-worker-x")])
+    assert gauntlet._docker_kill("sis-worker-x") is True
+    assert fake.calls == ["kill", "inspect", "kill", "inspect"]
+
+
+def test_a_container_that_never_stops_is_reported_not_hidden(
+        docker_cli: Callable[..., _Docker], capsys: pytest.CaptureFixture[str]) -> None:
+    # Neither a running container nor a docker that cannot be asked counts as stopped.
+    for state in (_cp(0, "true\n"), _cp(1, err="Cannot connect to the Docker daemon")):
+        fake = docker_cli([_cp(0)], [state])
+        assert gauntlet._docker_kill("sis-worker-x", wait_s=2.0) is False
+        assert 2.0 <= fake.now < 3.0  # bounded by the wait
+        assert "sis-worker-x still runs" in capsys.readouterr().err
+
+
+def test_a_missing_socket_is_not_a_missing_container(
+        docker_cli: Callable[..., _Docker]) -> None:
+    fake = docker_cli([_cp(1)], [_cp(1, err="dial unix docker.sock: connect: no such file "
+                                            "or directory")])
+    assert gauntlet._docker_kill("x", wait_s=15.0) is False
+    assert fake.calls.count("kill") <= 12      # it backs off instead of asking 75 times
+    assert fake.now <= 15.1
+
+
+def test_a_docker_call_never_outlasts_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    now, allowed = [0.0], []
+
+    def hang(cmd: list[str], *, timeout: float, **_: object) -> None:
+        allowed.append(timeout)
+        now[0] += timeout
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(gauntlet.subprocess, "run", hang)
+    monkeypatch.setattr(gauntlet.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(gauntlet.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    assert gauntlet._docker_kill("x", wait_s=15.0) is False
+    assert max(allowed) == 10.0 and now[0] < 15.5
+
+
+def test_a_gone_container_costs_one_kill_and_one_look(
+        docker_cli: Callable[..., _Docker]) -> None:
+    fake = docker_cli([_cp(1, err="No such container")],
+                      [_cp(1, err="Error response from daemon: No such container: x")])
+    assert gauntlet._docker_kill("x") is True
+    assert fake.calls == ["kill", "inspect"] and fake.now == 0.0
 
 
 def test_network_egress_is_blocked() -> None:

@@ -310,8 +310,8 @@ poetry run python -m sis.research run --contract ca_price_wholesale
   least `discovery.research_min_ratio` times its shock threshold, or the
   futility stop named the week. A week whose runs got no usable answer
   `discovery.research_max_tries` times is not paid for again.
-- Spend: at most `discovery.research_spend_usd` ($1.00) per run, model and
-  searches together, reserved under the loop's hard cap before any call.
+- Spend: at most `discovery.research_spend_usd` ($5.00) per run, or what the
+  hard cap has left if less, model and searches together, reserved under the loop's hard cap before any call.
 - It reads documentation and licence pages only; data files are refused.
 - A source already proposed gets a comment with the new weeks, not a new issue.
 

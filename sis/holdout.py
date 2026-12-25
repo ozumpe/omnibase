@@ -43,12 +43,16 @@ import hashlib
 from collections.abc import Callable, Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 from sis.backtest import Backtest, holdout
 from sis.episodic import ACCEPTED_OUTCOMES, EpisodicEvent, EpisodicStore, JsonlEpisodicStore
 from sis.paths import PROJECT_ROOT, RUNTIME_DIR
 from sis.verdict import gate_named
+
+if TYPE_CHECKING:
+    from sis.fixture_columns import Lineage
 
 # Earlier runs' episodic logs, as the scheduled AWS runner fetches them from
 # the artifacts bucket's ``runs/`` (one directory per run). Below the runtime
@@ -61,7 +65,7 @@ HISTORY_DIR = RUNTIME_DIR / "history"
 # acceptance gate's name before OMNI-17; ``tampering`` and ``timeout`` are
 # not here, since they can happen at any gate (see :func:`judged_holdout`).
 BEFORE_BACKTEST = frozenset({"ast", "noop", "mypy", "interface", "acceptance",
-                             "pytest", "invariant"})
+                             "pytest", "invariant", "pretest"})
 
 # What follows a backtest pass: the gates after it in a profile, and every
 # judgement made of a candidate that passed the gauntlet (the policy check,
@@ -165,28 +169,34 @@ def counts(event: EpisodicEvent, judged: AbstractSet[str]) -> bool:
 
 
 def _tally(events: Iterable[EpisodicEvent], contract: str, digest: str,
-           count_repeats: bool = False) -> tuple[int, frozenset[str]]:
+           count_repeats: bool = False, carried: AbstractSet[str] = frozenset()
+           ) -> tuple[int, frozenset[str]]:
     """The count :func:`spent` returns, and the candidates it counted. Pure.
 
     With *count_repeats*, every judgement counts, a repeat included, and no
-    candidate is remembered."""
+    candidate is remembered. Judgements on a fixture in *carried* (the same
+    held-out weeks before a column was added, OMNI-325) count too."""
+    digests = {digest, *carried}
     seen: set[str] = set()
-    judged: set[str] = set()
+    # A repeat is free only on the same fixture: on one with a new column the
+    # same code reads another input, so it is a new judgement (OMNI-325).
+    judged: dict[str, set[str]] = {d: set() for d in digests}
     count = 0
     for event in events:
-        if (event.contract != contract or event.holdout_digest != digest
+        if (event.contract != contract or event.holdout_digest not in digests
                 or event.cycle_id in seen):
             continue
         seen.add(event.cycle_id)
-        if counts(event, judged):
+        assert event.holdout_digest is not None
+        if counts(event, judged[event.holdout_digest]):
             count += 1
             if event.candidate_sha is not None and not count_repeats:
-                judged.add(event.candidate_sha)
-    return count, frozenset(judged)
+                judged[event.holdout_digest].add(event.candidate_sha)
+    return count, frozenset(judged[digest])
 
 
 def spent(events: Iterable[EpisodicEvent], contract: str, digest: str,
-          count_repeats: bool = False) -> int:
+          count_repeats: bool = False, carried: AbstractSet[str] = frozenset()) -> int:
     """How many candidates the backtest judged on *contract*'s fixture *digest*. Pure.
 
     One per cycle (an event is a cycle), each cycle once even when it is in
@@ -194,7 +204,7 @@ def spent(events: Iterable[EpisodicEvent], contract: str, digest: str,
     copy it uploaded. Each candidate once (:func:`counts`): judging the same
     code again tells the loop nothing new, unless *count_repeats*.
     """
-    return _tally(events, contract, digest, count_repeats)[0]
+    return _tally(events, contract, digest, count_repeats, carried)[0]
 
 
 @dataclass(frozen=True)
@@ -241,18 +251,97 @@ class Budget:
 def budget(
     contract: str, backtests: Sequence[Backtest], declared: int | None, default: int,
     events: Iterable[EpisodicEvent], read: Callable[[str], bytes] | None = None,
-    count_repeats: bool = False,
+    count_repeats: bool = False, carried: AbstractSet[str] | None = None,
 ) -> Budget | None:
     """*contract*'s holdout budget, or None when it has no held-out episodes.
 
     *count_repeats* is the contract's ``holdout_count_repeats``, else
-    ``brakes.holdout_count_repeats``: see :func:`counts_repeats`."""
+    ``brakes.holdout_count_repeats``: see :func:`counts_repeats`. *carried*
+    are the earlier fixtures on the same weeks (:func:`carried_digests`, read
+    from the repo when None)."""
     digest = fixture_digest(backtests, read)
     if digest is None:
         return None
     limit = declared if declared is not None else default
-    used, judged = _tally(events, contract, digest, count_repeats)
+    lineage = carried_digests(backtests, read) if carried is None else frozenset(carried)
+    used, judged = _tally(events, contract, digest, count_repeats, lineage)
     return Budget(contract, digest, limit, used, judged, count_repeats)
+
+
+def names_key(names: Iterable[str]) -> str:
+    """Held-out episode names as one digest, whatever their order. Pure."""
+    return hashlib.sha256("\n".join(sorted(names)).encode()).hexdigest()
+
+
+def weeks_key(backtests: Sequence[Backtest]) -> str:
+    """The held-out weeks, as one digest: the same weeks give the same key. Pure."""
+    return names_key(b.name for b in holdout(tuple(backtests)))
+
+
+def fixture_home(backtests: Sequence[Backtest]) -> str | None:
+    """The directory that holds the held-out fixture (``specs/<name>``), or None. Pure.
+
+    The directory above the episodes' ``private/`` or ``backtests/``: two
+    contracts judged on one fixture (``ca_price_wholesale`` and its ``_dist``)
+    share it, and with it the lineage below. None when the episodes are not
+    all in one such directory.
+    """
+    homes = set()
+    for b in holdout(tuple(backtests)):
+        parts = PurePosixPath(b.fixture).parts
+        cut = next((i for i, part in enumerate(parts) if part in ("private", "backtests")),
+                   None)
+        if cut is None or cut == 0 or ".." in parts:
+            return None
+        homes.add(PurePosixPath(*parts[:cut]).as_posix())
+    return homes.pop() if len(homes) == 1 else None
+
+
+def _lineage(backtests: Sequence[Backtest], read: Callable[[str], bytes] | None
+             ) -> Lineage | None:
+    """The lineage beside the fixture, if there is one for these held-out weeks."""
+    from sis.fixture_columns import LINEAGE_FILE, read_lineage
+
+    home = fixture_home(backtests)
+    if home is None:
+        return None
+    try:
+        text = (read or _read_repo_file)(f"{home}/{LINEAGE_FILE}")
+    except (FileNotFoundError, KeyError):
+        return None
+    found = read_lineage(text.decode("utf-8"))
+    return found if found.weeks == weeks_key(backtests) else None
+
+
+def added_columns(backtests: Sequence[Backtest], read: Callable[[str], bytes] | None = None
+                  ) -> str | None:
+    """The fixture's digest while it holds an adopted column, else None (OMNI-325).
+
+    None again once a column that lost was taken out: the fixture is the one
+    the lineage started from, though the lineage still carries the column's
+    judgements.
+    """
+    lineage = _lineage(backtests, read)
+    digest = fixture_digest(backtests, read) if lineage is not None else None
+    return digest if lineage is not None and digest != lineage.origin else None
+
+
+def carried_digests(backtests: Sequence[Backtest], read: Callable[[str], bytes] | None = None
+                    ) -> frozenset[str]:
+    """The earlier fixtures whose judgements the current one inherits (OMNI-325).
+
+    Listed in ``holdout_lineage.json`` beside the fixture (:func:`fixture_home`),
+    written when a column was added or taken out on the same held-out weeks,
+    so every contract judged on the fixture inherits alike. A lineage for
+    other weeks (a rotation since) carries nothing. No file: nothing. A file
+    that cannot be read, or is malformed, raises: guessing could hand
+    judgements back.
+
+    Listing a digest can only use up judgements, never return any, so the
+    file is safe in one direction; ``specs/`` is FORBIDDEN in the other.
+    """
+    lineage = _lineage(backtests, read)
+    return lineage.digests if lineage is not None else frozenset()
 
 
 def counts_repeats(declared: bool | None, default: bool) -> bool:
@@ -403,6 +492,8 @@ def recorded_events(
 
 __all__ = [
     "AFTER_BACKTEST", "BEFORE_BACKTEST", "HISTORY_DIR", "HOLDOUT_SPENT", "Budget", "Rotation",
-    "budget", "counts", "counts_repeats", "fixture_digest", "held_out_weeks", "history_events",
-    "judged_holdout", "plan_rotation", "recorded_events", "refusal", "spent",
+    "added_columns", "budget", "carried_digests", "counts", "counts_repeats", "fixture_digest",
+    "fixture_home", "held_out_weeks", "history_events",
+    "judged_holdout", "names_key", "plan_rotation", "recorded_events", "refusal",
+    "spent", "weeks_key",
 ]

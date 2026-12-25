@@ -32,13 +32,13 @@ This module is FORBIDDEN to the loop: it decides what generated code may read.
 
 from __future__ import annotations
 
+import json
 import pathlib
-import shutil
 import tempfile
 from dataclasses import dataclass
 from typing import Any
 
-from sis import config, cost, gauntlet
+from sis import config, cost, gauntlet, pretest
 from sis.contract import Contract, FeatureContract
 from sis.paths import PROJECT_ROOT
 
@@ -196,7 +196,15 @@ def run(code: str, spec: FeatureContract, *, timeout: float) -> tuple[int, str]:
     source = _training_file(spec)
     with tempfile.TemporaryDirectory(prefix="sis-workbench-") as work, \
             tempfile.TemporaryDirectory(prefix="sis-workbench-home-") as home:
-        shutil.copyfile(source, pathlib.Path(work) / "training.json")
+        # The split less the pretest gate's validation tail (OMNI-325), as the
+        # prompt shows it: the tail's answers stay out of sample.
+        raw = source.read_bytes()
+        shown = pretest.shown(spec)
+        if shown is not None and shown is not spec.training:
+            data = json.loads(raw)
+            data["state"] = shown.state
+            raw = json.dumps(data).encode("utf-8")
+        (pathlib.Path(work) / "training.json").write_bytes(raw)
         (pathlib.Path(work) / "run.py").write_text(code, encoding="utf-8")
         # HOME apart from the work directory: the work directory is then
         # mounted read-only and only HOME is writable (gauntlet._mounts).

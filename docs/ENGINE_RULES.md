@@ -353,7 +353,8 @@ touch the code a rule is about. History (what changed when) belongs in
     live canary only.
   - **Class 2** (`FeatureContract` — build what a spec describes, no
     pre-existing version to diff against): `ast.parse` → `mypy --strict` →
-    interface → acceptance → invariant gate → backtest gate → SLO gate. No
+    interface → acceptance → invariant gate → pretest gate (OMNI-325) →
+    backtest gate → SLO gate. No
     no-op (nothing to be identical to) and no differential/benchmark (no
     reference exists, and "faster" isn't what makes a feature correct).
     **The loop builds one** (OMNI-147; `--contract roman`, or a forecasting
@@ -546,7 +547,9 @@ touch the code a rule is about. History (what changed when) belongs in
     any new firing (`futility.open_retrain`, OMNI-287). Over budget, the
     trigger is not asked at all (OMNI-257): it would page that a cycle starts. The basis is
     the contract's training split, its span and series (`loop.futility_basis`),
-    so a rotation or a new input series starts a fresh count.
+    so a rotation or a new input series starts a fresh count. While the held-out
+    fixture holds an adopted column its digest is part of the basis too; one
+    that lost and was taken out leaves the basis, and an earlier stop, as before.
   - **A held-out set is replaced only by weeks no candidate has seen judged**
     (`holdout.plan_rotation`, OMNI-225, D5's rotation). `scripts/build_fixture.py
     --fixture <name> --rotate` takes the unbroken run of weeks after the
@@ -582,6 +585,20 @@ touch the code a rule is about. History (what changed when) belongs in
     a later turn that raises loses none of it. A turn cut off mid-way is
     discarded and the model told. `proposer.workbench_runs=0` keeps the
     one-shot proposal; the stub and Class 1 always do.
+  - **A forecast is screened on its training split's last weeks before a
+    held-out judgement is spent** (`sis/pretest.py`, gate `pretest`,
+    OMNI-325). The last 8 scored weeks of the split are a validation tail,
+    asked as the held-out fixture asks its weeks; the candidate must beat the
+    merged model there and be no worse than the baseline, or beat the
+    baseline when nothing is merged yet. An episode shows only the series the
+    held-out fixture shows, never the split's own context. The proposer's
+    prompt and workbench show the split only as known before the tail's first
+    question. A rejection is the `pretest` gate's, before the backtest, so it
+    spends no holdout judgement. No screen, and nothing hidden, for a stochastic
+    contract (eight weeks leave its comparison inconclusive), when the split
+    is too short (under 34 scored weeks) or when any held-out episode shows a
+    series the split lacks: the licensed LA spot price, a private sensor
+    column. A screen, not a verdict: only the held-out judgement promotes.
   - **Candidate output is compared only as plain values, and never shares an
     input object with the other side** (OMNI-46/47). `sis/canonical.py`
     rebuilds output from exact builtins before every `==` — differential,
@@ -660,7 +677,9 @@ touch the code a rule is about. History (what changed when) belongs in
     and whether their licence still reads as approved (`sis/sensor_sources.py`
     with `specs/sensor_sources.json`, OMNI-323), what a replay shows a model and the
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
-    OMNI-35), which scenario generator drives a twin (`sis/scenarios.py`,
+    OMNI-35), how a sensor column gets into a fixture, which one, and the
+    screen on training weeks (`sis/fixture_columns.py`, `sis/adoption.py`,
+    `sis/pretest.py`, OMNI-325), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
     error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
     rules a stochastic forecast is judged by (`sis/scoring.py`, OMNI-312), how judgements of a
@@ -700,7 +719,8 @@ touch the code a rule is about. History (what changed when) belongs in
     target list is itself a config key: "name the config as a target, then
     rewrite the spend cap" is inert only because `classify` checks the guardrail
     list first. Asserted in `tests/test_config.py`.
-- **The one write path into `specs/` is human-approved** (`sis/contract_author.py`,
+- **The one write path into `specs/` is human-approved** (bar one sensor
+  column, below) (`sis/contract_author.py`,
   OMNI-21/26): a spec drafts into `runtime/contract_staging/` (loop-writable, no
   gate reads it), and `promote()` raises `RequiresHumanApproval` with no
   override. **What is promoted is what was reviewed** (OMNI-68): staging writes
@@ -712,6 +732,15 @@ touch the code a rule is about. History (what changed when) belongs in
   domain laws. A discrimination check runs the drafted exam against a null
   implementation before a human sees it, so an exam that asserts nothing is
   flagged rather than silently approved.
+  The exception (OMNI-325, `docs/SENSOR_ADOPTION.md`): with
+  `policy.sensor_adoption: auto_new_approved` (host-only), `sis/adoption.py`
+  promotes a staged change that is exactly one new input column from an
+  approved source, re-checked from disk by `sis/fixture_columns.py`, and
+  removes it again after a failed judgement. A private or licensed series goes
+  only into the gitignored fixture. The command holds the run lock, and each
+  write is audited and paged. The files, and the lineage that carries the
+  spent holdout judgements over, belong to the fixture, so every contract
+  judged on it shares them. Anything else stops at a human.
 - Branches: `feature/*` → `develop` → `main`. Never push to `develop`/`main` directly
   (see workflow below).
 - Secrets: `secrets.local.yml` (gitignored) locally; AWS Secrets Manager in cloud

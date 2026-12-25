@@ -65,9 +65,11 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from sis import canonical, config, scoring
+from sis import canonical, config, pretest, scoring
 from sis import verdict as verdict_mod
 from sis.backtest import (
+    DEFAULT_COMPARATOR,
+    DEFAULT_TOLERANCE,
     EXIT_BAD_FIXTURE,
     EXIT_IGNORES_SEED,
     EXIT_MISCALIBRATED,
@@ -81,6 +83,7 @@ from sis.backtest import (
     EXIT_NO_SKILL,
     EXIT_NOT_REPRODUCIBLE,
     EXIT_TOO_FEW_TO_CALIBRATE,
+    Backtest,
     build_script,
     parse_expectation,
     parse_fixture,
@@ -97,6 +100,7 @@ from sis.contract import (
     DEFAULT_MAX_LATENCY_RATIO,
     Contract,
     Determinism,
+    FeatureContract,
     GateName,
     OptimizationContract,
     default_contract,
@@ -383,19 +387,61 @@ def benchmark_cpus(
     return first, others[0]
 
 
-def _docker_kill(name: str) -> None:
-    """Best-effort stop of a container after a timeout.
+# How long a killed container may take to stop before the kill is reported as
+# failed, and the first pause between tries (it doubles, up to 2 s).
+DOCKER_KILL_WAIT_S = 15.0
+_DOCKER_KILL_POLL_S = 0.2
+
+
+def _docker_kill(name: str, *, wait_s: float = DOCKER_KILL_WAIT_S) -> bool:
+    """Stop a container after a timeout, and return only once it has stopped.
 
     ``subprocess.run(timeout=)`` SIGKILLs the ``docker run`` *client*, but the
     container keeps running detached — so an infinite-loop candidate would burn
     host CPU forever despite the gate reporting a timeout. Killing it by name
-    stops it (``--rm`` then removes it). Swallows errors: if the container
-    already exited or was never created, there is nothing to clean up.
+    stops it (``--rm`` then removes it). ``docker kill`` can time out or return
+    before the container has stopped on a loaded host, so the kill is repeated
+    until docker reports the container stopped or gone, for up to ``wait_s``.
+    Every docker call, and the growing pause between tries, is held to what is
+    left of ``wait_s``. Returns whether it stopped; one still running after that is warned about on
+    stderr, never raised: the caller is already reporting a failure of its own.
     """
+    deadline = time.monotonic() + wait_s
+    pause = _DOCKER_KILL_POLL_S
+
+    def left() -> float:
+        return min(10.0, max(0.1, deadline - time.monotonic()))
+
+    while True:
+        try:
+            subprocess.run(["docker", "kill", name], capture_output=True, timeout=left())
+        except (subprocess.SubprocessError, OSError):
+            pass
+        if not _docker_running(name, timeout=left()):
+            return True
+        if time.monotonic() >= deadline:
+            print(f"[sis] WARNING: container {name} still runs {wait_s:g}s after "
+                  "docker kill; stop it by hand", file=sys.stderr)
+            return False
+        time.sleep(min(pause, max(0.01, deadline - time.monotonic())))
+        pause = min(2 * pause, 2.0)
+
+
+def _docker_running(name: str, *, timeout: float = 10.0) -> bool:
+    """Whether docker may still be running the container. Only a clear answer
+    (stopped, or no such container) counts as stopped: a docker that cannot be
+    asked leaves the container possibly running."""
     try:
-        subprocess.run(["docker", "kill", name], capture_output=True, timeout=10)
+        proc = subprocess.run(["docker", "inspect", "--format", "{{.State.Running}}", name],
+                              capture_output=True, text=True, timeout=timeout)
+    except FileNotFoundError:
+        return False  # no docker client here: it started no container
     except (subprocess.SubprocessError, OSError):
-        pass
+        return True
+    if proc.returncode != 0:
+        said = proc.stderr.lower()
+        return "no such container" not in said and "no such object" not in said
+    return proc.stdout.strip() != "false"
 
 
 def _timeout_seconds() -> float:
@@ -1036,8 +1082,74 @@ def _json_after(stdout: str, tag: str) -> dict[str, Any]:
     return {}
 
 
-def _gate_backtest(ctx: _GateContext) -> Result | None:
+_PRETEST_TIE = 1e-9
+
+
+def _gate_pretest(ctx: _GateContext) -> Result | None:
+    """The validation tail of the training split, before any held-out judgement.
+
+    OMNI-325, :mod:`sis.pretest`. The backtest gate's own machinery runs on
+    the tail's episodes instead of the held-out ones: the candidate must beat
+    the merged model, and be no worse than the baseline (the margin is the
+    held-out judgement's), or beat the baseline where nothing is merged yet.
+    It passes, unjudged, a stochastic contract, one with no training split or
+    skill, a split too short for a tail, and one whose held-out episodes show
+    a series the split lacks (the licensed LA spot price, a private sensor
+    column): there the tail could not screen a model that reads it. A
+    rejection here is the ``pretest`` gate's, which spends no holdout
+    judgement.
+    """
+    spec = ctx.contract
+    if not isinstance(spec, FeatureContract) or spec.training is None or spec.skill is None:
+        return None
+    try:
+        shown = pretest.screened_series(spec)
+        if shown is None:
+            return None
+        tail = pretest.episodes(spec.training, series=shown, ask_after=spec.ask_after)
+    except ValueError as exc:
+        return _harness(f"harness: the pretest gate cannot read the training split — {exc}")
+    # Like the held-out episodes, the tail is written on the host and copied
+    # in by the backtest gate, which checks what it copies.
+    like = spec.backtests[0] if spec.backtests else None
+    with tempfile.TemporaryDirectory(prefix="sis-pretest-") as source:
+        backtests = []
+        for index, (name, fixture, expect) in enumerate(tail):
+            fixture_path = pathlib.Path(source) / f"{index}_fixture.json"
+            expect_path = pathlib.Path(source) / f"{index}_expect.json"
+            fixture_path.write_text(fixture, encoding="utf-8")
+            expect_path.write_text(expect, encoding="utf-8")
+            backtests.append(Backtest(
+                name=name, fixture=str(fixture_path), expect=str(expect_path),
+                compare=like.compare if like else DEFAULT_COMPARATOR,
+                tolerance=like.tolerance if like else DEFAULT_TOLERANCE))
+        # No training split on the screen: its episodes are inside it, and
+        # the split is only read for the shock threshold, not used here.
+        # Without a merged model a tie with the baseline is no model: any margin
+        # above zero refuses it.
+        margin = _PRETEST_TIE if ctx.incumbent_code is None else 0.0
+        screen = dataclasses.replace(spec, backtests=tuple(backtests), training=None,
+                                     shocks=None,
+                                     skill=dataclasses.replace(spec.skill, margin=margin))
+        result = _gate_backtest(dataclasses.replace(ctx, contract=screen), judged=False)
+    if result is None or result.verdict is None:
+        return result
+    if result.verdict.gate != "backtest":  # a timeout or a fault, at this gate
+        where = result.reason.replace("backtest gate", "pretest gate", 1)
+        return dataclasses.replace(result, reason=where,
+                                   verdict=Verdict.of(result.verdict.gate, where))
+    reason = (result.reason.replace("backtest failed", "pretest failed", 1)
+              .replace("on held-out history", "on the training split's last "
+                       f"{len(tail)} weeks, which it was not shown", 1)
+              + " (no holdout judgement spent)")
+    return _reject("pretest", reason, errors=result.errors, seed=result.seed)
+
+
+def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
     """Run the contract's backtests in the sandbox. Returns None when they pass.
+
+    *judged* False is the pretest gate's screen: no shock weighting and no
+    calibration check, which belong to the held-out judgement.
 
     **Ordered after acceptance and before the differential gate**, which differs
     from the list in docs/CLASS2_CONTRACT.md. Cheapest-first: replaying a handful
@@ -1133,7 +1245,7 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
                                 pathlib.Path(scoring.__file__).read_text(encoding="utf-8")))
                     if stochastic else None)
     seen = {"seed": ctx.seed} if stochastic else {}
-    weighting = getattr(spec, "shocks", None) if stochastic else None
+    weighting = getattr(spec, "shocks", None) if stochastic and judged else None
     shocks: dict[str, Any] | None = None
     training = getattr(spec, "training", None)
     if weighting is not None:
@@ -1163,7 +1275,7 @@ def _gate_backtest(ctx: _GateContext) -> Result | None:
         scoring_path=scoring_path,
         calibration=({"levels": list(spec.calibration.levels), "z": spec.calibration.z,
                       "min_questions": spec.calibration.min_questions}
-                     if stochastic else None),
+                     if stochastic and judged else None),
         shocks=shocks,
     )
     result = _run_harness(ctx, ["-c", script], worker,
@@ -2643,6 +2755,7 @@ _GATES: dict[GateName, Callable[[_GateContext], Result | None]] = {
     GateName.INTERFACE: _gate_interface,
     GateName.ACCEPTANCE: _gate_acceptance,
     GateName.INVARIANT: _gate_invariant,
+    GateName.PRETEST: _gate_pretest,
     GateName.BACKTEST: _gate_backtest,
     GateName.DIFFERENTIAL_BENCHMARK: _gate_differential_benchmark,
     GateName.SLO: _gate_slo,
