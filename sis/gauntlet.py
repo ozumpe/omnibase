@@ -907,18 +907,28 @@ def _run_harness(
 ) -> subprocess.CompletedProcess[str]:
     """Run a gate's harness on the host, with the gate's timeout unless *timeout* says.
 
+    *argv* is what follows ``python``. A script (``-c``) goes in on standard
+    input: Linux takes no argument over 128 KiB, and a backtest over years of
+    weeks, each with its own seeds, is longer.
+
     A timeout kills the harness's whole process group (its worker too, in the
     subprocess sandbox) and the worker's container by name (in docker).
     """
-    cmd = [sys.executable, *argv]
+    script = argv[1] if argv[0] == "-c" else None
+    cmd = [sys.executable, *(argv if script is None else ["-", *argv[2:]])]
     timeout = _timeout_seconds() if timeout is None else timeout
-    try:
-        # Bounded like every gate's output (OMNI-259): the harness relays what
-        # the candidate's worker says, so it is the candidate's to grow.
-        result = _bounded_run(cmd, timeout=timeout, cwd=ctx.tmp / _HARNESS,
-                              env=_harness_env(ctx))
-    except subprocess.TimeoutExpired:
-        result = _timeout_result(cmd, timeout)
+    # An unnamed file, so the script and its verdict token are on no path a
+    # candidate could look for.
+    with tempfile.TemporaryFile() as stdin:
+        stdin.write((script or "").encode("utf-8"))
+        stdin.seek(0)
+        try:
+            # Bounded like every gate's output (OMNI-259): the harness relays what
+            # the candidate's worker says, so it is the candidate's to grow.
+            result = _bounded_run(cmd, timeout=timeout, cwd=ctx.tmp / _HARNESS,
+                                  env=_harness_env(ctx), stdin=stdin)
+        except subprocess.TimeoutExpired:
+            result = _timeout_result(cmd, timeout)
     if result.returncode != 0 and sandbox_mode() == "docker":
         _docker_kill(worker)  # a harness that did not end normally did not close it
     return result

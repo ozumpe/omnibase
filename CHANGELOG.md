@@ -13,6 +13,9 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-344 (H23): the backtest gate can judge `ca_price_wholesale_dist`. Its
+  script was longer than Linux allows for one command-line argument, so the
+  gate never started; harness scripts now go in on standard input.
 - OMNI-342: a sandbox kill after a timeout waits until docker reports the
   container stopped, sending the kill again if needed, and warns if it
   still runs after 15 s (fixes a CI flake where the worker reported a
