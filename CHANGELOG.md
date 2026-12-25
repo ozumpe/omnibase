@@ -21,6 +21,11 @@ release renames that heading to the new tag.
   candidate series for a contract, stages it as a new input in
   `runtime/contract_staging/` for a human to promote, and records staged,
   rejected and adopted series per held-out weeks.
+- OMNI-325 (story 3): `policy.sensor_adoption` (host-only, `human` by
+  default). `auto_new_approved` lets the loop promote a staged column from an
+  approved source and page; `python -m sis.adoption settle` records the first
+  holdout verdict on it and, after a failed one, restores the contract (in
+  `human`, stages the restore), keeping the spent judgements.
 
 - OMNI-321: `scripts/aws_scheduled_run.py run --discovery` runs the worklist,
   research, text signals and the scout after a clean loop exit, keeping their

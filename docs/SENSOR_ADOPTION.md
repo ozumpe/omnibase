@@ -10,6 +10,25 @@ Built so far (both modules FORBIDDEN):
   promotes it with `python -m sis.contract_author promote`. `reject` and
   `adopted` record the outcome in `runtime/discovery/adoptions.jsonl`, keyed
   by the held-out weeks, so a rejected series is not tried again on them.
+- Story 3: `policy.sensor_adoption` (host-only, default `human`). With
+  `auto_new_approved`, `stage` also promotes the column itself, after
+  checking the staged files again against the live contract and the
+  approved file, and pages. `python -m sis.adoption settle --contract NAME`
+  reads the first holdout judgement on the column's fixture: a pass records
+  the series as adopted; a fail records it as rejected and restores the
+  contract from the copy kept at staging (refused unless it is exactly the
+  live contract less the column), keeping the spent judgements in the
+  lineage. In `human` the revert is staged for you to promote.
+
+Two differences from the flow below, both open for later:
+- The column is written to `specs/` and then judged, rather than judged
+  from staging (step 4): judging a staged fixture needs the gauntlet to read
+  one, and your decision 2 (the loop removes a column that lost) covers the
+  write that comes first.
+- The AWS box is rebuilt from git and the bucket each run, so an automatic
+  write there lasts one run. Nothing in the weekly run calls `sis.adoption`
+  yet; that wiring (bucket copy of the private files, a commit for
+  `private.json` and `training.json`) is a follow-up.
 
 Sensor discovery 4. Steps 1 to 3 and 5 (OMNI-322, 323, 324, 326) find weeks
 the twin can't explain, propose sources, check their licences, capture them

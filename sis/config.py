@@ -283,6 +283,14 @@ SCHEMA: tuple[Key, ...] = (
         "'ai' (the loop merges a PR its own review approved and every gate "
         "verified). Never into main. Set only by the env var or the CLI flag.",
         choices=("human", "ai"), host_only=True),
+    # Who writes an adopted sensor's column into specs/ (OMNI-325).
+    Key("policy", "sensor_adoption", ConfigTier.FORBIDDEN, Kind.STR, "human",
+        "SIS_SENSOR_ADOPTION",
+        "Who writes a staged sensor column into specs/: 'human' (a person "
+        "promotes it) or 'auto_new_approved' (the loop promotes one new input "
+        "column from an approved source, and removes it after a failed "
+        "judgement). Set only by the env var or the CLI flag.",
+        choices=("human", "auto_new_approved"), host_only=True),
 
     # --- episodic: the dataset the system learns from. -----------------------
     # Forbidden for *every* transition, not merely for switching to 'none'. The
@@ -1068,6 +1076,7 @@ class PolicyConfig:
     target_paths: tuple[str, ...]
     allow_strict_changes: bool
     feature_promotion: str
+    sensor_adoption: str
 
 
 @dataclass(frozen=True)

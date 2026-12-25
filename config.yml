@@ -96,6 +96,11 @@ policy:
   # Set only by the env var or the CLI flag.
   # env: SIS_FEATURE_PROMOTION   flag: --policy-feature-promotion
   forbidden_feature_promotion: "human"
+  # Who writes a staged sensor column into specs/: 'human' (a person promotes it) or
+  # 'auto_new_approved' (the loop promotes one new input column from an approved source,
+  # and removes it after a failed judgement). Set only by the env var or the CLI flag.
+  # env: SIS_SENSOR_ADOPTION   flag: --policy-sensor-adoption
+  forbidden_sensor_adoption: "human"
 
 episodic:
   # Episodic/provenance backend: 'jsonl', 'duckdb', or 'none'.

@@ -61,6 +61,7 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 | `policy.target_paths` | `runtime/target.py`, `runtime/sort_target.py`, `runtime/roman.py`, `runtime/scenarios.py`, `runtime/ca_price_persistence.py`, `runtime/ca_price_wholesale.py`, `runtime/ca_price_wholesale_dist.py` | `SIS_TARGET_PATHS` | forbidden | Repo-relative paths in the SOFT tier — the designated optimisation targets. Guardrail paths always win over this list. |
 | `policy.allow_strict_changes` | `false` | `SIS_ALLOW_STRICT_CHANGES` | forbidden | Let the loop propose changes to STRICT engine code (still requires human approval and a justification). |
 | `policy.feature_promotion` | `human` | `SIS_FEATURE_PROMOTION` | forbidden | Who merges a feature PR into develop: 'human' (a person, as always) or 'ai' (the loop merges a PR its own review approved and every gate verified). Never into main. Set only by the env var or the CLI flag. One of `human`, `ai`. Env or CLI only; the file keeps the default. |
+| `policy.sensor_adoption` | `human` | `SIS_SENSOR_ADOPTION` | forbidden | Who writes a staged sensor column into specs/: 'human' (a person promotes it) or 'auto_new_approved' (the loop promotes one new input column from an approved source, and removes it after a failed judgement). Set only by the env var or the CLI flag. One of `human`, `auto_new_approved`. Env or CLI only; the file keeps the default. |
 
 ### episodic
 
