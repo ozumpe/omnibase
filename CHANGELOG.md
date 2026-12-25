@@ -25,6 +25,10 @@ release renames that heading to the new tag.
   research, text signals and the scout after a clean loop exit, keeping their
   state in the bucket under `discovery/` (the base stack must be re-applied
   for the box's write access); off by default, and no step can end the run.
+  Discovery has its own time limit (`--discovery-minutes`, 30), a page read
+  stops at its deadline even from a server that trickles bytes, and research
+  pays only for weeks whose miss is `discovery.research_min_ratio` times the
+  shock threshold, at most `discovery.research_max_tries` times per week.
   `docs/SENSOR_ADOPTION.md` is the design for OMNI-325 (not built).
 - OMNI-326 (sensor discovery 5): `python -m sis.text_signals run` reads
   licence-approved text sources, has the researcher model extract a fixed

@@ -117,6 +117,13 @@ _INTERRUPTED = "interrupted (Ctrl-C, SIGTERM or a closed terminal)"
 TAIL_SEPARATOR = "----- SIS_TAIL -----"
 
 
+# Sensor discovery's whole time after the loop (OMNI-321): --limit-minutes
+# must cover the loop and this.
+DEFAULT_DISCOVERY_MINUTES = 30
+# What a discovery step needs at least to be worth starting.
+_DISCOVERY_STEP_FLOOR_S = 60
+
+
 @dataclasses.dataclass(frozen=True)
 class RunConfig:
     """What one run does, all of it checked before anything starts."""
@@ -133,15 +140,23 @@ class RunConfig:
     proposer_model: str | None = None
     reviewer_provider: str | None = None
     reviewer_model: str | None = None
-    # Sensor discovery after the loop (OMNI-321): off unless asked for.
+    # Sensor discovery after the loop (OMNI-321): off unless asked for, and
+    # never longer than discovery_minutes in all.
     discovery: bool = False
+    discovery_minutes: int = DEFAULT_DISCOVERY_MINUTES
     # What starts a cycle (TRIGGERS).
     trigger: str = "model-error"
 
     @property
     def providers(self) -> tuple[str, ...]:
-        """The providers whose keys the run needs, the proposer's first."""
-        roles = (self.proposer_provider, self.reviewer_provider or self.proposer_provider)
+        """The providers whose keys the run needs, the proposer's first.
+
+        Discovery's web search is Anthropic's, whatever the proposer is.
+        """
+        roles: tuple[str, ...] = (self.proposer_provider,
+                                  self.reviewer_provider or self.proposer_provider)
+        if self.discovery:
+            roles += ("anthropic",)
         return tuple(dict.fromkeys(roles))
 
     def __post_init__(self) -> None:
@@ -151,6 +166,8 @@ class RunConfig:
             raise ValueError(f"run id {self.run_id!r} is not YYYYMMDDTHHMMSSZ")
         if not _SECRET_ID.match(self.secret_id):
             raise ValueError(f"secret id {self.secret_id!r} is not a Secrets Manager name")
+        if not 5 <= self.discovery_minutes <= 120:
+            raise ValueError("discovery_minutes must be between 5 and 120")
         if self.trigger not in TRIGGERS:
             raise ValueError(f"trigger {self.trigger!r} is not one of {', '.join(TRIGGERS)}")
         if not 1 <= self.max_cycles <= 100:
@@ -467,7 +484,8 @@ DISCOVERY_STEPS = (("sis.discovery", "worklist", "worklist"),
 _RESYNCED = ("loop.log", "episodic.jsonl", "episodic_state.json")
 
 
-def discovery_lines(contract: str, run_id: str) -> str:
+def discovery_lines(contract: str, run_id: str,
+                    minutes: int = DEFAULT_DISCOVERY_MINUTES) -> str:
     """Shell for sensor discovery after the loop (OMNI-321). Never ends the run.
 
     Runs only after a clean loop exit: code 0, and no crash, interrupt
@@ -483,6 +501,10 @@ def discovery_lines(contract: str, run_id: str) -> str:
     the loop's own last sync came before discovery. Spend comes out of the
     run's hard cap after the loop, so research and text signals run only
     with what the loop left. A release without the modules skips the step.
+    All the steps share *minutes*: each runs under ``timeout`` with what is
+    left (killed 30 s after its TERM), and one that would start with less
+    than a minute is skipped, so a slow server can't hold the run past its
+    limit and cost it its exit marker.
     """
     if not _CONTRACT.match(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
@@ -501,10 +523,20 @@ $(tr '\\n' ' ' < "$err" | tail -c 300); skipped" | tee -a "$log"
     discovery_page "could not write {prefix}/ back: $(tr '\\n' ' ' < "$err" | tail -c 300)"
   fi
 """ for local, prefix in DISCOVERY_DIRS)
-    steps = "".join(f"""  poetry run python -m {module} {command} --contract {contract} 2>&1 \\
-    | sed -u 's/^/[{tag}] /' | tee -a "$log"
-  [ "${{PIPESTATUS[0]}}" -eq 0 ] \\
-    || echo "[scheduled] sensor discovery: {module} failed; the rest goes on" | tee -a "$log"
+    steps = "".join(f"""  left=$((until - SECONDS))
+  if [ "$left" -lt {_DISCOVERY_STEP_FLOOR_S} ]; then
+    echo "[scheduled] sensor discovery: out of time; {module} skipped" | tee -a "$log"
+  else
+    timeout -k 30 "$left" poetry run python -m {module} {command} --contract {contract} 2>&1 \\
+      | sed -u 's/^/[{tag}] /' | tee -a "$log"
+    status=${{PIPESTATUS[0]}}
+    if [ "$status" -eq 124 ] || [ "$status" -eq 137 ]; then
+      echo "[scheduled] sensor discovery: {module} ran out of time; the rest goes on" \\
+        | tee -a "$log"
+    elif [ "$status" -ne 0 ]; then
+      echo "[scheduled] sensor discovery: {module} failed; the rest goes on" | tee -a "$log"
+    fi
+  fi
 """ for module, command, tag in DISCOVERY_STEPS)
     unclean = "|".join(re.escape(m) for m in (_CRASHED, _INTERRUPTED, _HOLDING))
     resync = " ".join(_RESYNCED)
@@ -519,7 +551,8 @@ $(tr '\\n' ' ' < "$err" | tail -c 300); skipped" | tee -a "$log"
   fi
 }}
 discover() {{
-  local err="$HOME/.sis-discovery.err" dest f
+  local err="$HOME/.sis-discovery.err" dest f left status
+  local until=$((SECONDS + {minutes * 60}))
   if [ -z "${{ARTIFACTS_BUCKET:-}}" ]; then
     echo "[scheduled] sensor discovery: no ARTIFACTS_BUCKET; skipped" | tee -a "$log"
     return 0
@@ -604,7 +637,8 @@ def runner_script(cfg: RunConfig) -> str:
     start, end = start_marker(cfg.run_id), exit_marker(cfg.run_id)
     fetch = (private_fixture_lines(cfg.contract, end) + history_lines(end)
              + trace_lines(cfg.run_id, cfg.contract))
-    discovery = discovery_lines(cfg.contract, cfg.run_id) if cfg.discovery else ""
+    discovery = (discovery_lines(cfg.contract, cfg.run_id, cfg.discovery_minutes)
+                 if cfg.discovery else "")
     return f"""#!/bin/bash
 # Written by scripts/aws_scheduled_run.py (OMNI-168) for run {cfg.run_id}. No secrets.
 set -o pipefail
@@ -1351,7 +1385,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                      help="what starts a cycle on the box: model-error (a merged model's "
                           "sustained error, OMNI-242) or repeat (build a contract that has "
                           "nothing merged yet)")
-    run.add_argument("--limit-minutes", type=float, default=60)
+    run.add_argument("--discovery-minutes", type=int, default=DEFAULT_DISCOVERY_MINUTES,
+                     help="with --discovery: its whole time after the loop (5 to 120)")
+    run.add_argument("--limit-minutes", type=float, default=60,
+                     help="the run's whole time; with --discovery it must cover the loop "
+                          "and --discovery-minutes")
     run.add_argument("--dry-run", action="store_true",
                      help="print what would be sent to the box; call no AWS API")
     run.add_argument("--box", choices=("stopped", "ephemeral"), default="stopped",
@@ -1379,7 +1417,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                         proposer_model=args.proposer_model,
                         reviewer_provider=args.reviewer_provider,
                         reviewer_model=args.reviewer_model, discovery=args.discovery,
-                        trigger=args.trigger)
+                        discovery_minutes=args.discovery_minutes, trigger=args.trigger)
+        if cfg.discovery and args.limit_minutes < cfg.discovery_minutes + 30:
+            parser.error(f"--limit-minutes {args.limit_minutes:g} leaves the loop less than 30 "
+                         f"minutes before --discovery-minutes {cfg.discovery_minutes}")
         box_vars = BoxVars(run_id=cfg.run_id, region=args.region, name_prefix=args.name,
                            repo_ref=args.repo_ref, allow_branch_ref=args.allow_branch_ref)
         if args.dry_run:

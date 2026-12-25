@@ -240,11 +240,25 @@ def _https(value: object) -> str | None:
 
 
 def new_weeks(entries: Iterable[Entry], researched: Iterable[tuple[str, str]],
-              contract: str) -> list[Entry]:
-    """The unexplained weeks of *contract* not researched yet, largest miss first. Pure."""
+              contract: str, *, min_ratio: float = 1.0,
+              tries: Mapping[tuple[str, str], int] | None = None,
+              max_tries: int | None = None) -> list[Entry]:
+    """The unexplained weeks of *contract* worth a paid search, largest miss first. Pure.
+
+    Not researched yet, serious enough, and fewer than *max_tries* runs that
+    got no usable answer on it. Serious enough: a miss at least *min_ratio*
+    times the week's shock threshold (``discovery.research_min_ratio``), or a
+    week the futility stop named, which is serious by itself (retraining no
+    longer cuts the error) even when each miss is under the bar.
+    """
+    from sis.discovery import FUTILITY
+
     done = set(researched)
+    tried = tries or {}
     return sorted((e for e in entries if e.contract == contract and not e.explained
-                   and (e.contract, e.week) not in done),
+                   and (e.contract, e.week) not in done
+                   and (FUTILITY in e.sources or e.error >= min_ratio * e.threshold)
+                   and (max_tries is None or tried.get((e.contract, e.week), 0) < max_tries)),
                   key=lambda e: (-e.error, e.week))
 
 
@@ -419,25 +433,42 @@ def tool_text(kind: str, body: str) -> str:
 # --- the run ----------------------------------------------------------------
 
 
-def read_researched(path: pathlib.Path = RESEARCHED) -> list[tuple[str, str]]:
+def _ledger(path: pathlib.Path) -> list[dict[str, Any]]:
     if not path.exists():
         return []
-    out = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            row = json.loads(line)
-            out.append((str(row["contract"]), str(row["week"])))
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()]
+
+
+def read_researched(path: pathlib.Path = RESEARCHED) -> list[tuple[str, str]]:
+    """The (contract, week) pairs a run answered: never researched again."""
+    return [(str(row["contract"]), str(row["week"])) for row in _ledger(path)
+            if not row.get("tried")]
+
+
+def read_tries(path: pathlib.Path = RESEARCHED) -> dict[tuple[str, str], int]:
+    """How many paid runs got no usable answer on each (contract, week)."""
+    out: dict[tuple[str, str], int] = {}
+    for row in _ledger(path):
+        if row.get("tried"):
+            key = (str(row["contract"]), str(row["week"]))
+            out[key] = out.get(key, 0) + 1
     return out
 
 
 def mark_researched(entries: Sequence[Entry], path: pathlib.Path = RESEARCHED,
-                    proposal: str | None = None) -> None:
+                    proposal: str | None = None, *, tried: bool = False) -> None:
+    """Record *entries* as answered, or with *tried* as one failed paid attempt."""
     path.parent.mkdir(parents=True, exist_ok=True)
     stamp = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
     with path.open("a", encoding="utf-8") as fh:
         for e in entries:
-            fh.write(json.dumps({"contract": e.contract, "week": e.week, "at": stamp,
-                                 "proposal": proposal}, sort_keys=True) + "\n")
+            row: dict[str, Any] = {"contract": e.contract, "week": e.week, "at": stamp}
+            if tried:
+                row["tried"] = True
+            else:
+                row["proposal"] = proposal
+            fh.write(json.dumps(row, sort_keys=True) + "\n")
 
 
 def converse(client: llm.ToolLLMClient, model: str, problem: str, web: WebResearch,
@@ -637,9 +668,13 @@ def run(contract_name: str, *, web: WebResearch, tracker: ProposalTracker,
                               "under the hard cap, so nothing is researched")
     cfg = brakes.ceo_config_from_env()
     with run_lock.acquire():
-        weeks = new_weeks(discovery.read(worklist), read_researched(researched), contract_name)
+        weeks = new_weeks(discovery.read(worklist), read_researched(researched), contract_name,
+                          min_ratio=float(config.get("discovery.research_min_ratio")),
+                          tries=read_tries(researched),
+                          max_tries=int(config.get("discovery.research_max_tries")))
         if not weeks:
-            return Outcome(note="no new unexplained weeks: nothing researched, nothing spent")
+            return Outcome(note="no new unexplained week serious enough: nothing researched, "
+                                "nothing spent")
         saved = store.load_state("ceo")
         reserved = brakes.reserve_saved(saved, limits.spend_usd, cfg)
         if reserved is None or not store.save_state("ceo", reserved):
@@ -647,23 +682,40 @@ def run(contract_name: str, *, web: WebResearch, tracker: ProposalTracker,
                 f"the research budget ${limits.spend_usd:.2f} does not fit under the hard "
                 "spend cap (or the breaker is open): nothing was spent")
         outcome = Outcome()
+        answered = False
         try:
             research(contract_name, spec.training.target, weeks, inputs=inputs,
                      licensed=licensed, client=client, web=web, tracker=tracker,
                      project=project or str(config.get("discovery.proposal_project")),
                      limits=limits, outcome=outcome)
+            answered = bool(outcome.candidates) or outcome.filed is not None
         finally:
             # What was spent replaces the reservation, whatever happened; a
             # call lost mid-flight was charged its worst case by the client.
             current = store.load_state("ceo") or reserved
             store.save_state("ceo", brakes.charge_saved(current, outcome.spent_usd, cfg))
-        # A run that ended without a usable answer (stopped on budget, nothing
-        # parsed) leaves its weeks for a later run to try again.
-        if outcome.candidates or outcome.filed is not None:
+            # A run without a usable answer (stopped on budget, nothing parsed,
+            # or it raised) leaves its weeks open, but counts as a try: after
+            # discovery.research_max_tries, a week is not paid for again.
+            if not answered and outcome.spent_usd > 0:
+                mark_researched(weeks, researched, tried=True)
+        if answered:
             mark_researched(weeks, researched, outcome.filed.key if outcome.filed else None)
         else:
-            outcome.log.append("no usable answer: the weeks stay open for a later run")
+            outcome.log.append("no usable answer: the weeks stay open, and this counts as "
+                               "a try")
     return dataclasses.replace(outcome, researched_weeks=tuple(e.week for e in weeks))
+
+
+def _exit_on_sigterm() -> None:
+    """SIGTERM (the runner's ``timeout``) as SystemExit, so ``finally`` still
+    charges the spend and records the try instead of the process just dying."""
+    import signal
+
+    def _stop(signum: int, frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, _stop)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -673,6 +725,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd = sub.add_parser("run", help="research the new unexplained weeks and file a proposal")
     cmd.add_argument("--contract", required=True)
     args = parser.parse_args(argv)
+    _exit_on_sigterm()
 
     from sis.adapters import InMemoryTelemetry
     from sis.adapters_real import AnthropicWebSearch, make_proposal_tracker
