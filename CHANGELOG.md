@@ -13,6 +13,22 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+## v0.12.0 — 2026-12-25
+
+First Phase C release (epic OMNI-311), cut before the 2026-12-25 AWS run.
+New: stochastic contracts are judged on CRPS, calibration and shock-weighted
+weeks (OMNI-314, 315, 320), and the first one, `ca_price_wholesale_dist`
+(OMNI-316), can be built and judged on the weekly AWS run (OMNI-341,
+OMNI-344). Sensor discovery (OMNI-321) has a worklist, a web researcher, a
+scout, text flags and an adoption step (OMNI-322..326); discovery on the AWS
+run is off by default, and adopting a series still needs a human by default.
+The default Anthropic model is Claude Opus 5.6 (OMNI-343), with a larger
+token limit for text signals to match (OMNI-345). The scheduled run's AWS
+keys can be locked to two fixed documents (OMNI-249), which changes nothing
+until the base stack is applied and the runner policy swapped. Also: the
+post-v0.11.0 review's fixes (OMNI-288..309) and `docs/CONFIG.md`, a reference
+for every setting (OMNI-339).
+
 - OMNI-345: raise `discovery.text_output_limit` from 1000 to 8000 so
   `claude-opus-5-6`'s always-on thinking does not truncate text-signal JSON
   extractions (matches `review.MAX_TOKENS` and `discovery.research_turn_limit`).
