@@ -1585,6 +1585,56 @@ def test_discovery_is_skipped_on_a_release_without_it(tmp_path: pathlib.Path) ->
     assert "not in this release; skipped" in log and "sis.research run" not in calls
 
 
+# --- a Phase C contract on the box ---------------------------------------------
+
+def test_the_distributional_contract_fetches_the_weeks_it_is_judged_on(
+        tmp_path: pathlib.Path) -> None:
+    # ca_price_wholesale_dist reads ca_price_wholesale's private index: the box
+    # must fetch and check those weeks, or every cycle fails in the backtest.
+    home = _box(tmp_path, uploaded=_EPISODES, indexed=_EPISODES)
+    code, log, calls = _run_box(tmp_path, home, contract="ca_price_wholesale_dist")
+    assert code == 0, log
+    assert ("aws s3 sync s3://the-bucket/specs/ca_price_wholesale/private/ "
+            "specs/ca_price_wholesale/private/") in calls
+    assert "2 episode(s) fetched and checked against private.json" in log
+    assert "main.py --contract ca_price_wholesale_dist" in calls
+
+
+def test_the_private_spec_table_matches_the_contracts() -> None:
+    # The driver imports no engine code, so its table is written out; each
+    # contract that reads a private index from another contract's folder is in it.
+    from sis.contract import REGISTERED_CONTRACTS, FeatureContract
+
+    for spec in REGISTERED_CONTRACTS:
+        if not isinstance(spec, FeatureContract) or not spec.backtests:
+            continue
+        folders = {pathlib.PurePosixPath(bt.fixture).parts[1] for bt in spec.backtests}
+        if folders == {spec.name}:
+            assert spec.name not in sr.PRIVATE_SPEC
+        else:
+            assert folders == {sr.PRIVATE_SPEC[spec.name]}, spec.name
+
+
+def test_a_first_build_runs_without_the_model_error_trigger() -> None:
+    # Nothing is merged for a new contract, so the model-error trigger would
+    # start nothing; --trigger repeat builds it, bounded by the cycles and brakes.
+    built = sr.runner_script(_cfg(contract="ca_price_wholesale_dist", trigger="repeat"))
+    assert "--loop --loop-max-cycles 10 --loop-trigger repeat 2>&1" in built
+    assert "model-error" not in built.split("main.py", 1)[1].split("\n", 1)[0]
+    watched = sr.runner_script(_cfg(contract="ca_price_wholesale_dist"))
+    assert "--loop-trigger model-error --loop-stop-when-idle true" in watched
+    with pytest.raises(ValueError, match="trigger"):
+        _cfg(trigger="always")
+
+
+def test_the_trigger_flag_reaches_the_box(capsys: pytest.CaptureFixture[str]) -> None:
+    assert sr.main(["run", "--contract", "ca_price_wholesale_dist", "--trigger", "repeat",
+                    "--dry-run"]) == 0
+    assert "--loop-trigger repeat" in capsys.readouterr().out
+    with pytest.raises(SystemExit):
+        sr.main(["run", "--contract", "roman", "--trigger", "always", "--dry-run"])
+
+
 def test_each_discovery_step_runs_under_the_time_left() -> None:
     script = sr.runner_script(_cfg(discovery=True, discovery_minutes=20))
     assert "local until=$((SECONDS + 1200))" in script

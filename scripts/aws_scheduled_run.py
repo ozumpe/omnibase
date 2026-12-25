@@ -29,6 +29,7 @@ Merging the loop's PR and the base stack's ``tofu apply`` stay human.
 
 Usage:
     python scripts/aws_scheduled_run.py run --contract roman --box ephemeral
+    python scripts/aws_scheduled_run.py run --contract X --box ephemeral --trigger repeat
     python scripts/aws_scheduled_run.py run --contract roman            # a stopped box
     python scripts/aws_scheduled_run.py run --contract sum_of_divisors --dry-run
     python scripts/aws_scheduled_run.py status
@@ -90,6 +91,15 @@ _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")
 LLM_KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY",
                "openai": "OPENAI_API_KEY"}
 
+# A contract judged on another contract's private weeks, by the folder that
+# holds them: sis.contract's index paths, written out (the driver imports no
+# engine code); a test holds the two equal.
+PRIVATE_SPEC = {"ca_price_wholesale_dist": "ca_price_wholesale"}
+# What starts a cycle on the box (main.py --loop-trigger). model-error watches
+# a merged model's scored errors (OMNI-242); repeat builds one that has
+# nothing merged yet, such as a new contract's first build.
+TRIGGERS = ("model-error", "repeat")
+
 # SSM keeps 24,000 characters of a command's output; stay under it: the
 # status lines (at most 300 characters each) and the tail together.
 _TAIL_BYTES = 20_000
@@ -134,6 +144,8 @@ class RunConfig:
     # never longer than discovery_minutes in all.
     discovery: bool = False
     discovery_minutes: int = DEFAULT_DISCOVERY_MINUTES
+    # What starts a cycle (TRIGGERS).
+    trigger: str = "model-error"
 
     @property
     def providers(self) -> tuple[str, ...]:
@@ -156,6 +168,8 @@ class RunConfig:
             raise ValueError(f"secret id {self.secret_id!r} is not a Secrets Manager name")
         if not 5 <= self.discovery_minutes <= 120:
             raise ValueError("discovery_minutes must be between 5 and 120")
+        if self.trigger not in TRIGGERS:
+            raise ValueError(f"trigger {self.trigger!r} is not one of {', '.join(TRIGGERS)}")
         if not 1 <= self.max_cycles <= 100:
             raise ValueError("max_cycles must be between 1 and 100")
         if not 0 < self.budget_usd <= 10:
@@ -202,11 +216,12 @@ def private_fixture_lines(contract: str, end: str) -> str:
     synced from the bucket and each is checked against its sha256 in the index
     before anything is spent; a failure ends the run with *end*. The messages
     name files and digests only, never a value from them. A contract with no
-    private index does nothing here.
+    private index does nothing here. A contract judged on another's weeks
+    (:data:`PRIVATE_SPEC`) fetches that one's.
     """
     if not _CONTRACT.match(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
-    spec = f"specs/{contract}"
+    spec = f"specs/{PRIVATE_SPEC.get(contract, contract)}"
     digests = ('.episodes[] | "\\(.fixture_sha256)  \\(.fixture)", '
                '"\\(.expect_sha256)  \\(.expect)"')
     return f"""if [ -f {spec}/private.json ]; then
@@ -610,9 +625,15 @@ def runner_script(cfg: RunConfig) -> str:
     if cfg.breaker_threshold is not None:
         flags += f" --brakes-breaker-threshold {cfg.breaker_threshold}"
     flags += f" --loop --loop-max-cycles {cfg.max_cycles}"
-    # Phase B on the box (OMNI-242): a cycle starts only on a sustained model
-    # error, and the run ends at the first tick that starts nothing.
-    flags += " --loop-trigger model-error --loop-stop-when-idle true"
+    if cfg.trigger == "model-error":
+        # Phase B on the box (OMNI-242): a cycle starts only on a sustained model
+        # error, and the run ends at the first tick that starts nothing.
+        flags += " --loop-trigger model-error --loop-stop-when-idle true"
+    else:
+        # A first build: nothing is merged, so there are no errors to watch.
+        # The loop builds until a step passes every gate (its PR then holds
+        # the run), the breaker trips or the max cycles run out.
+        flags += " --loop-trigger repeat"
     start, end = start_marker(cfg.run_id), exit_marker(cfg.run_id)
     fetch = (private_fixture_lines(cfg.contract, end) + history_lines(end)
              + trace_lines(cfg.run_id, cfg.contract))
@@ -1360,6 +1381,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--discovery", action="store_true",
                      help="after the loop, run sensor discovery (OMNI-321) with what the "
                           "budget has left")
+    run.add_argument("--trigger", choices=TRIGGERS, default="model-error",
+                     help="what starts a cycle on the box: model-error (a merged model's "
+                          "sustained error, OMNI-242) or repeat (build a contract that has "
+                          "nothing merged yet)")
     run.add_argument("--discovery-minutes", type=int, default=DEFAULT_DISCOVERY_MINUTES,
                      help="with --discovery: its whole time after the loop (5 to 120)")
     run.add_argument("--limit-minutes", type=float, default=60,
@@ -1392,7 +1417,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                         proposer_model=args.proposer_model,
                         reviewer_provider=args.reviewer_provider,
                         reviewer_model=args.reviewer_model, discovery=args.discovery,
-                        discovery_minutes=args.discovery_minutes)
+                        discovery_minutes=args.discovery_minutes, trigger=args.trigger)
         if cfg.discovery and args.limit_minutes < cfg.discovery_minutes + 30:
             parser.error(f"--limit-minutes {args.limit_minutes:g} leaves the loop less than 30 "
                          f"minutes before --discovery-minutes {cfg.discovery_minutes}")
