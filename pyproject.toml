@@ -12,7 +12,7 @@
 
 [project]
 name = "self-improving-server"
-version = "0.11.0"
+version = "0.12.0"
 description = "A self-improving server on a Ray actor hierarchy that generates, validates, and safely deploys its own code."
 authors = [{ name = "Olaf Zumpe" }]
 license = "Apache-2.0"

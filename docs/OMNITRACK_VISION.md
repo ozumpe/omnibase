@@ -1,7 +1,7 @@
 # From Class 2 to omnitrack — building a digital twin with omnibase
 
-**Status (v0.11.0).** Phases A and B (§4) are done; the hardening cycle
-(OMNI-233) runs before Phase C starts.
+**Status (v0.12.0).** Phases A and B (§4) are done; Phase C is under way with
+its first stochastic contract, `ca_price_wholesale_dist` (OMNI-316).
 
 - **E1 is built:** the `Clock` port, `Sensor`/`SimSensor`, the sanitising door,
   EIA capture and replay, fixtures with their replay order, seeded scenarios,

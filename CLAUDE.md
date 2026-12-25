@@ -108,9 +108,9 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - Planning lives in Jira project `OMNI` (cloudId `760ca470-0091-4601-9704-a56633b5e9b6`), the source of truth for what to work on next. `TES` is the loop's own scratch project. Confluence space SD mirrors the docs.
 
 ## Current status
-Latest release: **v0.11.0** (2026-12-17); the AWS box runs the latest tag, not
+Latest release: **v0.12.0** (2026-12-25); the AWS box runs the latest tag, not
 `develop`. Next work is in Jira; defects in `docs/KNOWN_ISSUES.md`.
-- omnitrack Phases A and B are done; `ca_price_wholesale` (OMNI-163) is the first gated contract. The Phase B demo is `scripts/phase_b_demo.py`.
+- omnitrack Phases A and B are done; Phase C is under way with `ca_price_wholesale_dist` (OMNI-316), the first stochastic contract.
 
 Two traps worth knowing before writing similar code:
 - Anti-gaming is only as strong as the input distribution.
