@@ -346,6 +346,9 @@ class Predictor:
     origin: str                # "merged" (the VCS base branch), "local" (this checkout), "stub"
     # When each week is asked: the contract's (OMNI-239).
     ask_after: datetime.timedelta = datetime.timedelta(0)
+    # A stochastic contract's draws per week (Phase C); its median is scored.
+    # 0: a deterministic predictor, asked once.
+    samples: int = 0
 
     @property
     def version(self) -> str:
@@ -353,10 +356,22 @@ class Predictor:
 
 
 def forecasters() -> tuple[FeatureContract, ...]:
-    """The forecasting contracts whose predictor can be scored, persistence first."""
-    from sis.contract import CA_PRICE_PERSISTENCE, CA_PRICE_WHOLESALE
+    """The forecasting contracts whose predictor can be scored, persistence first.
 
-    return (CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()))
+    The twin (``ca_price_wholesale``) comes before its distributional sibling
+    (``ca_price_wholesale_dist``, Phase C), so it stays the default.
+    """
+    from sis.contract import CA_PRICE_PERSISTENCE, CA_PRICE_WHOLESALE, CA_PRICE_WHOLESALE_DIST
+
+    return (CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()),
+            *((CA_PRICE_WHOLESALE_DIST,) if CA_PRICE_WHOLESALE_DIST else ()))
+
+
+def samples(contract: FeatureContract) -> int:
+    """How many draws a week of *contract*'s predictor is asked: 0 if deterministic. Pure."""
+    from sis.contract import Determinism
+
+    return contract.sampled_runs if contract.determinism is Determinism.STOCHASTIC else 0
 
 
 def forecast_contract(name: str | None,
@@ -385,7 +400,7 @@ def resolve(contract: FeatureContract, *, merged: str, root: pathlib.Path) -> Pr
     """
     def made(source: str, origin: str) -> Predictor:
         return Predictor(contract=contract.name, entry=contract.entry, source=source,
-                         origin=origin, ask_after=contract.ask_after)
+                         origin=origin, ask_after=contract.ask_after, samples=samples(contract))
 
     if merged.strip():
         return made(merged, "merged")
@@ -459,7 +474,8 @@ def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor
     units = {r.unit for r in readings if r.series == target}
 
     def ask(asked: Sequence[Question]) -> list[Any]:
-        return ask_in_sandbox(source, predictor.entry, asked, timeout_s=timeout_s)
+        return ask_in_sandbox(source, predictor.entry, asked, timeout_s=timeout_s,
+                              samples=predictor.samples)
 
     return score_new(readings, absent, source=source, ask=ask, store=store,
                      capture=last_capture(lines), target=target, unit=", ".join(sorted(units)),
@@ -469,5 +485,5 @@ def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor
 
 __all__ = ["FIRST_WEEKS", "Plan", "Predictor", "Scored", "actual_known_at", "as_steps",
            "base_reader", "default_since", "forecast_contract", "forecasters", "last_capture",
-           "latest", "live_predictor", "plan", "resolve", "rows", "score_new", "score_trace",
-           "version"]
+           "latest", "live_predictor", "plan", "resolve", "rows", "samples", "score_new",
+           "score_trace", "version"]

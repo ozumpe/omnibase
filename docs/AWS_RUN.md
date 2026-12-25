@@ -25,7 +25,7 @@ This document has four parts:
 |---|---|
 | Code | release tag **`v0.11.0`** (`var.repo_ref`), never a branch — see [Which code runs](#which-code-runs) |
 | Box | one `m7i.xlarge`, `us-east-1`, **no inbound ports**; shell via SSM only |
-| Contract | Class 1, one with room left: `sort` and `sum_of_divisors` have both converged, so re-seed a naive one on `ozumpe/testrun`'s `develop` first ([Before every run](#before-every-run-a-target-with-room-left)). Or Class 2: `roman` (built from its spec, no re-seed) or `ca_price_wholesale`, which the weekly scheduled run uses (its private episodes must be in the artifacts bucket) |
+| Contract | Class 1, one with room left: `sort` and `sum_of_divisors` have both converged, so re-seed a naive one on `ozumpe/testrun`'s `develop` first ([Before every run](#before-every-run-a-target-with-room-left)). Or Class 2: `roman` (built from its spec, no re-seed), `ca_price_wholesale`, or its Phase C sibling `ca_price_wholesale_dist`, judged on the same private episodes (they must be in the artifacts bucket) |
 | Where artifacts land | Jira `TES`, GitHub `ozumpe/testrun` (PRs against `develop`) |
 | Spend brakes | `SIS_BUDGET_USD=2.50` in the loop; an AWS Budget alarm (default $25/month) on the account |
 | Cost | about $0.20 an hour while the instance runs |
@@ -290,7 +290,8 @@ aws s3 sync "s3://$ARTIFACTS_BUCKET/$d/private/" "$d/private/" --only-show-error
 ```
 
 A scheduled run does this itself, and ends before any spend if it fails
-(OMNI-177).
+(OMNI-177). `ca_price_wholesale_dist` is judged on these same episodes, so its
+run fetches `specs/ca_price_wholesale/private/` (OMNI-341).
 
 The holdout budget (OMNI-207) counts judgements across runs from the episodic
 logs, so fetch the earlier runs' logs too, or a fresh box counts from zero
@@ -635,7 +636,8 @@ OMNI-82), then
 --loop-stop-when-idle true` (OMNI-242: a cycle starts only on a sustained
 model error, and the loop stops at the first tick that starts nothing, so a
 week without a breach runs no cycle, and its `[loop] model-error` lines say
-why), teed to `runtime/loop.log` between a
+why; `--trigger repeat` runs `--loop-trigger repeat` instead, for a contract
+with nothing merged yet, whose first build no error can start, OMNI-341), teed to `runtime/loop.log` between a
 `[scheduled] <run id> start` and `exit` line. It reads this run's part of the
 log every minute, presses Ctrl-C in the pane once when the loop holds for a PR
 (it would only wait for you) or after `--limit-minutes` (60), gives the loop 15
