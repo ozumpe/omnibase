@@ -165,16 +165,19 @@ def counts(event: EpisodicEvent, judged: AbstractSet[str]) -> bool:
 
 
 def _tally(events: Iterable[EpisodicEvent], contract: str, digest: str,
-           count_repeats: bool = False) -> tuple[int, frozenset[str]]:
+           count_repeats: bool = False, carried: AbstractSet[str] = frozenset()
+           ) -> tuple[int, frozenset[str]]:
     """The count :func:`spent` returns, and the candidates it counted. Pure.
 
     With *count_repeats*, every judgement counts, a repeat included, and no
-    candidate is remembered."""
+    candidate is remembered. Judgements on a fixture in *carried* (the same
+    held-out weeks before a column was added, OMNI-325) count too."""
+    digests = {digest, *carried}
     seen: set[str] = set()
     judged: set[str] = set()
     count = 0
     for event in events:
-        if (event.contract != contract or event.holdout_digest != digest
+        if (event.contract != contract or event.holdout_digest not in digests
                 or event.cycle_id in seen):
             continue
         seen.add(event.cycle_id)
@@ -241,18 +244,41 @@ class Budget:
 def budget(
     contract: str, backtests: Sequence[Backtest], declared: int | None, default: int,
     events: Iterable[EpisodicEvent], read: Callable[[str], bytes] | None = None,
-    count_repeats: bool = False,
+    count_repeats: bool = False, carried: AbstractSet[str] | None = None,
 ) -> Budget | None:
     """*contract*'s holdout budget, or None when it has no held-out episodes.
 
     *count_repeats* is the contract's ``holdout_count_repeats``, else
-    ``brakes.holdout_count_repeats``: see :func:`counts_repeats`."""
+    ``brakes.holdout_count_repeats``: see :func:`counts_repeats`. *carried*
+    are the earlier fixtures on the same weeks (:func:`carried_digests`, read
+    from the repo when None)."""
     digest = fixture_digest(backtests, read)
     if digest is None:
         return None
     limit = declared if declared is not None else default
-    used, judged = _tally(events, contract, digest, count_repeats)
+    lineage = carried_digests(contract) if carried is None else frozenset(carried)
+    used, judged = _tally(events, contract, digest, count_repeats, lineage)
     return Budget(contract, digest, limit, used, judged, count_repeats)
+
+
+def carried_digests(contract: str, read: Callable[[str], bytes] | None = None
+                    ) -> frozenset[str]:
+    """The earlier fixtures whose judgements *contract*'s current one inherits:
+    ``specs/<contract>/holdout_lineage.json`` (OMNI-325), written when a column
+    was added on the same held-out weeks. None listed: none. A malformed file
+    raises: it is human-written, and guessing could hand back judgements.
+
+    Listing a digest can only use up judgements, never return any, so the
+    file is safe in one direction; ``specs/`` is FORBIDDEN in the other.
+    """
+    from sis.fixture_columns import LINEAGE_FILE, read_lineage
+
+    reader = read or _read_repo_file
+    try:
+        text = reader(f"specs/{contract}/{LINEAGE_FILE}")
+    except (OSError, KeyError):
+        return frozenset()
+    return read_lineage(text.decode("utf-8"))
 
 
 def counts_repeats(declared: bool | None, default: bool) -> bool:

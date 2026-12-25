@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-325 (sensor adoption, story 1): `sis/fixture_columns.py` (FORBIDDEN)
+  adds one input series to a held-out fixture, as known by each episode, and
+  refuses any other difference; `specs/<contract>/holdout_lineage.json` lets
+  the new fixture inherit the old one's used holdout judgements.
+
 - OMNI-321: `scripts/aws_scheduled_run.py run --discovery` runs the worklist,
   research, text signals and the scout after a clean loop exit, keeping their
   state in the bucket under `discovery/` (the base stack must be re-applied

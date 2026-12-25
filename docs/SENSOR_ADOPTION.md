@@ -1,4 +1,8 @@
-# Sensor adoption (OMNI-325): design, not built
+# Sensor adoption (OMNI-325): design, being built
+
+Built so far: story 1's column step and check (`sis/fixture_columns.py`,
+FORBIDDEN) and the budget carried over through
+`specs/<contract>/holdout_lineage.json` (`sis/holdout.py`).
 
 Sensor discovery 4. Steps 1 to 3 and 5 (OMNI-322, 323, 324, 326) find weeks
 the twin can't explain, propose sources, check their licences, capture them

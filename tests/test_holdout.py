@@ -428,3 +428,30 @@ def test_the_loop_stops_after_a_refused_cycle_rather_than_polling_into_it() -> N
     line = stop_summary(None, 1, max_cycles=10, interrupted=True, trip_reason=None,
                         spent_usd=0.0, budget_usd=1.0, converged_note=note)
     assert "holdout budget" in line and "interrupted" not in line
+
+
+# --- a column added on the same weeks carries the budget over (OMNI-325) ------
+
+
+def test_a_column_change_carries_the_judgements_over() -> None:
+    old = (_private("w1"),)
+    new = (_private("w1", fixture="c" * 64),)
+    before = holdout.fixture_digest(old, _never)
+    after = holdout.fixture_digest(new, _never)
+    assert before != after
+    events = [_event(str(n), reason=_FAIL, digest=before) for n in range(3)]
+    fresh = holdout.budget("k", new, 5, 50, events, _never, carried=frozenset())
+    assert fresh is not None and fresh.used == 0
+    carried = holdout.budget("k", new, 5, 50, events, _never, carried={before})
+    assert carried is not None and carried.used == 3 and carried.remaining == 2
+
+
+def test_the_lineage_file_is_read_from_the_contract_and_must_be_well_formed() -> None:
+    from sis import fixture_columns
+
+    text = fixture_columns.lineage_after(A, [B]).encode()
+    assert holdout.carried_digests("x", lambda path: text) == {A, B}
+    assert holdout.carried_digests("x", lambda path: (_ for _ in ()).throw(OSError())) \
+        == frozenset()
+    with pytest.raises(ValueError):
+        holdout.carried_digests("x", lambda path: b'{"schema": 1, "digests": ["short"]}')
