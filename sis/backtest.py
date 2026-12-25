@@ -976,16 +976,21 @@ def build_script(
             inc.close()
         gain_unsure = False
         if inc is not None and scored:
-            if not cand_error < sum(inc_errors):
-                # The model it would replace does as well or better on the same
-                # held-out weeks; neither error is said (M31).
-                print("NOGAIN", json.dumps({{"episodes": scored}}))
-                sys.exit({EXIT_NO_GAIN})
-            if skill["confidence"] is not None:
-                # Lower on average: confirmed like the baseline's margin (OMNI-216).
+            if skill["confidence"] is None:
+                if not cand_error < sum(inc_errors):
+                    # The model it would replace does as well or better on the same
+                    # held-out weeks; neither error is said (M31).
+                    print("NOGAIN", json.dumps({{"episodes": scored}}))
+                    sys.exit({EXIT_NO_GAIN})
+            else:
+                # Confirmed like the baseline's margin (OMNI-216).
                 gain = stats.paired_comparison(cand_errors, inc_errors, margin=0.0,
                                                confidence=skill["confidence"])
-                gain_unsure = gain.verdict is not stats.ComparisonVerdict.ACCEPT
+                if gain.verdict is stats.ComparisonVerdict.INCONCLUSIVE:
+                    gain_unsure = True
+                elif gain.verdict is not stats.ComparisonVerdict.ACCEPT:
+                    print("NOGAIN", json.dumps({{"episodes": scored}}))
+                    sys.exit({EXIT_NO_GAIN})
         if inconclusive:
             _no_skill({{"verdict": "inconclusive"}})
         if gain_unsure:

@@ -651,6 +651,7 @@ class SWE(Role):
         attempt it needs no plan. None while a feature is in progress or
         planned, or for a Class-1 contract.
         """
+        self._standing = None
         spec = self._contract(contract_name)
         if (not isinstance(spec, contract.FeatureContract)
                 or ray.get(self._sm.feature.remote(spec.name)) is not None

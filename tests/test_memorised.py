@@ -197,7 +197,7 @@ def test_no_sandboxed_program_can_open_a_connection(
     from sis.sandbox_worker import SandboxWorker
 
     skip_without_docker()
-    if CA_PRICE_WHOLESALE is None:
+    if path == "workbench" and CA_PRICE_WHOLESALE is None:
         pytest.skip("ca_price_wholesale is not declared in this checkout")
     monkeypatch.setenv("SIS_SANDBOX", "docker")
     config.reset_config_cache()
@@ -212,6 +212,7 @@ def test_no_sandboxed_program_can_open_a_connection(
             env = gauntlet._sandbox_env(home=str(scratch), pythonpath=str(exam))
             said = gauntlet._run([gauntlet._PY, "-c", script], str(exam), env).stdout.strip()
         else:
+            assert CA_PRICE_WHOLESALE is not None
             code, said = workbench.run(script, CA_PRICE_WHOLESALE, timeout=60)
             assert code == 0, said
             said = said.strip()
