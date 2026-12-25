@@ -39,6 +39,13 @@ def _runtime(tmp_path: Path) -> Path:
     return runtime
 
 
+def test_every_prompt_and_answer_syncs_with_the_run(tmp_path: Path) -> None:
+    # OMNI-346: appended to like the episodic log, so run.json slices it too.
+    (tmp_path / "llm_calls.jsonl").write_text("{}\n")
+    assert [p.name for p in artifact_sync.files_to_sync(tmp_path)] == ["llm_calls.jsonl"]
+    assert artifact_sync._appended(tmp_path) == {"llm_calls.jsonl": 3}
+
+
 def test_a_run_prefix_is_the_layout_the_runbook_uses() -> None:
     stamp = datetime.datetime(2026, 9, 29, 20, 28, 51, tzinfo=datetime.UTC)
     assert artifact_sync.run_prefix(stamp) == "runs/20260929-2028/"

@@ -487,8 +487,9 @@ DISCOVERY_STEPS = (("sis.discovery", "worklist", "worklist"),
                    ("sis.research", "run", "research"),
                    ("sis.text_signals", "run", "text"),
                    ("sis.scout", "run", "scout"))
-# What discovery adds to after the loop's last sync: the log and the spend.
-_RESYNCED = ("loop.log", "episodic.jsonl", "episodic_state.json")
+# What discovery adds to after the loop's last sync: the log, the spend and its
+# own model calls.
+_RESYNCED = ("loop.log", "episodic.jsonl", "episodic_state.json", "llm_calls.jsonl")
 
 
 def discovery_lines(contract: str, run_id: str,

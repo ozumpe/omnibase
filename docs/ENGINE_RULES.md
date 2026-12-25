@@ -172,6 +172,14 @@ touch the code a rule is about. History (what changed when) belongs in
   carries the reason.
 - Control loop: monitor → budget/goal gate → propose Python on a branch → validation
   gauntlet → canary → promote/rollback → log → circuit breaker.
+- **Every prompt and answer is kept** (OMNI-346, `sis/llm_log.py`): each call
+  through `get_llm_client`, whatever the provider or role, appends a row to
+  `runtime/llm_calls.jsonl`, which syncs to the run's private S3 folder.
+  Credentials are stripped before writing, a row that cannot be written warns
+  and never fails the call, and the file is gitignored: it never goes public.
+  A conversation's row holds only the messages new since its last one
+  (`messages_from`). The search API's own request is not a row; its query and
+  hits are in the researcher's conversation.
 - **LLM providers** (OMNI-275): any model from any provider that has an
   adapter. The port is `sis/llm.py`: `LLMClient` (`complete`, `check`) and,
   for the workbench, `ToolLLMClient` (`converse`, `count_input`). Messages and
@@ -697,7 +705,8 @@ touch the code a rule is about. History (what changed when) belongs in
     holds the state, `sis/roles.py`, stays STRICT, and the thresholds are
     `brakes.*` keys, `forbidden_` in the operator UI, so only a human edits
     them, by hand, env or CLI), the LLM boundary (`sis/llm.py`, OMNI-275:
-    billing of lost calls, keys, transport, the reviewer's client),
+    billing of lost calls, keys, transport, the reviewer's client; and
+    `sis/llm_log.py`, OMNI-346: what is stripped from the record of its calls),
     settings/secrets, **the configuration
     (`sis/config.py` + `config.yml`, OMNI-27)**, the adapters,
     what a Serve replica runs and with which environment (`sis/serve_cloud.py`,

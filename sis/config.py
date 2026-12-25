@@ -331,10 +331,10 @@ SCHEMA: tuple[Key, ...] = (
     # the same reason as the pager: it decides where the audit trail lands.
     Key("adapters", "artifacts_bucket", ConfigTier.FORBIDDEN, Kind.OPT_STR, None,
         "SIS_ARTIFACTS_BUCKET",
-        "S3 bucket that receives the episodic log, the operator audit and the "
-        "console log under runs/<start time>/, while the loop runs and when it "
-        "stops. Unset: nothing is synced and nothing fails; the box's user_data "
-        "sets it."),
+        "S3 bucket that receives the episodic log, the operator audit, the "
+        "console log and every LLM prompt and answer under runs/<start time>/, "
+        "while the loop runs and when it stops. Unset: nothing is synced and "
+        "nothing fails; the box's user_data sets it."),
     # Where the Gemini and OpenAI-compatible providers are reached (OMNI-275).
     # Forbidden: they decide where the prompts, and the key, are sent.
     Key("adapters", "gemini_base_url", ConfigTier.FORBIDDEN, Kind.STR,
@@ -478,8 +478,8 @@ SCHEMA: tuple[Key, ...] = (
         "reset (OMNI-138)."),
     Key("loop", "artifact_sync_every", ConfigTier.SOFT, Kind.INT, 1,
         "SIS_LOOP_ARTIFACT_SYNC_EVERY",
-        "Cycles between syncs of the run's episodic log, audit and console log to "
-        "adapters.artifacts_bucket; a killed process or a replaced box loses at "
+        "Cycles between syncs of the run's episodic log, audit, console log and LLM "
+        "calls to adapters.artifacts_bucket; a killed process or a replaced box loses at "
         "most this many. 0 syncs only when the loop stops (OMNI-140)."),
 
     Key("loop", "stop_when_idle", ConfigTier.SOFT, Kind.BOOL, False,

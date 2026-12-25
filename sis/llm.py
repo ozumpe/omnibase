@@ -28,7 +28,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol, runtime_checkable
 
-from sis import config
+from sis import config, llm_log
 
 DEFAULT_PROVIDER = "anthropic"
 DEFAULT_ANTHROPIC_MODEL = "claude-opus-5-6"
@@ -937,7 +937,10 @@ def role_choice(role: str = "proposer") -> tuple[str, str | None]:
 
 def get_llm_client(provider: str | None = None, model: str | None = None, *,
                    role: str = "proposer") -> LLMClient:
-    """The LLM client configured for *role* (``<role>.llm_provider`` / ``<role>.llm_model``)."""
+    """The LLM client configured for *role* (``<role>.llm_provider`` / ``<role>.llm_model``).
+
+    Its calls are recorded, prompt and answer (:mod:`sis.llm_log`, OMNI-346).
+    """
     chosen_provider, chosen_model = role_choice(role)
     name = (provider or chosen_provider).lower()
     factory = _PROVIDERS.get(name)
@@ -945,7 +948,8 @@ def get_llm_client(provider: str | None = None, model: str | None = None, *,
         known = ", ".join(sorted(_PROVIDERS))
         env = "SIS_LLM_PROVIDER" if role == "proposer" else f"SIS_{role.upper()}_LLM_PROVIDER"
         raise ValueError(f"Unknown {role}.llm_provider={name!r} ({env}; known: {known})")
-    return factory(model or (chosen_model if name == chosen_provider else None))
+    client = factory(model or (chosen_model if name == chosen_provider else None))
+    return llm_log.recorded(client, role)
 
 
 def ensure_proposer_priced() -> None:

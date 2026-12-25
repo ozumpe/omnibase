@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -376,6 +377,31 @@ def llm_key(provider: str, env_name: str | None) -> str | None:
         return cached_settings().llm_keys.get(provider) or None
     except Exception:  # noqa: BLE001 - an unreadable source holds no key
         return None
+
+
+# An environment variable with such a name holds a credential.
+_SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
+
+
+def known_secrets() -> set[str]:
+    """Every credential this process holds, to strip from what it records (OMNI-346).
+
+    The environment's, by variable name, and the secrets source's.
+    """
+    found = {value.strip() for name, value in os.environ.items() if _SECRET_NAME.search(name)}
+    try:
+        held = cached_settings()
+    except Exception:  # noqa: BLE001 - a source nobody can read gave nobody a key
+        return found
+    found.update(held.llm_keys.values())
+    if held.atlassian is not None:
+        found.add(held.atlassian.api_token)
+    if held.github is not None:
+        found.add(held.github.token)
+    if held.frontend is not None:
+        found.update((held.frontend.oauth_key, held.frontend.oauth_secret,
+                      held.frontend.cookie_secret))
+    return found
 
 
 def settings_summary(settings: Settings) -> dict[str, Any]:
