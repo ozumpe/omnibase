@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+exec > /var/log/sis-bootstrap.log 2>&1
+apt-get -o DPkg::Lock::Timeout=600 update
+apt-get -o DPkg::Lock::Timeout=600 install -y git
+git clone --branch ${repo_ref} ${repo_url} /home/ubuntu/omnibase
+chown -R ubuntu:ubuntu /home/ubuntu/omnibase
+echo 'export SIS_NOTIFY_SNS_TOPIC_ARN=${alerts_topic_arn}' > /etc/profile.d/sis-run.sh
+echo 'export ARTIFACTS_BUCKET=${artifacts_bucket}' >> /etc/profile.d/sis-run.sh
+echo 'export SIS_ARTIFACTS_BUCKET=${artifacts_bucket}' >> /etc/profile.d/sis-run.sh
+bash /home/ubuntu/omnibase/scripts/aws_bootstrap.sh
