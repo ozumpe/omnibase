@@ -15,7 +15,7 @@ if [ "$step" = boot ]; then
     echo SIS_BOOT done
   elif [ "$st" = error ] || [ "$st" = done ] || [ "$st" = degraded ]; then
     echo SIS_BOOT failed
-    tail -n 20 /var/log/sis-bootstrap.log 2>/dev/null
+    tail -n 20 /var/log/sis-bootstrap.log 2>/dev/null || true  # no log yet is still an answer
   else
     echo SIS_BOOT running
   fi

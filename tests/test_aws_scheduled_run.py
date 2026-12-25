@@ -1403,10 +1403,20 @@ def test_a_release_without_the_steps_is_refused_by_name(tmp_path: pathlib.Path) 
     assert done.returncode == 3 and "SIS_REFUSED: the release on this box" in done.stdout
 
 
-def test_the_boot_step_answers_before_there_is_a_clone(tmp_path: pathlib.Path) -> None:
+@pytest.mark.parametrize(("status", "state"), [
+    ("running", "running"), ("error", "failed"), ("done", "failed")])
+def test_the_boot_step_answers_before_there_is_a_clone(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, status: str, state: str) -> None:
+    # cloud-init may have failed before the bootstrap wrote a log, and a
+    # missing log must not end the step before it has answered.
+    fake = tmp_path / "bin" / "cloud-init"
+    fake.parent.mkdir()
+    fake.write_text(f"#!/bin/sh\necho 'status: {status}'\n")
+    fake.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake.parent}:{os.environ['PATH']}")
     done = _step_script(tmp_path, "boot", "")
-    assert done.returncode == 0 and sr.boot_state(done.stdout) in ("running", "failed")
-    assert "SIS_BOOT" in done.stdout
+    assert done.returncode == 0, done.stderr
+    assert "SIS_BOOT" in done.stdout and sr.boot_state(done.stdout) == state
 
 
 def test_a_step_on_the_box_runs_from_a_file_its_own_pgrep_cannot_find(
