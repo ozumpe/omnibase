@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-342: a sandbox kill after a timeout waits until docker reports the
+  container stopped, sending the kill again if needed, and warns if it
+  still runs after 15 s (fixes a CI flake where the worker reported a
+  container stopped that was still running).
 - OMNI-325 (sensor adoption, story 1): `sis/fixture_columns.py` (FORBIDDEN)
   adds one input series to a held-out fixture, as known by each episode, and
   refuses any other difference; `specs/<contract>/holdout_lineage.json` lets

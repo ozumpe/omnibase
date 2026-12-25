@@ -387,19 +387,53 @@ def benchmark_cpus(
     return first, others[0]
 
 
-def _docker_kill(name: str) -> None:
-    """Best-effort stop of a container after a timeout.
+# How long a killed container may take to stop before the kill is reported as
+# failed, and how often docker is asked meanwhile.
+DOCKER_KILL_WAIT_S = 15.0
+_DOCKER_KILL_POLL_S = 0.2
+
+
+def _docker_kill(name: str, *, wait_s: float = DOCKER_KILL_WAIT_S) -> bool:
+    """Stop a container after a timeout, and return only once it has stopped.
 
     ``subprocess.run(timeout=)`` SIGKILLs the ``docker run`` *client*, but the
     container keeps running detached — so an infinite-loop candidate would burn
     host CPU forever despite the gate reporting a timeout. Killing it by name
-    stops it (``--rm`` then removes it). Swallows errors: if the container
-    already exited or was never created, there is nothing to clean up.
+    stops it (``--rm`` then removes it). ``docker kill`` can time out or return
+    before the container has stopped on a loaded host, so the kill is repeated
+    until docker reports the container stopped or gone, for up to ``wait_s``.
+    Returns whether it stopped; one still running after that is warned about on
+    stderr, never raised: the caller is already reporting a failure of its own.
     """
+    deadline = time.monotonic() + wait_s
+    while True:
+        try:
+            subprocess.run(["docker", "kill", name], capture_output=True, timeout=10)
+        except (subprocess.SubprocessError, OSError):
+            pass
+        if not _docker_running(name):
+            return True
+        if time.monotonic() >= deadline:
+            print(f"[sis] WARNING: container {name} still runs {wait_s:g}s after "
+                  "docker kill; stop it by hand", file=sys.stderr)
+            return False
+        time.sleep(_DOCKER_KILL_POLL_S)
+
+
+def _docker_running(name: str) -> bool:
+    """Whether docker may still be running the container. Only a clear answer
+    (stopped, or no such container) counts as stopped: a docker that cannot be
+    asked leaves the container possibly running."""
     try:
-        subprocess.run(["docker", "kill", name], capture_output=True, timeout=10)
+        proc = subprocess.run(["docker", "inspect", "--format", "{{.State.Running}}", name],
+                              capture_output=True, text=True, timeout=10)
+    except FileNotFoundError:
+        return False  # no docker client here: it started no container
     except (subprocess.SubprocessError, OSError):
-        pass
+        return True
+    if proc.returncode != 0:
+        return "no such" not in proc.stderr.lower()
+    return proc.stdout.strip() != "false"
 
 
 def _timeout_seconds() -> float:
