@@ -9,18 +9,25 @@ sync, and stop the instance. The instance is stopped on every way out.
 
 This script never handles the run's credentials: the box reads each LLM
 provider's key from Secrets Manager with its instance role, inside the tmux session, as
-in step 5a. Nothing here prints a secret, and none reaches SSM's output. The
-caller's keys could still reach them: ``AWS-RunShellScript`` runs any command
-as root on the box, whose role reads the secret (L57, OMNI-249).
+in step 5a. Nothing here prints a secret, and none reaches SSM's output.
+
+Nor can the caller's keys reach them (OMNI-249): under the runner policy they
+start two SSM documents of the base stack and nothing else. ``<name>-launch-box``
+builds the box from a release tag; ``<name>-box-step`` runs one named step of
+the box's own copy of this script (``box start|tail|interrupt``). The keys hold
+no shell and can launch nothing themselves. Where the documents can't be seen
+(an older base stack or runner policy), the run takes the old way: tofu and
+``AWS-RunShellScript``. That way goes once the policy is swapped.
 
 Two ways to have a box (``--box``):
 
 - ``stopped`` (OMNI-168): a box a human built with ``infra/aws`` and left
   stopped. It is started for the run and stopped after. A box that is already
   running is refused, never touched: a human may be using it.
-- ``ephemeral`` (OMNI-169): the run builds its own box with ``tofu apply`` on
-  ``infra/aws/box`` (state in the artifacts bucket), waits for its bootstrap,
-  and ``tofu destroy``-s it after, on every way out. The base it stands on
+- ``ephemeral`` (OMNI-169): the run builds its own box through the launch
+  document (the old way: ``tofu apply`` on ``infra/aws/box``, state in the
+  artifacts bucket), waits for its bootstrap, and terminates it after, on every
+  way out. The base it stands on
   (``infra/aws`` with ``create_instance = false``) stays human, so the secret
   keeps its value and the pager its confirmed subscription. Any box already
   carrying the Name tag is refused: the run never adopts a box it did not build.
@@ -763,8 +770,83 @@ def bootstrap_commands() -> list[str]:
     ]
 
 
+class Step(enum.Enum):
+    """What the driver may have the box do; the box-step document's own list."""
+
+    BOOT = "boot"
+    START = "start"
+    TAIL = "tail"
+    INTERRUPT = "interrupt"
+
+
+# The steps ``box <step>`` knows. The box-step document (infra/aws/box_step.sh)
+# looks for this line in the box's copy of the script, which is a release's.
+BOX_STEPS = (Step.START, Step.TAIL, Step.INTERRUPT)
+
+
+def step_commands(step: Step, run_id: str = "", cfg: RunConfig | None = None) -> list[str]:
+    """The shell of one step, whoever runs it: the box itself, or the old way."""
+    if step is Step.BOOT:
+        return bootstrap_commands()
+    if step is Step.TAIL:
+        return tail_commands(run_id)
+    if step is Step.INTERRUPT:
+        return interrupt_commands()
+    if cfg is None:
+        raise ValueError("the start step needs the run's settings")
+    return start_commands(cfg)
+
+
+# The Options parameter's pattern and length in infra/aws/run_documents.tf; a
+# test holds them equal.
+_OPTIONS = re.compile(r"^(--[a-z][a-z-]*(=[A-Za-z0-9._:/@-]+)?"
+                      r"( --[a-z][a-z-]*(=[A-Za-z0-9._:/@-]+)?)*)?$")
+_OPTIONS_CHARS = 1000
+
+
+def box_options(cfg: RunConfig) -> str:
+    """*cfg* as the flags of ``box start``, for the document's Options parameter.
+
+    The box parses them with its release's copy of :func:`add_run_options`, so a
+    flag newer than that release would be refused: only what differs from the
+    default is sent, beside the contract and the budget.
+    """
+    given: list[tuple[str, object]] = [
+        ("--contract", cfg.contract), ("--budget-usd", cfg.budget_usd)]
+    optional: list[tuple[str, object, object]] = [
+        ("--max-cycles", cfg.max_cycles, 10),
+        ("--breaker-threshold", cfg.breaker_threshold, None),
+        ("--proposer-provider", cfg.proposer_provider, "anthropic"),
+        ("--proposer-model", cfg.proposer_model, None),
+        ("--reviewer-provider", cfg.reviewer_provider, None),
+        ("--reviewer-model", cfg.reviewer_model, None),
+        ("--trigger", cfg.trigger, "model-error"),
+        ("--discovery-minutes", cfg.discovery_minutes, DEFAULT_DISCOVERY_MINUTES)]
+    given += [(flag, value) for flag, value, default in optional if value != default]
+    flags = [f"{flag}={value}" for flag, value in given]
+    if cfg.discovery:
+        flags.append("--discovery")
+    options = " ".join(flags)
+    if not _OPTIONS.fullmatch(options) or len(options) > _OPTIONS_CHARS:
+        raise ValueError(f"options {options!r} are not what the box-step document takes")
+    return options
+
+
+def run_step_here(step: Step, run_id: str, cfg: RunConfig | None = None) -> int:
+    """On the box: run *step*'s shell, its output to SSM through ours.
+
+    From a file, as SSM runs its own: as an argument, the start step's text
+    would hold ``main.py`` and its ``pgrep`` would find itself.
+    """
+    script = "\n".join(step_commands(step, run_id, cfg)) + "\n"
+    with tempfile.TemporaryDirectory(prefix="sis-step-") as tmp:
+        path = pathlib.Path(tmp) / "step.sh"
+        path.write_text(script, encoding="utf-8")
+        return subprocess.run(["sh", str(path)], check=False).returncode
+
+
 def boot_state(stdout: str) -> str:
-    """``done``, ``failed`` or ``running``, from :func:`bootstrap_commands`' output."""
+    """``done``, ``failed`` or ``running``, from the boot step's output."""
     m = re.search(r"SIS_BOOT (done|failed|running)", stdout)
     return m.group(1) if m else "running"
 
@@ -902,7 +984,9 @@ class Box:
     """The run instance, through EC2 and SSM. *ec2* and *ssm* are boto3 clients."""
 
     def __init__(self, ec2: Any, ssm: Any, *, name: str = DEFAULT_NAME,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep,
+                 documents: bool = False) -> None:
+        self.documents = documents   # through the box-step document (OMNI-249)
         self.ec2, self.ssm, self.name, self.sleep = ec2, ssm, name, sleep
         self._id: str | None = None
 
@@ -951,11 +1035,19 @@ class Box:
         raise TimeoutError(f"{self.instance_id} not online in SSM after {timeout_s:.0f}s")
 
     def wait_bootstrapped(self, timeout_s: float = 2400, every_s: float = 30) -> None:
-        """A new box's user_data: ~10 minutes, mostly poetry and the sandbox image."""
-        waited = 0.0
+        """A new box's user_data: ~10 minutes, mostly poetry and the sandbox image.
+
+        A step that gives no answer is asked again, :data:`POLL_RETRIES` times in
+        a row at most: it is broken, not a box still booting.
+        """
+        waited, unanswered = 0.0, 0
         while waited < timeout_s:
-            _, stdout = self.run(bootstrap_commands(), timeout_s=60)
+            status, stdout = self.step(Step.BOOT, timeout_s=60)
             state = boot_state(stdout)
+            unanswered = 0 if "SIS_BOOT" in stdout else unanswered + 1
+            if unanswered >= POLL_RETRIES:
+                raise RuntimeError(f"the boot step gave no answer {unanswered} times in a row "
+                                   f"({status}): {stdout.strip()[-1500:]}")
             if state == "done":
                 return
             if state == "failed":
@@ -968,12 +1060,40 @@ class Box:
         """No instance with the Name tag left, other than terminated ones."""
         return not self._describe()
 
+    def of_run(self, run_id: str) -> list[str]:
+        """Ids of the boxes tagged with *run_id*, other than terminated ones."""
+        return [str(i["InstanceId"]) for i in self._describe()
+                if {"Key": "sis:run-id", "Value": run_id} in i.get("Tags", [])]
+
+    def terminate(self, ids: Sequence[str]) -> None:
+        self.ec2.terminate_instances(InstanceIds=list(ids))
+        self.ec2.get_waiter("instance_terminated").wait(InstanceIds=list(ids))
+
+    def step(self, step: Step, run_id: str = "", cfg: RunConfig | None = None,
+             timeout_s: int = 300) -> tuple[str, str]:
+        """Have the box do *step*; return (status, output) as :meth:`_send` does."""
+        if not self.documents:
+            return self.run(step_commands(step, run_id, cfg), timeout_s)
+        parameters = {"Step": [step.value]}
+        if run_id:
+            parameters["RunId"] = [run_id]
+        if cfg is not None:
+            parameters["Options"] = [box_options(cfg)]
+        return self._send(step_document(self.name), parameters, timeout_s,
+                          DocumentVersion=DEFAULT_VERSION)
+
     def run(self, commands: Sequence[str], timeout_s: int = 300) -> tuple[str, str]:
-        """Run *commands* as root; return (status, stdout)."""
+        """The old way: run *commands* as root; return (status, output)."""
+        return self._send("AWS-RunShellScript", {
+            "commands": list(commands), "executionTimeout": [str(timeout_s)]}, timeout_s)
+
+    def _send(self, document: str, parameters: dict[str, list[str]],
+              timeout_s: int, **version: str) -> tuple[str, str]:
+        """Send it, wait for it; return (status, output): stdout, and stderr too
+        when the command failed or stdout is empty, since it then says why."""
         sent = self.ssm.send_command(
-            InstanceIds=[self.instance_id], DocumentName="AWS-RunShellScript",
-            Parameters={"commands": list(commands), "executionTimeout": [str(timeout_s)]},
-            TimeoutSeconds=60, Comment="OMNI-168 scheduled run")
+            InstanceIds=[self.instance_id], DocumentName=document, Parameters=parameters,
+            TimeoutSeconds=60, Comment="OMNI-168 scheduled run", **version)
         command_id = sent["Command"]["CommandId"]
         for _ in range(timeout_s // 2 + 30):
             self.sleep(2)
@@ -983,8 +1103,57 @@ class Box:
             except self.ssm.exceptions.InvocationDoesNotExist:
                 continue
             if inv["Status"] not in ("Pending", "InProgress", "Delayed"):
-                return str(inv["Status"]), str(inv.get("StandardOutputContent", ""))
+                status, output = str(inv["Status"]), str(inv.get("StandardOutputContent", ""))
+                errors = str(inv.get("StandardErrorContent", ""))
+                if errors and (status != "Success" or not output.strip()):
+                    output = "\n".join(filter(None, (output.rstrip("\n"), errors)))
+                return status, output
         raise TimeoutError(f"SSM command {command_id} did not finish")
+
+
+# --------------------------------------------------------------------------
+# The base stack's two documents (OMNI-249)
+# --------------------------------------------------------------------------
+
+DEFAULT_VERSION = "$DEFAULT"   # SSM's own name for a document's default version
+
+
+def launch_document(name: str) -> str:
+    return f"{name}-launch-box"
+
+
+def step_document(name: str) -> str:
+    return f"{name}-box-step"
+
+
+def documents_ready(ssm: Any, name: str) -> bool:
+    """Whether the run can go through the documents.
+
+    No if either is missing (the base stack is older) or may not be seen (the
+    caller still has the old runner policy, which doesn't grant it). So swapping
+    the policy is what moves a run to the documents, and swapping it back undoes
+    that. Any other error is raised: it says nothing about either.
+    """
+    for document in (launch_document(name), step_document(name)):
+        try:
+            ssm.describe_document(Name=document)
+        except Exception as exc:  # noqa: BLE001 - botocore's ClientError, told apart by code
+            response = getattr(exc, "response", None) or {}
+            if response.get("Error", {}).get("Code") in ("InvalidDocument",
+                                                         "AccessDeniedException"):
+                return False
+            raise
+    return True
+
+
+def default_repo_ref(variables: pathlib.Path = BOX_STACK.parent / "variables.tf") -> str:
+    """The release tag of ``infra/aws``'s ``repo_ref`` default."""
+    block = variables.read_text(encoding="utf-8").partition('variable "repo_ref"')[2]
+    block = block.partition("\n}\n")[0]   # never a later variable's default
+    found = re.search(r'^  default\s*=\s*"([^"]+)"$', block, re.M)
+    if found is None or not _RELEASE_TAG.match(found.group(1)):
+        raise RuntimeError(f"{variables} has no release tag as repo_ref's default")
+    return found.group(1)
 
 
 # --------------------------------------------------------------------------
@@ -1150,6 +1319,13 @@ class StoppedBox:
         return box.state() == "stopped"
 
 
+def _refuse_beside_another(box: Box) -> None:
+    if not box.gone():
+        raise Refused(f"an instance tagged Name={box.name} already exists; an ephemeral "
+                      "run builds its own box and never adopts one (a human may be "
+                      "using it, or an earlier run could not destroy it)")
+
+
 class EphemeralBox:
     """OMNI-169: the run's own box, ``tofu apply``-ed for it and destroyed after."""
 
@@ -1160,10 +1336,7 @@ class EphemeralBox:
         self.applied = False
 
     def check(self, box: Box) -> None:
-        if not box.gone():
-            raise Refused(f"an instance tagged Name={box.name} already exists; an ephemeral "
-                          "run builds its own box and never adopts one (a human may be "
-                          "using it, or an earlier run could not destroy it)")
+        _refuse_beside_another(box)
 
     def bring_up(self, box: Box) -> None:
         self.applied = True   # from here on, a failure is torn down: apply may half-succeed
@@ -1184,6 +1357,124 @@ class EphemeralBox:
         else:
             raise RuntimeError(f"tofu destroy failed twice: {last}")
         return box.gone()
+
+
+class LaunchedBox:
+    """OMNI-249: the run's own box, built by the launch document, terminated after.
+
+    The document launches at most one box, and only from a release tag. It runs
+    inside AWS, so it goes on when this process loses sight of it: until it is
+    known to have ended, no box is not yet proof that none is coming.
+    """
+
+    gone_word = "destroyed"
+    # How the Automation can end. Anything else, "Cancelling" too, may still launch.
+    ENDED = frozenset({"Success", "Failed", "TimedOut", "Cancelled", "Rejected", "Exited",
+                       "CompletedWithSuccess", "CompletedWithFailure"})
+    SETTLE_S = 15   # describe_instances lags a launch by a few seconds
+    SCRIPT_S = 300  # the launch step's timeoutSeconds (run_documents.tf)
+
+    def __init__(self, run_id: str, repo_ref: str) -> None:
+        if not _RUN_ID.match(run_id):
+            raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
+        if not _RELEASE_TAG.match(repo_ref):
+            raise Refused(f"repo ref {repo_ref!r} is not a release tag, and the launch "
+                          "document builds a box from nothing else (OMNI-249); to run a "
+                          "branch, build the box yourself (docs/AWS_RUN.md step 1)")
+        self.run_id, self.repo_ref = run_id, repo_ref
+        self.launched = False                    # asked for, whether or not it worked
+        self._execution: str | None = None       # the Automation, once AWS names it
+        self._ended = False                      # it can launch nothing any more
+        self._instance: str | None = None        # the box it says it launched
+
+    def check(self, box: Box) -> None:
+        _refuse_beside_another(box)
+
+    def bring_up(self, box: Box) -> None:
+        self.launched = True   # from here on, a failure is torn down: it may have launched
+        # A SIGTERM waits for the launch to end: taken in the middle, the box
+        # could appear after the tear-down had looked for it.
+        with sigterm_deferred():
+            self._launch(box)
+        box.wait_online(timeout_s=900)
+        box.wait_bootstrapped()
+
+    def _launch(self, box: Box, timeout_s: float = 420, every_s: float = 5) -> None:
+        try:
+            self._execution = str(box.ssm.start_automation_execution(
+                DocumentName=launch_document(box.name), DocumentVersion=DEFAULT_VERSION,
+                Parameters={"RepoRef": [self.repo_ref], "RunId": [self.run_id]},
+            )["AutomationExecutionId"])
+        except Exception as exc:
+            # AWS said no (4xx): nothing started. A lost answer says nothing.
+            meta = (getattr(exc, "response", None) or {}).get("ResponseMetadata", {})
+            self._ended = 400 <= int(meta.get("HTTPStatusCode", 0)) < 500
+            raise
+        waited, failures = 0.0, 0
+        while waited < timeout_s:
+            box.sleep(every_s)
+            waited += every_s
+            try:
+                now = self._look(box)
+            except Exception:  # noqa: BLE001 - a poll may fail for a moment, as in _poll
+                failures += 1
+                if failures >= POLL_RETRIES:
+                    raise
+                continue
+            failures = 0
+            status = str(now["AutomationExecutionStatus"])
+            if status == "Success":
+                return
+            if status not in ("Pending", "InProgress", "Waiting"):
+                raise RuntimeError(f"the box was not launched ({status}): "
+                                   f"{str(now.get('FailureMessage', ''))[-1000:]}")
+        raise TimeoutError(f"the launch document did not finish in {timeout_s:.0f}s")
+
+    def _look(self, box: Box) -> dict[str, Any]:
+        """The Automation as it is now; notes its end and the box it names."""
+        now: dict[str, Any] = box.ssm.get_automation_execution(
+            AutomationExecutionId=self._execution)["AutomationExecution"]
+        self._ended = str(now["AutomationExecutionStatus"]) in self.ENDED
+        named = (now.get("Outputs") or {}).get("launch.InstanceId") or []
+        if named and str(named[0]).startswith("i-"):
+            self._instance = str(named[0])
+        return now
+
+    def _settle(self, box: Box, every_s: float = 5) -> bool:
+        """Wait until the launch can bring no further box; False if that is unknown."""
+        waited = 0.0
+        while not self._ended and waited < self.SCRIPT_S + 60:
+            try:
+                if self._execution is not None:
+                    self._look(box)
+                elif box.of_run(self.run_id):
+                    return True   # no id to ask by, but the one box it makes is here
+            except Exception:  # noqa: BLE001 - asked again until the time is up
+                pass
+            if not self._ended:
+                box.sleep(every_s)
+                waited += every_s
+        if self._ended and self._instance is None:
+            box.sleep(self.SETTLE_S)
+        return self._ended
+
+    def tear_down(self, box: Box) -> bool:
+        """Terminate the run's box; True only if none is left and none can follow."""
+        if not self.launched:
+            return True
+        settled = self._settle(box)
+        last: Exception | None = None
+        for _ in range(2):   # one retry, as for tofu destroy
+            try:
+                ours = set(box.of_run(self.run_id))
+                if self._instance is not None:   # its tag may not show yet
+                    ours.add(self._instance)
+                if ours:
+                    box.terminate(sorted(ours))
+                return settled and not box.of_run(self.run_id)
+            except Exception as exc:  # noqa: BLE001 - retried, then reported
+                last = exc
+        raise RuntimeError(f"terminating the box failed twice: {last}")
 
 
 # --------------------------------------------------------------------------
@@ -1215,7 +1506,7 @@ def _poll(box: Box, run_id: str, say: Callable[[str], None], poll_s: float) -> s
     """The loop's log, the poll retried up to :data:`POLL_RETRIES` times in a row."""
     for attempt in range(1, POLL_RETRIES + 1):
         try:
-            return box.run(tail_commands(run_id), timeout_s=60)[1]
+            return box.step(Step.TAIL, run_id, timeout_s=60)[1]
         except Exception as exc:  # noqa: BLE001 - retried, then raised with its cause
             if attempt == POLL_RETRIES:
                 raise RuntimeError(f"the log poll failed {attempt} times in a row: "
@@ -1232,7 +1523,7 @@ def _wind_down(box: Box, cfg: RunConfig, out: Outcome, text: str, *, grace_s: fl
     none). Never raises: the box comes down next."""
     try:
         if not out.interrupted:
-            box.run(interrupt_commands(), timeout_s=60)
+            box.step(Step.INTERRUPT, cfg.run_id, timeout_s=60)
             out.interrupted = True
         waited = 0.0
         while waited < grace_s:
@@ -1273,7 +1564,7 @@ def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float 
             say(f"[scheduled] bringing the box up for run {cfg.run_id}")
             life.bring_up(box)
             say(f"[scheduled] {box.instance_id} is up")
-            status, stdout = box.run(start_commands(cfg))
+            status, stdout = box.step(Step.START, cfg.run_id, cfg)
             if "SIS_STARTED" not in stdout:
                 out.error = f"the loop did not start ({status}): {stdout.strip()[-500:]}"
                 return out
@@ -1297,7 +1588,7 @@ def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float 
                 if action is Action.INTERRUPT:
                     why = "it holds for a PR" if out.state.phase is Phase.HOLDING else "time limit"
                     say(f"[scheduled] stopping the loop ({why})")
-                    box.run(interrupt_commands(), timeout_s=60)
+                    box.step(Step.INTERRUPT, cfg.run_id, timeout_s=60)
                     out.interrupted, interrupted_at = True, elapsed
             out.lines = summary_lines(log_tail(text))
             return out
@@ -1361,13 +1652,8 @@ def _account(region: str) -> str:
     return str(boto3.client("sts", region_name=region).get_caller_identity()["Account"])
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__,
-                                     formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--region", default=DEFAULT_REGION)
-    parser.add_argument("--name", default=DEFAULT_NAME, help="the instance's Name tag")
-    sub = parser.add_subparsers(dest="command", required=True)
-    run = sub.add_parser("run", help="one run: start, loop, stop")
+def add_run_options(run: argparse.ArgumentParser) -> None:
+    """The flags that say what the loop does; the box's ``box start`` takes the same."""
     run.add_argument("--contract", required=True)
     run.add_argument("--max-cycles", type=int, default=10)
     run.add_argument("--budget-usd", type=float, default=2.50)
@@ -1387,6 +1673,27 @@ def main(argv: Sequence[str] | None = None) -> int:
                           "nothing merged yet)")
     run.add_argument("--discovery-minutes", type=int, default=DEFAULT_DISCOVERY_MINUTES,
                      help="with --discovery: its whole time after the loop (5 to 120)")
+
+
+def run_config(args: argparse.Namespace, run_id: str) -> RunConfig:
+    return RunConfig(contract=args.contract, run_id=run_id,
+                     max_cycles=args.max_cycles, budget_usd=args.budget_usd,
+                     breaker_threshold=args.breaker_threshold,
+                     proposer_provider=args.proposer_provider,
+                     proposer_model=args.proposer_model,
+                     reviewer_provider=args.reviewer_provider,
+                     reviewer_model=args.reviewer_model, discovery=args.discovery,
+                     discovery_minutes=args.discovery_minutes, trigger=args.trigger)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--region", default=DEFAULT_REGION)
+    parser.add_argument("--name", default=DEFAULT_NAME, help="the instance's Name tag")
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="one run: start, loop, stop")
+    add_run_options(run)
     run.add_argument("--limit-minutes", type=float, default=60,
                      help="the run's whole time; with --discovery it must cover the loop "
                           "and --discovery-minutes")
@@ -1407,17 +1714,22 @@ def main(argv: Sequence[str] | None = None) -> int:
                      help=f"ephemeral: a tofu binary (default: download {TOFU_VERSION}, "
                           "checksum-verified)")
     sub.add_parser("status", help="the instance's state")
+    on_box = sub.add_parser("box", help="on the box only, by the box-step document: one step")
+    steps = on_box.add_subparsers(dest="step", required=True)
+    for known in BOX_STEPS:
+        one = steps.add_parser(known.value)
+        one.add_argument("--run-id", required=True)
+        if known is Step.START:
+            add_run_options(one)
     args = parser.parse_args(argv)
 
+    if args.command == "box":
+        asked = Step(args.step)
+        return run_step_here(asked, args.run_id,
+                             run_config(args, args.run_id) if asked is Step.START else None)
+
     if args.command == "run":
-        cfg = RunConfig(contract=args.contract, run_id=run_id_now(),
-                        max_cycles=args.max_cycles, budget_usd=args.budget_usd,
-                        breaker_threshold=args.breaker_threshold,
-                        proposer_provider=args.proposer_provider,
-                        proposer_model=args.proposer_model,
-                        reviewer_provider=args.reviewer_provider,
-                        reviewer_model=args.reviewer_model, discovery=args.discovery,
-                        discovery_minutes=args.discovery_minutes, trigger=args.trigger)
+        cfg = run_config(args, run_id_now())
         if cfg.discovery and args.limit_minutes < cfg.discovery_minutes + 30:
             parser.error(f"--limit-minutes {args.limit_minutes:g} leaves the loop less than 30 "
                          f"minutes before --discovery-minutes {cfg.discovery_minutes}")
@@ -1429,12 +1741,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                 for step, tail in tofu_commands(box_vars, bucket).items():
                     line = f"tofu -chdir={BOX_STACK} {' '.join(tail)}"
                     print(f"# tofu {step}: {line.replace('000000000000', '<account>')}")
+            print(f"# through the documents (OMNI-249): {step_document(args.name)} "
+                  f"Step=start RunId={cfg.run_id} Options={box_options(cfg)}")
             print("\n".join(start_commands(cfg)))
             return 0
         ec2, ssm = _clients(args.region)
-        box = Box(ec2, ssm, name=args.name)
+        documents = documents_ready(ssm, args.name)
+        print("[scheduled] driving the box through " + (
+            f"{launch_document(args.name)} and {step_document(args.name)}" if documents else
+            "AWS-RunShellScript: the run documents are missing, or these keys still have "
+            "the old runner policy (OMNI-249)"))
+        box = Box(ec2, ssm, name=args.name, documents=documents)
         life: Lifecycle = StoppedBox()
-        if args.box == "ephemeral":
+        if args.box == "ephemeral" and documents:
+            try:
+                life = LaunchedBox(cfg.run_id, args.repo_ref or default_repo_ref())
+            except Refused as exc:
+                print(f"[scheduled] refused: {exc}", file=sys.stderr)
+                return 3
+        elif args.box == "ephemeral":
             bucket = args.bucket or f"{args.name}-artifacts-{_account(args.region)}"
             binary = args.tofu or install_tofu(pathlib.Path.home() / ".cache" / "sis")
             life = EphemeralBox(Tofu(binary, box_vars, bucket))

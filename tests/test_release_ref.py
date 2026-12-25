@@ -71,11 +71,11 @@ def test_code_version_outside_a_repository_says_unknown(tmp_path: Path) -> None:
 def test_the_box_knows_its_artifacts_bucket() -> None:
     # OMNI-124: the first run's sync took three attempts — the literal
     # <artifacts-bucket> placeholder, a guessed bucket, then the right one.
-    main = _BOX.read_text(encoding="utf-8")
-    assert "export ARTIFACTS_BUCKET=${var.artifacts_bucket}" in main
+    user_data = (_BOX.parent / "user_data.sh.tftpl").read_text(encoding="utf-8")
+    assert "export ARTIFACTS_BUCKET=${artifacts_bucket}" in user_data
     # And the loop's own name for it (OMNI-140): the config schema's env vars
     # all start with SIS_, so the bucket it syncs to cannot be the bare one.
-    assert "export SIS_ARTIFACTS_BUCKET=${var.artifacts_bucket}" in main
+    assert "export SIS_ARTIFACTS_BUCKET=${artifacts_bucket}" in user_data
     # Both stacks hand the module the one bucket (OMNI-169).
     base = (_INFRA / "main.tf").read_text(encoding="utf-8")
     assert "artifacts_bucket  = aws_s3_bucket.artifacts.bucket" in base

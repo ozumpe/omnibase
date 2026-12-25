@@ -21,15 +21,16 @@ None open.
 ## Low
 
 - [OMNI-249] **L57** — The scheduled-run keys can read every run secret
-  through the box *(found 2026-10-26 by the weekly code review; narrowed
-  2026-12-02)*. The runner policy (`infra/aws/scheduled_runner_policy.template.json`) grants
-  `ssm:SendCommand` with `AWS-RunShellScript` (root) on the tagged box, and
-  `ec2:RunInstances` plus `iam:PassRole` for the instance role, which reads
-  the run secret. So whoever holds those keys can start the box and read
-  the Atlassian, GitHub and Anthropic credentials as root, although
-  `scripts/aws_scheduled_run.py` never does. Fix: a custom SSM document that
-  accepts only the runner's named steps, and the policy restricted to it.
-  The launch is capped to the box's size since OMNI-172.
+  through the box *(found 2026-10-26 by the weekly code review; fix built
+  2026-12-25, in force once the runner's policy is swapped)*. The policy
+  attached before the fix grants `ssm:SendCommand` with `AWS-RunShellScript`
+  (root) on the tagged box, and `ec2:RunInstances` plus `iam:PassRole` for the
+  instance role, which reads the run secret. So whoever holds those keys can
+  read the Atlassian, GitHub and Anthropic credentials. The new policy lets
+  them start two fixed SSM documents instead; the steps are in
+  `docs/AWS_RUN.md`, "Moving to the locked-down keys". Left after the swap:
+  remove the old way (tofu, `infra/aws/box`, `AWS-RunShellScript`) from
+  `scripts/aws_scheduled_run.py` and close this entry.
 - [OMNI-174] **L59** — `tests/test_feature_cycles.py::
   test_a_feature_is_planned_once_and_carried_on_after_a_restart` failed once
   in a full `pytest -n auto` run *(seen 2026-10-26; the output was not
