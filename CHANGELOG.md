@@ -16,6 +16,13 @@ release renames that heading to the new tag.
 - OMNI-345: raise `discovery.text_output_limit` from 1000 to 8000 so
   `claude-opus-5-6`'s always-on thinking does not truncate text-signal JSON
   extractions (matches `review.MAX_TOKENS` and `discovery.research_turn_limit`).
+- OMNI-249 (L57): the scheduled run's AWS keys no longer need a shell on the
+  box or the right to launch one. The base stack gains two SSM documents:
+  one launches the box from a release tag, none older than the base stack's
+  (one box, one size, one encrypted 40 GB `gp3` disk), the other runs a
+  named step of the box's own release. The runner policy allows only those.
+  The driver keeps the old way until the policy is swapped
+  (`docs/AWS_RUN.md`, "Moving to the locked-down keys").
 - OMNI-344 (H23): the backtest gate can judge `ca_price_wholesale_dist`. Its
   script was longer than Linux allows for one command-line argument, so the
   gate never started; harness scripts now go in on standard input.

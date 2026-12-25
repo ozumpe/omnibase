@@ -35,3 +35,8 @@ output "alerts_topic_arn" {
   description = "The pager topic; exported on the box as SIS_NOTIFY_SNS_TOPIC_ARN"
   value       = aws_sns_topic.alerts.arn
 }
+
+output "run_documents" {
+  description = "The two documents the scheduled run's keys may start (OMNI-249)"
+  value       = [aws_ssm_document.launch_box.name, aws_ssm_document.box_step.name]
+}
