@@ -332,6 +332,30 @@ def test_a_container_that_never_stops_is_reported_not_hidden(
         assert "sis-worker-x still runs" in capsys.readouterr().err
 
 
+def test_a_missing_socket_is_not_a_missing_container(
+        docker_cli: Callable[..., _Docker]) -> None:
+    fake = docker_cli([_cp(1)], [_cp(1, err="dial unix docker.sock: connect: no such file "
+                                            "or directory")])
+    assert gauntlet._docker_kill("x", wait_s=15.0) is False
+    assert fake.calls.count("kill") <= 12      # it backs off instead of asking 75 times
+    assert fake.now <= 15.1
+
+
+def test_a_docker_call_never_outlasts_the_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    now, allowed = [0.0], []
+
+    def hang(cmd: list[str], *, timeout: float, **_: object) -> None:
+        allowed.append(timeout)
+        now[0] += timeout
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(gauntlet.subprocess, "run", hang)
+    monkeypatch.setattr(gauntlet.time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(gauntlet.time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    assert gauntlet._docker_kill("x", wait_s=15.0) is False
+    assert max(allowed) == 10.0 and now[0] < 15.5
+
+
 def test_a_gone_container_costs_one_kill_and_one_look(
         docker_cli: Callable[..., _Docker]) -> None:
     fake = docker_cli([_cp(1, err="No such container")],

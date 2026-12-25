@@ -530,7 +530,10 @@ class SandboxWorker:
 
     def _kill(self) -> None:
         if self._container is not None:
-            gauntlet._docker_kill(self._container)  # killing the client leaves it running
+            # Killing the client leaves the container running. One that would not
+            # stop was reported; close() does not wait for it a second time.
+            if not gauntlet._docker_kill(self._container):
+                self._container = None
         if self._proc is not None:
             if self._own_pgrp:
                 try:

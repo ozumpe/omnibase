@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from sis import artifact_sync
+from sis import artifact_sync, holdout
 from sis.artifact_sync import ArtifactSync
 from sis.episodic import CONVERGED_STATUSES, EpisodicEvent
 
@@ -571,18 +571,25 @@ def evidence_mae(evidence: Mapping[str, Any]) -> float | None:
 
 
 def futility_basis(contract: FeatureContract) -> str:
-    """The inputs *contract* has, as the futility stop counts retrains by. Pure.
+    """The inputs *contract* has, as the futility stop counts retrains by.
 
     Its training split's series and span: a new input series (an event signal,
     another price) or a rotated split is a new basis, and retrains on it count
     from zero without a human reset (OMNI-228). A contract with no training
     split has the empty basis.
+
+    Once a sensor column was adopted on the held-out weeks (OMNI-325), the
+    fixture's own digest is part of it too: a private column never shows in
+    the training split, and it is a new input all the same.
     """
     split = contract.training
     if split is None:
         return "training=none"
-    return (f"training={split.first}..{split.as_of.date().isoformat()};"
-            f"series={','.join(split.series())}")
+    basis = (f"training={split.first}..{split.as_of.date().isoformat()};"
+             f"series={','.join(split.series())}")
+    if holdout.carried_digests(contract.backtests):
+        basis += f";fixture={(holdout.fixture_digest(contract.backtests) or '')[:12]}"
+    return basis
 
 
 # A retrain cycle that ended in one of these is not over: a review sent its

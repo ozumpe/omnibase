@@ -19,14 +19,16 @@ held-out judgement promotes. A rejection here is recorded under the gate
 ``pretest``, before the backtest, so it spends no holdout judgement
 (:data:`sis.holdout.BEFORE_BACKTEST`).
 
-**When it screens** (:func:`screens`): a contract with a skill to beat, a
+**When it screens** (:func:`screens`): a deterministic contract (a stochastic
+one is compared by a confidence interval, which eight weeks leave
+inconclusive) with a skill to beat, a
 split long enough for a tail, and held-out episodes that show no series the
 split lacks. The licensed LA spot price, or a private sensor column, is
 shown only in the private held-out fixture, so a model that reads it could
 not be screened on the tail; there is no screen then, and nothing is hidden
 from the proposer (:func:`shown`).
 
-Pure but for :func:`held_out_series`, which reads one fixture. Guardrail code
+Pure but for :func:`held_out_series`, which reads the held-out fixtures. Guardrail code
 (POLICY-FORBIDDEN): it decides what the proposer may see and which
 candidates reach the exam.
 """
@@ -37,12 +39,13 @@ import datetime
 import json
 import pathlib
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import replace
 from typing import Any
 
 from sis.backtest import FIXTURE_SCHEMA, Backtest, Split, TrainingSplit
 from sis.clock import parse_event_time
-from sis.contract import FeatureContract
+from sis.contract import Determinism, FeatureContract
 from sis.paths import PROJECT_ROOT
 from sis.ports import Reading
 from sis.prediction_error import DEFAULT_LOOKBACK, Question, questions
@@ -100,13 +103,21 @@ def visible(training: TrainingSplit, *, ask_after: datetime.timedelta = datetime
     return replace(training, state=state)
 
 
-def episodes(training: TrainingSplit, *, ask_after: datetime.timedelta = datetime.timedelta(0)
+def episodes(training: TrainingSplit, *, series: AbstractSet[str],
+             ask_after: datetime.timedelta = datetime.timedelta(0)
              ) -> list[tuple[str, str, str]]:
-    """The tail as (name, fixture text, expect text), in the backtest schema. Pure."""
+    """The tail as (name, fixture text, expect text), in the backtest schema. Pure.
+
+    An episode shows only *series*, the ones the held-out fixture shows: the
+    split's own context (the outage flag, OMNI-227) reaches no gate.
+    """
     out = []
     for q in tail(training, ask_after=ask_after):
         name = f"tail-{q.week.date().isoformat()}"
-        fixture = {"schema": FIXTURE_SCHEMA, "event_time": q.at.isoformat(), "args": [q.state]}
+        fixture = {"schema": FIXTURE_SCHEMA, "event_time": q.at.isoformat(),
+                   "args": [{**q.state, **{
+                       key: [r for r in q.state.get(key, []) if r["series"] in series]
+                       for key in ("readings", "absent")}}]}
         expect = {"schema": FIXTURE_SCHEMA, "value": q.actual}
         out.append((name, json.dumps(fixture, sort_keys=True),
                     json.dumps(expect, sort_keys=True)))
@@ -115,14 +126,18 @@ def episodes(training: TrainingSplit, *, ask_after: datetime.timedelta = datetim
 
 def held_out_series(backtests: Sequence[Backtest], *, root: pathlib.Path = PROJECT_ROOT
                     ) -> frozenset[str] | None:
-    """The series the first held-out episode shows; None if it cannot be read."""
+    """Every series any held-out episode shows; None if one cannot be read.
+
+    All of them, since a sensor's history may begin after the first episode.
+    """
     held = [b for b in backtests if b.split is Split.HOLDOUT]
     if not held:
         return None
     try:
-        data = json.loads((root / held[0].fixture).read_text(encoding="utf-8"))
-        return frozenset(str(r["series"]) for state in data["args"]
-                         for r in [*state["readings"], *state.get("absent", [])])
+        return frozenset(
+            str(r["series"]) for b in held
+            for state in json.loads((root / b.fixture).read_text(encoding="utf-8"))["args"]
+            for r in [*state["readings"], *state.get("absent", [])])
     except (OSError, ValueError, KeyError, TypeError):
         return None  # the backtest gate reports the fixture itself
 
@@ -130,6 +145,8 @@ def held_out_series(backtests: Sequence[Backtest], *, root: pathlib.Path = PROJE
 def screens(spec: FeatureContract, *, root: pathlib.Path = PROJECT_ROOT) -> bool:
     """Whether the pretest gate judges *spec*'s candidates on its validation tail."""
     training = spec.training
+    if spec.determinism is Determinism.STOCHASTIC:
+        return False  # eight weeks cannot separate two sets of samples
     if training is None or spec.skill is None or not tail(training, ask_after=spec.ask_after):
         return False
     # An episode that cannot be read is no screen: the backtest gate reports it.

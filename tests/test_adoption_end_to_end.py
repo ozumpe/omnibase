@@ -111,6 +111,7 @@ def world(tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> pathlib.Pa
     columns = {DRIVER: _column(DRIVER, MOVES), DECOY: _column(DECOY, NOISE)}
     monkeypatch.setattr(adoption, "series_input",
                         lambda contract, source, series, **_: (RULES, columns[series], []))
+    monkeypatch.setattr(adoption, "mode", lambda: adoption.AUTO)
     return tmp_path
 
 
@@ -169,11 +170,11 @@ def test_a_planted_driver_is_adopted_and_a_decoy_is_taken_out(world: pathlib.Pat
     # The decoy ranks first: staged, written by the loop, judged, lost, removed.
     staged = adoption.stage(NAME, original, candidates=pool, approved=_approved(), **kw)
     assert staged is not None and staged.candidate.series == DECOY
-    adoption.auto_promote(NAME, original, setting=adoption.AUTO, approved=_approved(),
+    adoption.auto_promote(NAME, original, approved=_approved(),
                           page=page, **kw)
     events.append(_judge(root, _model(DECOY), "1"))
     assert events[-1].reject_gate == "backtest", events[-1].reject_reason
-    done = adoption.settle(NAME, _backtests(), events, setting=adoption.AUTO, page=page, **kw)
+    done = adoption.settle(NAME, _backtests(), events, page=page, **kw)
     assert done is not None and done.state == adoption.REJECTED
     restored = _backtests()
     assert holdout.fixture_digest(restored, lambda p: (root / p).read_bytes()) == first
@@ -181,18 +182,16 @@ def test_a_planted_driver_is_adopted_and_a_decoy_is_taken_out(world: pathlib.Pat
     # The driver is next: it beats the merged model on the same weeks and stays.
     staged = adoption.stage(NAME, restored, candidates=pool, approved=_approved(), **kw)
     assert staged is not None and staged.candidate.series == DRIVER
-    adoption.auto_promote(NAME, restored, setting=adoption.AUTO, approved=_approved(),
+    adoption.auto_promote(NAME, restored, approved=_approved(),
                           page=page, **kw)
     events.append(_judge(root, _model(DRIVER), "2"))
     assert events[-1].outcome == "promoted", events[-1].reject_reason
-    done = adoption.settle(NAME, _backtests(), events, setting=adoption.AUTO, page=page, **kw)
+    done = adoption.settle(NAME, _backtests(), events, page=page, **kw)
     assert done is not None and done.state == adoption.ADOPTED
 
     # One judgement per verdict, both on the one budget the fixtures share.
     live = _backtests()
-    budget = holdout.budget(NAME, live, 5, 50, events, lambda p: (root / p).read_bytes(),
-                            carried=holdout.carried_digests(
-                                NAME, lambda p: (root / p).read_bytes()))
+    budget = holdout.budget(NAME, live, 5, 50, events, lambda p: (root / p).read_bytes())
     assert budget is not None and budget.used == 2
     assert [r.state for r in adoption.read_ledger(ledger)] == [
         adoption.STAGED, adoption.PROMOTED, adoption.REJECTED, adoption.REVERTED,

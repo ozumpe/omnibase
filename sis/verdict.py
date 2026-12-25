@@ -192,6 +192,7 @@ def legacy_gate(reason: str | None) -> str | None:
         ("tampered:", "tampering"),
         ("interface:", "interface"),
         ("backtest failed", "backtest"),
+        ("pretest failed", "pretest"),
         ("slo exceeded", "slo"),
         ("slo workload raised", "slo_error"),
         ("invariant violated in sandbox", "invariant"),

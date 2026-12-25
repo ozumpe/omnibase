@@ -388,7 +388,7 @@ def benchmark_cpus(
 
 
 # How long a killed container may take to stop before the kill is reported as
-# failed, and how often docker is asked meanwhile.
+# failed, and the first pause between tries (it doubles, up to 2 s).
 DOCKER_KILL_WAIT_S = 15.0
 _DOCKER_KILL_POLL_S = 0.2
 
@@ -402,37 +402,45 @@ def _docker_kill(name: str, *, wait_s: float = DOCKER_KILL_WAIT_S) -> bool:
     stops it (``--rm`` then removes it). ``docker kill`` can time out or return
     before the container has stopped on a loaded host, so the kill is repeated
     until docker reports the container stopped or gone, for up to ``wait_s``.
-    Returns whether it stopped; one still running after that is warned about on
+    Every docker call, and the growing pause between tries, is held to what is
+    left of ``wait_s``. Returns whether it stopped; one still running after that is warned about on
     stderr, never raised: the caller is already reporting a failure of its own.
     """
     deadline = time.monotonic() + wait_s
+    pause = _DOCKER_KILL_POLL_S
+
+    def left() -> float:
+        return min(10.0, max(0.1, deadline - time.monotonic()))
+
     while True:
         try:
-            subprocess.run(["docker", "kill", name], capture_output=True, timeout=10)
+            subprocess.run(["docker", "kill", name], capture_output=True, timeout=left())
         except (subprocess.SubprocessError, OSError):
             pass
-        if not _docker_running(name):
+        if not _docker_running(name, timeout=left()):
             return True
         if time.monotonic() >= deadline:
             print(f"[sis] WARNING: container {name} still runs {wait_s:g}s after "
                   "docker kill; stop it by hand", file=sys.stderr)
             return False
-        time.sleep(_DOCKER_KILL_POLL_S)
+        time.sleep(min(pause, max(0.01, deadline - time.monotonic())))
+        pause = min(2 * pause, 2.0)
 
 
-def _docker_running(name: str) -> bool:
+def _docker_running(name: str, *, timeout: float = 10.0) -> bool:
     """Whether docker may still be running the container. Only a clear answer
     (stopped, or no such container) counts as stopped: a docker that cannot be
     asked leaves the container possibly running."""
     try:
         proc = subprocess.run(["docker", "inspect", "--format", "{{.State.Running}}", name],
-                              capture_output=True, text=True, timeout=10)
+                              capture_output=True, text=True, timeout=timeout)
     except FileNotFoundError:
         return False  # no docker client here: it started no container
     except (subprocess.SubprocessError, OSError):
         return True
     if proc.returncode != 0:
-        return "no such" not in proc.stderr.lower()
+        said = proc.stderr.lower()
+        return "no such container" not in said and "no such object" not in said
     return proc.stdout.strip() != "false"
 
 
@@ -1074,14 +1082,17 @@ def _json_after(stdout: str, tag: str) -> dict[str, Any]:
     return {}
 
 
+_PRETEST_TIE = 1e-9
+
+
 def _gate_pretest(ctx: _GateContext) -> Result | None:
     """The validation tail of the training split, before any held-out judgement.
 
     OMNI-325, :mod:`sis.pretest`. The backtest gate's own machinery runs on
     the tail's episodes instead of the held-out ones: the candidate must beat
     the merged model, and be no worse than the baseline (the margin is the
-    held-out judgement's); shock weighting and calibration stay with that
-    judgement too. It passes, unjudged, a contract with no training split or
+    held-out judgement's), or beat the baseline where nothing is merged yet.
+    It passes, unjudged, a stochastic contract, one with no training split or
     skill, a split too short for a tail, and one whose held-out episodes show
     a series the split lacks (the licensed LA spot price, a private sensor
     column): there the tail could not screen a model that reads it. A
@@ -1092,9 +1103,10 @@ def _gate_pretest(ctx: _GateContext) -> Result | None:
     if not isinstance(spec, FeatureContract) or spec.training is None or spec.skill is None:
         return None
     try:
-        if not pretest.screens(spec):
+        shown = pretest.held_out_series(spec.backtests)
+        if shown is None or not pretest.screens(spec):
             return None
-        tail = pretest.episodes(spec.training, ask_after=spec.ask_after)
+        tail = pretest.episodes(spec.training, series=shown, ask_after=spec.ask_after)
     except ValueError as exc:
         return _harness(f"harness: the pretest gate cannot read the training split — {exc}")
     # Like the held-out episodes, the tail is written on the host and copied
@@ -1113,16 +1125,24 @@ def _gate_pretest(ctx: _GateContext) -> Result | None:
                 tolerance=like.tolerance if like else DEFAULT_TOLERANCE))
         # No training split on the screen: its episodes are inside it, and
         # the split is only read for the shock threshold, not used here.
+        # Without a merged model a tie with the baseline is no model: any margin
+        # above zero refuses it.
+        margin = _PRETEST_TIE if ctx.incumbent_code is None else 0.0
         screen = dataclasses.replace(spec, backtests=tuple(backtests), training=None,
-                                     skill=dataclasses.replace(spec.skill, margin=0.0))
+                                     shocks=None,
+                                     skill=dataclasses.replace(spec.skill, margin=margin))
         result = _gate_backtest(dataclasses.replace(ctx, contract=screen), judged=False)
-    if result is None or result.verdict is None or result.verdict.gate != "backtest":
+    if result is None or result.verdict is None:
         return result
+    if result.verdict.gate != "backtest":  # a timeout or a fault, at this gate
+        where = result.reason.replace("backtest gate", "pretest gate", 1)
+        return dataclasses.replace(result, reason=where,
+                                   verdict=Verdict.of(result.verdict.gate, where))
     reason = (result.reason.replace("backtest failed", "pretest failed", 1)
               .replace("on held-out history", "on the training split's last "
                        f"{len(tail)} weeks, which it was not shown", 1)
               + " (no holdout judgement spent)")
-    return dataclasses.replace(result, reason=reason, verdict=Verdict.of("pretest", reason))
+    return _reject("pretest", reason, errors=result.errors, seed=result.seed)
 
 
 def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:

@@ -1,9 +1,12 @@
 # Sensor adoption (OMNI-325): design, built
 
-Built so far (both modules FORBIDDEN):
+Built so far (`sis/fixture_columns.py`, `sis/adoption.py` and `sis/pretest.py`,
+all FORBIDDEN):
 - Story 1: the column step and its check (`sis/fixture_columns.py`), and the
-  budget carried over through `specs/<contract>/holdout_lineage.json`
-  (`sis/holdout.py`).
+  budget carried over through `holdout_lineage.json` beside the fixture
+  (`sis/holdout.py`). Contracts judged on one fixture (`ca_price_wholesale`
+  and `ca_price_wholesale_dist`) share it; it counts only for the held-out
+  weeks it names, so a rotation starts fresh.
 - Story 2: `python -m sis.adoption stage --contract NAME` picks a candidate,
   adds it to the fixture (and the training split unless the source is
   private or licensed), checks the whole change and stages it; a human
@@ -14,15 +17,19 @@ Built so far (both modules FORBIDDEN):
   `auto_new_approved`, `stage` also promotes the column itself, after
   checking the staged files again against the live contract and the
   approved file, and pages. `python -m sis.adoption settle --contract NAME`
-  reads the first holdout judgement on the column's fixture: a pass records
-  the series as adopted; a fail records it as rejected and restores the
+  reads the holdout judgements on the column's fixture. A model that passed
+  and was merged records the series as adopted. A candidate the backtest gate
+  refused records it as rejected; a fault, a review or a declined PR decides
+  nothing. A rejection restores the
   contract from the copy kept at staging (refused unless it is exactly the
   live contract less the column), keeping the spent judgements in the
-  lineage. In `human` the revert is staged for you to promote.
+  lineage. In `human` the revert is staged for you to promote. No second
+  column is staged until the first is settled.
 
 - Story 4: the `pretest` gate (`sis/pretest.py`) screens a candidate on the
   training split's last 8 weeks, which the proposer is not shown, before a
-  held-out judgement is spent. It does not screen `ca_price_wholesale` today:
+  held-out judgement is spent. It does not screen a stochastic contract
+  (`ca_price_wholesale_dist`), nor `ca_price_wholesale` today:
   its held-out fixture shows the licensed LA spot price, which the split
   lacks, so the tail could not judge a model that reads it. The same goes
   for a private sensor column.

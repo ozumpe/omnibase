@@ -7,6 +7,8 @@ import json
 import pathlib
 from dataclasses import replace
 
+import pytest
+
 from sis import gauntlet, holdout, policy, pretest
 from sis.backtest import Backtest, TrainingSplit
 from sis.contract import GateName, ca_price_wholesale
@@ -49,7 +51,7 @@ def test_the_tail_is_the_last_weeks_and_the_proposer_never_sees_their_answers() 
         assert q.next_week is not None and q.next_week.isoformat() not in known
     assert all(datetime.datetime.fromisoformat(r["known_at"]) <= cutoff
                for r in shown.state["readings"])
-    assert len(pretest.episodes(training)) == pretest.TAIL_WEEKS
+    assert len(pretest.episodes(training, series={TARGET, OTHER})) == pretest.TAIL_WEEKS
 
 
 def test_a_short_split_has_no_tail_and_hides_nothing() -> None:
@@ -121,6 +123,63 @@ def test_the_gate_runs_before_the_backtest_and_the_module_is_forbidden() -> None
     profile = ca_price_wholesale().gate_profile()
     assert profile.index(GateName.PRETEST) == profile.index(GateName.BACKTEST) - 1
     assert policy.classify("sis/pretest.py") is policy.ChangeTier.FORBIDDEN
+
+
+def test_a_first_model_that_only_ties_the_baseline_is_rejected(tmp_path: pathlib.Path) -> None:
+    # PR 333 review: with nothing merged, a copy of the baseline tied and passed.
+    result = _screen(tmp_path, _LATEST, None)
+    assert result is not None and result.verdict is not None
+    assert result.verdict.gate == "pretest"
+    assert _screen(tmp_path, _TREND, None) is None
+
+
+def test_a_fault_at_the_screen_names_the_pretest_gate(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sis.verdict import Verdict, gate_named
+
+    reason = "backtest gate timed out after 5s"
+    monkeypatch.setattr(gauntlet, "_gate_backtest", lambda ctx, judged: gauntlet.Result(
+        passed=False, reason=reason, verdict=Verdict.of("timeout", reason)))
+    result = _screen(tmp_path, _TREND, _LATEST)
+    assert result is not None and result.verdict is not None
+    assert result.verdict.gate == "timeout" and gate_named(result.reason) == "pretest"
+
+
+def test_a_stochastic_contract_is_not_screened(tmp_path: pathlib.Path) -> None:
+    # H8: the screen's eight episodes broke the calibration minimum and the
+    # shock weighting's need of a training split, so every candidate of
+    # ca_price_wholesale_dist ended as a harness fault.
+    from sis.contract import ca_price_wholesale_dist
+
+    # The contract as declared: its own held-out weeks, a split long enough.
+    dist = ca_price_wholesale_dist()
+    long = split(120)
+    held = replace(long, state={**long.state})
+    object.__setattr__(dist, "training", held)
+    assert pretest.tail(held) and not pretest.screens(dist)
+    assert pretest.shown(dist) is held
+    sandbox = tmp_path / "sandbox"
+    sandbox.mkdir()
+    assert gauntlet._gate_pretest(_ctx(  # type: ignore[arg-type]
+        sandbox, dist, candidate_source=_TREND)) is None
+
+
+def test_a_series_that_starts_in_a_later_held_out_week_counts(tmp_path: pathlib.Path) -> None:
+    # H9: only the first episode was read, so a sensor that began later was missed.
+    first, second = tmp_path / "a", tmp_path / "b"
+    first.mkdir()
+    second.mkdir()
+    pair = (_fixture(first, (TARGET,)),
+            replace(_fixture(second, (TARGET, "EXT.LATE.W")), name="2020-01-20"))
+    assert pretest.held_out_series(pair) == {TARGET, "EXT.LATE.W"}
+    assert not pretest.screens(replace(ca_price_wholesale(), training=split(), backtests=pair))
+
+
+def test_the_tail_shows_only_what_the_held_out_fixture_shows() -> None:
+    # H10: the split's context (the outage flag) reached the gate's episodes.
+    for _, fixture, _ in pretest.episodes(split(), series={TARGET}):
+        [state] = json.loads(fixture)["args"]
+        assert {r["series"] for r in state["readings"]} == {TARGET}
 
 
 def test_the_hidden_weeks_are_named() -> None:

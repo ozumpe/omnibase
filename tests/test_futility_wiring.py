@@ -15,6 +15,8 @@ from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
+import pytest
+
 from sis import futility, loop
 from sis.adapters import InMemoryNotifier, InMemoryTelemetry
 from sis.episodic import EpisodicEvent, JsonlEpisodicStore
@@ -284,6 +286,20 @@ def test_the_basis_names_the_training_split(tmp_path: pathlib.Path) -> None:
         assert basis.startswith(f"training={twin.training.first}..")
         assert ",".join(twin.training.series()) in basis
     assert loop.futility_basis(SimpleNamespace(training=None)) == "training=none"  # type: ignore[arg-type]
+
+
+def test_a_private_column_is_a_new_basis_though_training_does_not_show_it(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # PR 333 review, H7: the futility stop stayed tripped after such an adoption.
+    from sis.error_series import forecast_contract
+
+    twin = forecast_contract("ca_price_wholesale")
+    if twin.training is None:
+        pytest.skip("the training split is not in this checkout")
+    before = loop.futility_basis(twin)
+    monkeypatch.setattr(loop.holdout, "carried_digests", lambda backtests: frozenset({"a" * 64}))
+    after = loop.futility_basis(twin)
+    assert after.startswith(before) and after != before
 
 
 def _box(run: _Run, store_path: pathlib.Path, outcomes: Sequence[tuple[str, bool]], *,

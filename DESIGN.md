@@ -144,7 +144,7 @@ them through one entry point. Candidate Python must be fully typed.
 - **Optimization:** syntax → no-op → strict types → interface → acceptance →
   invariants → backtests → differential correctness and benchmark.
 - **Feature construction:** syntax → strict types → interface → acceptance →
-  invariants → backtests → optional latency SLO. There is no reference benchmark.
+  invariants → pretest → backtests → optional latency SLO. There is no reference benchmark.
 
 Undeclared invariants/backtests and absent SLOs have nothing to check. The
 acceptance suite is the contract's trusted tests, not the entire repository's
