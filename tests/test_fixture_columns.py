@@ -161,6 +161,9 @@ def test_a_path_that_is_not_plain_is_refused(path: str) -> None:
         fixture_columns.is_private(path)
     assert fixture_columns.is_private("private/backtests/x.json")
     assert not fixture_columns.is_private("backtests/private/x.json")
+    assert not fixture_columns.is_private("private")
+    with pytest.raises(FixtureRefused):
+        fixture_columns.refuse_public(NEW, private=False, path=path)
 
 
 def _tampered(change: Callable[[dict[str, Any]], None]) -> tuple[dict[str, str], dict[str, str]]:
@@ -228,10 +231,22 @@ def test_the_training_split_gains_only_what_came_before_the_exam() -> None:
         _check(old, {**_whole(old), "training.json": json.dumps(leaking)})
 
 
+def test_a_split_that_gains_nothing_keeps_its_bytes() -> None:
+    old = {**files(), "training.json": _training(t(9))}
+    late = [r for r in column() if r.event_time >= t(6)]
+    new = fixture_columns.add_column_to_contract(
+        old, NEW, late, [], RULES, current_digest=DIGEST, weeks=WEEKS, private=False)
+    assert new["training.json"] == old["training.json"]
+
+
 def test_a_dropped_list_a_swapped_type_and_a_repeated_key_are_refused() -> None:
     old, new = _tampered(lambda state: state.pop("absent"))
     with pytest.raises(FixtureRefused):
         fixture_columns.only_new_column(old, new, NEW, RULES)
+    for empty in ({}, ""):              # was [], and reads as empty all the same
+        old, new = _tampered(lambda state, empty=empty: state.update(absent=empty))
+        with pytest.raises(FixtureRefused, match="not a list"):
+            fixture_columns.only_new_column(old, new, NEW, RULES)
     old, new = _tampered(lambda state: None)
     path = "private/backtests/15_fixture.json"
     body = json.loads(new[path])

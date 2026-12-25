@@ -760,7 +760,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 __all__ = ["APPROVAL_LABEL", "LABELS", "NOT_LEGAL_ADVICE", "PROPOSAL_LABEL", "RESEARCHED",
-           "Candidate", "Licence", "Limits", "Outcome", "ResearchRefused", "converse",
+           "Candidate", "Licence", "Limits", "Outcome", "ResearchRefused", "affordable", "converse",
            "describe", "flat", "main", "new_weeks", "parse_answer", "problem_statement",
            "render_evidence", "render_proposal", "research", "run", "split_known"]
 

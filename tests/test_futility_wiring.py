@@ -285,7 +285,7 @@ def test_the_basis_names_the_training_split(tmp_path: pathlib.Path) -> None:
     else:
         assert basis.startswith(f"training={twin.training.first}..")
         assert ",".join(twin.training.series()) in basis
-    assert loop.futility_basis(SimpleNamespace(training=None)) == "training=none"  # type: ignore[arg-type]
+    assert loop.futility_basis(SimpleNamespace(training=None, backtests=())) == "training=none"  # type: ignore[arg-type]
 
 
 def test_a_private_column_is_a_new_basis_though_training_does_not_show_it(
@@ -297,7 +297,7 @@ def test_a_private_column_is_a_new_basis_though_training_does_not_show_it(
     if twin.training is None:
         pytest.skip("the training split is not in this checkout")
     before = loop.futility_basis(twin)
-    monkeypatch.setattr(loop.holdout, "carried_digests", lambda backtests: frozenset({"a" * 64}))
+    monkeypatch.setattr(loop.holdout, "added_columns", lambda backtests: "a" * 64)
     after = loop.futility_basis(twin)
     assert after.startswith(before) and after != before
 

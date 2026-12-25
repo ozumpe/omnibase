@@ -67,7 +67,7 @@ from sis import fixture_columns, holdout, sensor_sources, sensor_trace
 from sis.atomic import write_text_atomic
 from sis.backtest import Backtest
 from sis.backtest import holdout as held_out
-from sis.episodic import ACCEPTED_OUTCOMES, EpisodicEvent
+from sis.episodic import EpisodicEvent
 from sis.fixture_builder import FixtureRefused
 from sis.holdout import weeks_key
 from sis.paths import PROJECT_ROOT, RUNTIME_DIR
@@ -148,8 +148,8 @@ def live(records: Sequence[Record], fixture: str) -> tuple[Record, str] | None:
     """
     for r in reversed(records):
         if r.state == STAGED and r.fixture == fixture:
-            ends = {e.state for e in records if e.digest == r.digest}
-            return r, next((s for s in (REJECTED, ADOPTED) if s in ends), STAGED)
+            return r, next((e.state for e in reversed(records) if e.digest == r.digest
+                            and e.state in (REJECTED, ADOPTED)), STAGED)
     return None
 
 
@@ -160,8 +160,10 @@ def verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str
     sandbox, a review, a canary or a cycle with nothing to build says nothing
     about the column. ADOPTED only once a model that passed on it is merged.
     One that passed and waits for its merge holds the verdict open; if its PR
-    is declined, the next judgement decides. Read in time order, each cycle
-    once, since the records of several runs are joined file by file.
+    is declined and no other waits, the next judgement decides. A feature
+    step that passed holds nothing open: it has no PR to wait for. Read in
+    time order, each cycle once, since the records of several runs are joined
+    file by file.
     """
     seen: set[str] = set()
     waiting: set[str] = set()       # the PRs of candidates that passed
@@ -172,13 +174,13 @@ def verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str
         if event.outcome in _MERGED and event.pr_id in waiting:
             return ADOPTED
         if event.outcome in _DECLINED and event.pr_id in waiting:
-            waiting.clear()
+            waiting.discard(event.pr_id)
         if event.holdout_digest != fixture or not holdout.judged_holdout(event):
             continue
         if event.outcome == "promoted":
             return ADOPTED
-        if event.outcome in ACCEPTED_OUTCOMES:
-            waiting.add(event.pr_id or "")
+        if event.outcome == "verified_awaiting_human_merge" and event.pr_id:
+            waiting.add(event.pr_id)
         elif event.reject_gate == "backtest" and not waiting:
             return REJECTED
     return None
@@ -232,7 +234,9 @@ def contract_files(backtests: Sequence[Backtest], *,
         for path, digest in ((b.fixture, b.fixture_sha256), (b.expect, b.expect_sha256)):
             data = (root / path).read_bytes()
             if digest is not None and hashlib.sha256(data).hexdigest() != digest:
-                raise FixtureRefused(f"{path} is not the file its index lists")
+                raise FixtureRefused(
+                    f"{path} is not the file its index lists. If a promotion was cut short, "
+                    f"finish it: python -m sis.contract_author review {_home(backtests)}")
             files[_relative(path, directory)] = data.decode("utf-8")
     for extra in (fixture_columns.PRIVATE_INDEX, fixture_columns.TRAINING,
                   fixture_columns.LINEAGE_FILE):
@@ -267,17 +271,22 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def series_input(contract: str, source: str, series: str, *, traces: pathlib.Path = TRACES,
-                 text: pathlib.Path = TEXT_TRACES
+def series_input(contract: str, source: str, series: str, *, home: str = "",
+                 traces: pathlib.Path = TRACES, text: pathlib.Path = TEXT_TRACES
                  ) -> tuple[SourceRules, list[Reading], list[Absent]]:
-    """The source's rules and every vintage of *series* its trace holds."""
+    """The source's rules and every vintage of *series* its trace holds.
+
+    A text source's schema is found under the contract, else under *home*, the
+    contract whose fixture it is judged on.
+    """
     from sis import scout, text_signals
 
     adapter = scout.ADAPTERS.get(source)
     if adapter is not None:
         rules, trace = adapter.rules, traces / f"{source}.jsonl"
-    elif source in text_signals.TEXT_ADAPTERS and contract in text_signals.SCHEMAS:
-        rules, trace = text_signals.SCHEMAS[contract].rules(source), text / f"{source}.jsonl"
+    elif source in text_signals.TEXT_ADAPTERS and (
+            schema := text_signals.SCHEMAS.get(contract, text_signals.SCHEMAS.get(home))):
+        rules, trace = schema.rules(source), text / f"{source}.jsonl"
     else:
         raise FixtureRefused(f"{source}: no adapter is written for it, so no rules to read by")
     if not trace.is_file():
@@ -321,11 +330,13 @@ def stage(name: str, backtests: Sequence[Backtest], *,
             + f": python -m sis.adoption settle --contract {current[0].contract}")
 
     weeks = weeks_key(backtests)
-    choice = pick(candidates, contract=name, approved=frozenset(approved),
-                  skip=closed(records, name, weeks))
+    # Another contract on the same fixture may have adopted a series already.
+    shown = _series(old)
+    choice = pick((c for c in candidates if c.series not in shown), contract=name,
+                  approved=frozenset(approved), skip=closed(records, name, weeks))
     if choice is None:
         return None
-    rules, readings, absent = series_input(name, choice.source, choice.series,
+    rules, readings, absent = series_input(name, choice.source, choice.series, home=home,
                                            traces=traces, text=text)
     source = approved[choice.source]
     private = (source.cls == sensor_sources.PRIVATE or choice.private
@@ -357,6 +368,24 @@ def _backup_path(ledger: pathlib.Path, name: str, digest: str) -> pathlib.Path:
     if any(p.is_symlink() for p in (base, path.parent, path)):
         raise FixtureRefused(f"{path}: a kept copy is never read or written through a symlink")
     return path
+
+
+def _series(files: Mapping[str, str]) -> frozenset[str]:
+    """Every series the fixture's episodes show."""
+    return frozenset(str(r["series"]) for path, text in files.items()
+                     if path.endswith("_fixture.json") for state in json.loads(text)["args"]
+                     for r in [*state["readings"], *state.get("absent", [])])
+
+
+def _read_backup(path: pathlib.Path) -> dict[str, str]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise FixtureRefused(f"{path}: the kept copy cannot be read as JSON") from exc
+    files = data.get("files") if isinstance(data, dict) else None
+    if not isinstance(files, dict) or not all(isinstance(v, str) for v in files.values()):
+        raise FixtureRefused(f"{path}: the kept copy does not map files to their text")
+    return files
 
 
 def _staged_files(directory: pathlib.Path, files: Iterable[str]) -> dict[str, str]:
@@ -408,10 +437,19 @@ def auto_promote(name: str, backtests: Sequence[Backtest], *,
     new = _staged_files(staged.directory, staged.files)
     old = contract_files(backtests, root=root)
     before = fixture_digest(backtests, old)
-    rules = series_input(name, record.source, record.series, traces=traces, text=text)[0]
-    fixture_columns.check_contract_change(
-        old, new, record.series, rules, current_digest=before, weeks=_week_names(backtests),
-        private=record.private or source.cls == sensor_sources.PRIVATE)
+    rules, readings, absent = series_input(name, record.source, record.series, home=home,
+                                           traces=traces, text=text)
+    weeks = _week_names(backtests)
+    private = (record.private or source.cls == sensor_sources.PRIVATE
+               or record.series in rules.licensed)
+    fixture_columns.check_contract_change(old, new, record.series, rules, current_digest=before,
+                                          weeks=weeks, private=private)
+    # And built again from the trace: values that only look right are not enough.
+    if new != fixture_columns.add_column_to_contract(
+            old, record.series, readings, absent, rules, current_digest=before, weeks=weeks,
+            private=private):
+        raise FixtureRefused(f"{home}: the staged column is not what the captured trace of "
+                             f"{record.source} gives now; stage it again")
     contract_author.promote(staged, approved=True, digest=record.digest,
                             specs_dir=root / "specs")
     done = replace(record, state=PROMOTED,
@@ -490,18 +528,21 @@ def revert(backtests: Sequence[Backtest], record: Record, *,
 
     home, weeks = _home(backtests), _week_names(backtests)
     path = _backup_path(ledger, home, record.digest)
-    before: dict[str, str] = json.loads(path.read_text(encoding="utf-8"))["files"]
+    before = _read_backup(path)
     current = contract_files(backtests, root=root)
+    if set(before) | {fixture_columns.LINEAGE_FILE} != set(current):
+        raise FixtureRefused(f"{path}: the kept copy has other files than the contract")
     restored_digest = fixture_digest(backtests, before)
     fixture_columns.check_contract_change(before, current, record.series, None,
                                           current_digest=restored_digest, weeks=weeks,
                                           private=record.private)
     # Everything the live lineage lists but the fixture coming back, whose own
     # judgements count without being listed.
-    carried = fixture_columns.read_lineage(current[fixture_columns.LINEAGE_FILE])[1]
+    lineage = fixture_columns.read_lineage(current[fixture_columns.LINEAGE_FILE])
     live_digest = fixture_digest(backtests, current)
     restored = {**before, fixture_columns.LINEAGE_FILE: fixture_columns.lineage_after(
-        live_digest, carried - {restored_digest}, weeks=weeks)}
+        live_digest, lineage.digests - {restored_digest}, weeks=weeks,
+        origin=lineage.origin)}
     draft = contract_author.ContractDraft(
         name=home, spec_ref=f"revert sensor adoption {record.source}/{record.series} "
                             "(OMNI-325)", files=restored)

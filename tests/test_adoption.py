@@ -7,6 +7,7 @@ import datetime
 import hashlib
 import json
 import pathlib
+from types import SimpleNamespace
 
 import pytest
 
@@ -15,6 +16,7 @@ from sis import (
     contract_author,
     fixture_columns,
     holdout,
+    loop,
     policy,
     run_lock,
     sensor_sources,
@@ -24,6 +26,7 @@ from sis.episodic import EpisodicEvent
 from sis.fixture_builder import FixtureRefused
 from sis.ports import RequiresHumanApproval
 from sis.scout import AFTER_THE_FACT, WARNS_AHEAD, Candidate
+from sis.sensor_input import SourceRules
 from tests.test_fixture_columns import NEW, RULES, column, episode
 
 NAME = "adopt_demo"
@@ -384,6 +387,7 @@ def _seq(*steps: tuple[str, str | None, str | None]) -> list[EpisodicEvent]:
 
 
 PASSED = ("verified_awaiting_human_merge", None, "7")
+OTHER = ("verified_awaiting_human_merge", None, "8")
 
 
 @pytest.mark.parametrize(("steps", "expected"), [
@@ -396,6 +400,10 @@ PASSED = ("verified_awaiting_human_merge", None, "7")
     ([("review_requested", "review_requested", None)], None),
     ([("error", "error", None)], None),
     ([("feature_step", None, None)], None),
+    ([("feature_step", None, None), ("rolled_back", "backtest", None)], adoption.REJECTED),
+    ([PASSED, OTHER, ("human_declined", None, "7"), ("human_merged", None, "8")],
+     adoption.ADOPTED),
+    ([PASSED, OTHER, ("human_declined", None, "7"), ("rolled_back", "backtest", None)], None),
     ([PASSED], None),
     ([PASSED, ("human_merged", None, "7")], adoption.ADOPTED),
     ([PASSED, ("human_merged", None, "8")], None),
@@ -547,3 +555,101 @@ def test_a_promotion_writes_the_index_last_and_can_be_completed(
     assert order[0] == fixture_columns.LINEAGE_FILE and len(order) == 5
     contract_author.promote(loaded, **kw)
     adoption.contract_files(_live(root)[0], root=root)   # every digest matches again
+
+
+def test_a_decoy_taken_out_leaves_the_futility_stop_standing(
+        staged_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Second review: the lineage stays after a revert, and the basis read it as
+    # a new input, so a stop on the unchanged inputs was forgotten.
+    root = staged_env[0]
+    monkeypatch.setattr(holdout, "_read_repo_file", _read(root))
+
+    def basis() -> str:
+        return loop.futility_basis(SimpleNamespace(  # type: ignore[arg-type]
+            training=None, backtests=_live(root)[0]))
+
+    before = basis()
+    assert before == "training=none"
+    _staged(staged_env)
+    _auto(staged_env)
+    assert basis().startswith(f"{before};fixture=")
+    _settle(staged_env, [_event(_live(root)[1], "rolled_back", "backtest")])
+    assert (root / "specs" / NAME / fixture_columns.LINEAGE_FILE).is_file()
+    assert basis() == before
+
+
+def test_a_series_a_sibling_contract_adopted_is_passed_over(
+        staged_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, _, ledger = staged_env
+    _staged(staged_env)
+    _auto(staged_env)
+    live, digest = _live(root)
+    _settle(staged_env, _seq_on(digest))
+    second = "EXT.B.W"
+    rules = SourceRules(source="ext", series={second: RULES.series[NEW]})
+    readings = [dataclasses.replace(r, series=second) for r in column()]
+    monkeypatch.setattr(adoption, "series_input", lambda *a, **_: (rules, readings, []))
+    other = f"{NAME}_dist"
+    staged = adoption.stage(other, live, approved=approved(), ledger=ledger, root=root,
+                            candidates=[cand(contract=other, score=0.9),
+                                        cand(second, contract=other, score=0.1)],
+                            staging_dir=root / "staging")
+    assert staged is not None and staged.candidate.series == second
+
+
+def _seq_on(digest: str) -> list[EpisodicEvent]:
+    events = _seq(PASSED, ("human_merged", None, "7"))
+    events[0].holdout_digest = digest
+    return events
+
+
+def test_a_staged_value_the_trace_does_not_hold_is_not_promoted(
+        staged_env, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = staged_env[0]
+    _staged(staged_env)
+    other = [dataclasses.replace(r, value=r.value - 1) for r in column()]
+    monkeypatch.setattr(adoption, "series_input", lambda *a, **_: (RULES, other, []))
+    before = _snapshot(root)
+    with pytest.raises(FixtureRefused, match="captured trace"):
+        _auto(staged_env)
+    assert _snapshot(root) == before
+
+
+@pytest.mark.parametrize("text", ["{", "[]", "{}", '{"files": []}', '{"files": {"a": 1}}',
+                                  '{"files": {"a": "b"}}'])
+def test_a_malformed_backup_is_refused_not_a_crash(staged_env, text: str) -> None:
+    root, _, ledger = staged_env
+    staged = _staged(staged_env)
+    _auto(staged_env)
+    adoption._backup_path(ledger, NAME, staged.digest).write_text(text)
+    with pytest.raises(FixtureRefused):
+        _settle(staged_env, [_event(_live(root)[1], "rolled_back", "backtest")])
+
+
+def test_a_promotion_cut_short_says_how_to_finish_it(staged_env) -> None:
+    root, backtests, _ = staged_env
+    path = root / backtests[0].fixture
+    path.write_text(path.read_text() + " ")
+    with pytest.raises(FixtureRefused, match=f"contract_author review {NAME}"):
+        adoption.contract_files(backtests, root=root)
+
+
+def test_the_last_word_on_a_column_stands() -> None:
+    staged = adoption.Record(contract=NAME, source="ext", series=NEW, weeks="w", at="t",
+                             state=adoption.STAGED, digest="d", fixture="f")
+    log = [staged, dataclasses.replace(staged, state=adoption.REJECTED),
+           dataclasses.replace(staged, state=adoption.ADOPTED)]
+    for n, state in ((1, adoption.STAGED), (2, adoption.REJECTED), (3, adoption.ADOPTED)):
+        assert adoption.live(log[:n], "f") == (staged, state)
+
+
+def test_a_text_schema_is_found_under_the_fixtures_contract(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from sis import text_signals
+
+    monkeypatch.setitem(text_signals.TEXT_ADAPTERS, "wire", object())
+    [name] = text_signals.SCHEMAS
+    with pytest.raises(FixtureRefused, match="no captured trace"):
+        adoption.series_input(f"{name}_dist", "wire", "X", home=name, text=tmp_path)
+    with pytest.raises(FixtureRefused, match="no adapter"):
+        adoption.series_input(f"{name}_dist", "wire", "X", text=tmp_path)

@@ -151,13 +151,14 @@ def test_a_stochastic_contract_is_not_screened(tmp_path: pathlib.Path) -> None:
     # ca_price_wholesale_dist ended as a harness fault.
     from sis.contract import ca_price_wholesale_dist
 
-    # The contract as declared: its own held-out weeks, a split long enough.
-    dist = ca_price_wholesale_dist()
-    long = split(120)
-    held = replace(long, state={**long.state})
-    object.__setattr__(dist, "training", held)
-    assert pretest.tail(held) and not pretest.screens(dist)
-    assert pretest.shown(dist) is held
+    # Twenty held-out weeks the split could screen, so only the kind differs.
+    [episode] = [_fixture(tmp_path, (TARGET, OTHER))]
+    held = tuple(replace(episode, name=(START + datetime.timedelta(weeks=w)).date().isoformat())
+                 for w in range(60, 85))
+    dist = replace(ca_price_wholesale_dist(), training=split(40), backtests=held)
+    assert pretest.screens(replace(ca_price_wholesale(), training=split(40), backtests=held))
+    assert not pretest.screens(dist)
+    assert pretest.shown(dist) is dist.training
     sandbox = tmp_path / "sandbox"
     sandbox.mkdir()
     assert gauntlet._gate_pretest(_ctx(  # type: ignore[arg-type]

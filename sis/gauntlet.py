@@ -1103,8 +1103,8 @@ def _gate_pretest(ctx: _GateContext) -> Result | None:
     if not isinstance(spec, FeatureContract) or spec.training is None or spec.skill is None:
         return None
     try:
-        shown = pretest.held_out_series(spec.backtests)
-        if shown is None or not pretest.screens(spec):
+        shown = pretest.screened_series(spec)
+        if shown is None:
             return None
         tail = pretest.episodes(spec.training, series=shown, ask_after=spec.ask_after)
     except ValueError as exc:

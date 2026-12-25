@@ -46,7 +46,7 @@ import json
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import PurePosixPath
-from typing import Any
+from typing import Any, NamedTuple
 
 from sis.backtest import PRIVATE_DIR, Backtest, TrainingSplit, check_training
 from sis.clock import parse_event_time
@@ -106,7 +106,7 @@ def is_private(path: str) -> bool:
     plain = PurePosixPath(path)
     if plain.is_absolute() or ".." in plain.parts or plain.as_posix() != path or "\\" in path:
         raise FixtureRefused(f"{path!r} is not a plain path inside its contract")
-    return plain.parts[:1] == (PRIVATE_DIR,)
+    return len(plain.parts) > 1 and plain.parts[0] == PRIVATE_DIR
 
 
 def _absent_record(item: Absent) -> dict[str, Any]:
@@ -189,7 +189,7 @@ def only_new_column(old: Mapping[str, str], new: Mapping[str, str], series: str,
         before, after = _load(old[path]), _load(new[path])
         if not _same({k: v for k, v in before.items() if k != "args"},
                      {k: v for k, v in after.items() if k != "args"}) \
-                or len(before["args"]) != len(after["args"]):
+                or not isinstance(after["args"], list) or len(before["args"]) != len(after["args"]):
             raise FixtureRefused(f"{path}: the question changed")
         for was, now in zip(before["args"], after["args"], strict=True):
             added += _state_added(path, was, now, series, rules)
@@ -206,6 +206,8 @@ def _state_added(path: str, was: Mapping[str, Any], now: Mapping[str, Any], seri
     if set(was) - set(now) or (set(now) - set(was) and not now.get("absent")):
         raise FixtureRefused(f"{path}: the episode's readings or absent list was "
                              "added or dropped")
+    if not all(isinstance(now[key], list) for key in ("readings", "absent") if key in now):
+        raise FixtureRefused(f"{path}: the episode's readings or absent is not a list")
     for key in ("readings", "absent"):
         if any(r.get("series") == series for r in was.get(key, ())):
             raise FixtureRefused(f"{path}: {series} was an input already")
@@ -262,7 +264,8 @@ def _through_the_door(readings: Sequence[Mapping[str, Any]],
 
 def refuse_public(series: str, *, private: bool, path: str) -> None:
     """A *private* series goes only into a contract's gitignored ``private/``. Pure."""
-    if private and not is_private(path):
+    hidden = is_private(path)       # refuses a path that is not plain, private or not
+    if private and not hidden:
         raise FixtureRefused(f"{series} is licensed or from a private source: it may be "
                              f"modelled, never written to a git-tracked file ({path})")
 
@@ -299,7 +302,8 @@ def _add_to_training(text: str, series: str, readings: Sequence[Reading],
     if not readings:
         return text
     wrapped = add_column({"args": [data["state"]]}, series, readings, absent)
-    return _dump({**data, "state": json.loads(wrapped)["args"][0]})
+    [state] = json.loads(wrapped)["args"]
+    return text if _same(state, data["state"]) else _dump({**data, "state": state})
 
 
 def _reindexed(text: str, new: Mapping[str, str]) -> str:
@@ -333,18 +337,21 @@ def add_column_to_contract(files: Mapping[str, str], series: str,
         new[PRIVATE_INDEX] = _reindexed(files[PRIVATE_INDEX], new)
     if TRAINING in files and not private and series not in rules.licensed:
         new[TRAINING] = _add_to_training(files[TRAINING], series, readings, absent, weeks)
-    new[LINEAGE_FILE] = lineage_after(current_digest, _carried(files, weeks), weeks=weeks)
+    carried, origin = _carried(files, weeks)
+    new[LINEAGE_FILE] = lineage_after(current_digest, carried, weeks=weeks, origin=origin)
     check_contract_change(files, new, series, rules, current_digest=current_digest,
                           weeks=weeks, private=private)
     return new
 
 
-def _carried(files: Mapping[str, str], weeks: Sequence[str]) -> frozenset[str]:
-    """The digests *files*' lineage carries for *weeks*; none from other weeks. Pure."""
-    if LINEAGE_FILE not in files:
-        return frozenset()
-    key, digests = read_lineage(files[LINEAGE_FILE])
-    return digests if key == names_key(weeks) else frozenset()
+def _carried(files: Mapping[str, str], weeks: Sequence[str]
+             ) -> tuple[frozenset[str], str | None]:
+    """The digests and the origin *files*' lineage has for *weeks*; none from others. Pure."""
+    if LINEAGE_FILE in files:
+        found = read_lineage(files[LINEAGE_FILE])
+        if found.weeks == names_key(weeks):
+            return found.digests, found.origin
+    return frozenset(), None
 
 
 @_refusing
@@ -383,8 +390,9 @@ def check_contract_change(old: Mapping[str, str], new: Mapping[str, str], series
             _before_the_exam(after, weeks)
         elif old[path] != new[path]:
             raise FixtureRefused(f"{path}: changed, and only the new column may change")
-    if read_lineage(new[LINEAGE_FILE]) != (
-            names_key(weeks), frozenset({current_digest, *_carried(old, weeks)})):
+    carried, origin = _carried(old, weeks)
+    if read_lineage(new[LINEAGE_FILE]) != Lineage(
+            names_key(weeks), frozenset({current_digest, *carried}), origin or current_digest):
         raise FixtureRefused(f"{LINEAGE_FILE}: must list the replaced fixture and what it "
                              "carried on these weeks, and nothing else")
 
@@ -397,28 +405,39 @@ def _before_the_exam(data: Mapping[str, Any], weeks: Sequence[str]) -> None:
                    contract=TRAINING)
 
 
-def lineage_after(current: str, carried: Iterable[str] = (), *, weeks: Iterable[str]) -> str:
+class Lineage(NamedTuple):
+    """What a ``holdout_lineage.json`` says."""
+
+    weeks: str                      # names_key of the held-out weeks it is for
+    digests: frozenset[str]         # the earlier fixtures whose judgements carry over
+    origin: str                     # the fixture on these weeks before any column was added
+
+
+def lineage_after(current: str, carried: Iterable[str] = (), *, weeks: Iterable[str],
+                  origin: str | None = None) -> str:
     """``holdout_lineage.json`` once a fixture with digest *current* is replaced
     by one with the same held-out *weeks*: its judgements, and those it
-    carried, count against the new one. Pure."""
+    carried, count against the new one. *origin* is the first fixture on
+    these weeks, *current* itself by default. Pure."""
     return _dump({"schema": LINEAGE_SCHEMA, "weeks": names_key(weeks),
-                  "digests": sorted({current, *carried})})
+                  "digests": sorted({current, *carried}), "origin": origin or current})
 
 
-def read_lineage(text: str) -> tuple[str, frozenset[str]]:
-    """The weeks key and the digests a ``holdout_lineage.json`` lists. Pure.
+def read_lineage(text: str) -> Lineage:
+    """What the text of a ``holdout_lineage.json`` says. Pure.
 
     Refuses a malformed file with ValueError.
     """
-    data = json.loads(text)
-    if not isinstance(data, dict) or type(data.get("schema")) is not int \
-            or data["schema"] != LINEAGE_SCHEMA or not isinstance(data.get("digests"), list) \
+    data = _load(text)
+    if not isinstance(data, dict) or set(data) != {"schema", "weeks", "digests", "origin"} \
+            or type(data["schema"]) is not int \
+            or data["schema"] != LINEAGE_SCHEMA or not isinstance(data["digests"], list) \
             or not all(isinstance(d, str) and _SHA256.match(d)
-                       for d in [data.get("weeks"), *data["digests"]]):
+                       for d in [data["weeks"], data["origin"], *data["digests"]]):
         raise ValueError(f"{LINEAGE_FILE}: not a schema-{LINEAGE_SCHEMA} list of digests")
-    return data["weeks"], frozenset(data["digests"])
+    return Lineage(data["weeks"], frozenset(data["digests"]), data["origin"])
 
 
-__all__ = ["LINEAGE_FILE", "LINEAGE_SCHEMA", "PRIVATE_INDEX", "TRAINING", "add_column",
+__all__ = ["LINEAGE_FILE", "LINEAGE_SCHEMA", "PRIVATE_INDEX", "TRAINING", "Lineage", "add_column",
            "add_column_to_contract", "check_contract_change", "is_private", "lineage_after",
            "only_new_column", "read_lineage", "refuse_public"]

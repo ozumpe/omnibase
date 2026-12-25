@@ -144,14 +144,20 @@ def held_out_series(backtests: Sequence[Backtest], *, root: pathlib.Path = PROJE
 
 def screens(spec: FeatureContract, *, root: pathlib.Path = PROJECT_ROOT) -> bool:
     """Whether the pretest gate judges *spec*'s candidates on its validation tail."""
+    return screened_series(spec, root=root) is not None
+
+
+def screened_series(spec: FeatureContract, *, root: pathlib.Path = PROJECT_ROOT
+                    ) -> frozenset[str] | None:
+    """The series a tail episode shows *spec*'s candidates, or None for no screen."""
     training = spec.training
     if spec.determinism is Determinism.STOCHASTIC:
-        return False  # eight weeks cannot separate two sets of samples
+        return None  # eight weeks cannot separate two sets of samples
     if training is None or spec.skill is None or not tail(training, ask_after=spec.ask_after):
-        return False
+        return None
     # An episode that cannot be read is no screen: the backtest gate reports it.
     held = held_out_series(spec.backtests, root=root)
-    return held is not None and held <= set(training.series())
+    return held if held is not None and held <= set(training.series()) else None
 
 
 def shown(spec: FeatureContract) -> TrainingSplit | None:
@@ -169,4 +175,4 @@ def hidden_weeks(training: TrainingSplit, *,
 
 
 __all__ = ["MIN_FIT_WEEKS", "TAIL_WEEKS", "episodes", "held_out_series", "hidden_weeks",
-           "screens", "shown", "tail", "visible"]
+           "screened_series", "screens", "shown", "tail", "visible"]

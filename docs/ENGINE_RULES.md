@@ -547,7 +547,9 @@ touch the code a rule is about. History (what changed when) belongs in
     any new firing (`futility.open_retrain`, OMNI-287). Over budget, the
     trigger is not asked at all (OMNI-257): it would page that a cycle starts. The basis is
     the contract's training split, its span and series (`loop.futility_basis`),
-    so a rotation or a new input series starts a fresh count.
+    so a rotation or a new input series starts a fresh count. While the held-out
+    fixture holds an adopted column its digest is part of the basis too; one
+    that lost and was taken out leaves the basis, and an earlier stop, as before.
   - **A held-out set is replaced only by weeks no candidate has seen judged**
     (`holdout.plan_rotation`, OMNI-225, D5's rotation). `scripts/build_fixture.py
     --fixture <name> --rotate` takes the unbroken run of weeks after the

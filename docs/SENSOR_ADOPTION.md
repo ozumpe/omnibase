@@ -15,8 +15,8 @@ all FORBIDDEN):
   by the held-out weeks, so a rejected series is not tried again on them.
 - Story 3: `policy.sensor_adoption` (host-only, default `human`). With
   `auto_new_approved`, `stage` also promotes the column itself, after
-  checking the staged files again against the live contract and the
-  approved file, and pages. `python -m sis.adoption settle --contract NAME`
+  checking the staged files again against the live contract, the
+  approved file and the captured trace, and pages. `python -m sis.adoption settle --contract NAME`
   reads the holdout judgements on the column's fixture. A model that passed
   and was merged records the series as adopted. A candidate the backtest gate
   refused records it as rejected; a fault, a review or a declined PR decides

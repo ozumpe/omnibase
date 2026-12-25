@@ -578,17 +578,17 @@ def futility_basis(contract: FeatureContract) -> str:
     from zero without a human reset (OMNI-228). A contract with no training
     split has the empty basis.
 
-    Once a sensor column was adopted on the held-out weeks (OMNI-325), the
-    fixture's own digest is part of it too: a private column never shows in
-    the training split, and it is a new input all the same.
+    While the held-out fixture holds an adopted sensor column (OMNI-325), its
+    digest is part of it too: a private column never shows in the training
+    split, and it is a new input all the same. One that lost and was taken out
+    again leaves the basis as it was, so an earlier stop still stands.
     """
     split = contract.training
-    if split is None:
-        return "training=none"
-    basis = (f"training={split.first}..{split.as_of.date().isoformat()};"
-             f"series={','.join(split.series())}")
-    if holdout.carried_digests(contract.backtests):
-        basis += f";fixture={(holdout.fixture_digest(contract.backtests) or '')[:12]}"
+    basis = "training=none" if split is None else (
+        f"training={split.first}..{split.as_of.date().isoformat()};"
+        f"series={','.join(split.series())}")
+    if (column := holdout.added_columns(contract.backtests)) is not None:
+        basis += f";fixture={column[:12]}"
     return basis
 
 

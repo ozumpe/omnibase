@@ -469,7 +469,7 @@ def test_the_lineage_file_is_read_from_the_contract_and_must_be_well_formed() ->
         holdout.carried_digests(held, fails(PermissionError()))
     good = json.loads(text)
     for bad in ({"digests": ["short"]}, {"schema": True}, {"digests": [A.upper()]},
-                {"weeks": None}, {"digests": ["z" * 64]}):
+                {"weeks": None}, {"origin": "x"}, {"note": 1}, {"digests": ["z" * 64]}):
         with pytest.raises(ValueError):
             holdout.carried_digests(held, lambda path, bad=bad: json.dumps(
                 {**good, **bad}).encode())

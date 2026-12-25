@@ -44,11 +44,15 @@ from collections.abc import Callable, Iterable, Sequence
 from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
 
 from sis.backtest import Backtest, holdout
 from sis.episodic import ACCEPTED_OUTCOMES, EpisodicEvent, EpisodicStore, JsonlEpisodicStore
 from sis.paths import PROJECT_ROOT, RUNTIME_DIR
 from sis.verdict import gate_named
+
+if TYPE_CHECKING:
+    from sis.fixture_columns import Lineage
 
 # Earlier runs' episodic logs, as the scheduled AWS runner fetches them from
 # the artifacts bucket's ``runs/`` (one directory per run). Below the runtime
@@ -293,6 +297,35 @@ def fixture_home(backtests: Sequence[Backtest]) -> str | None:
     return homes.pop() if len(homes) == 1 else None
 
 
+def _lineage(backtests: Sequence[Backtest], read: Callable[[str], bytes] | None
+             ) -> Lineage | None:
+    """The lineage beside the fixture, if there is one for these held-out weeks."""
+    from sis.fixture_columns import LINEAGE_FILE, read_lineage
+
+    home = fixture_home(backtests)
+    if home is None:
+        return None
+    try:
+        text = (read or _read_repo_file)(f"{home}/{LINEAGE_FILE}")
+    except (FileNotFoundError, KeyError):
+        return None
+    found = read_lineage(text.decode("utf-8"))
+    return found if found.weeks == weeks_key(backtests) else None
+
+
+def added_columns(backtests: Sequence[Backtest], read: Callable[[str], bytes] | None = None
+                  ) -> str | None:
+    """The fixture's digest while it holds an adopted column, else None (OMNI-325).
+
+    None again once a column that lost was taken out: the fixture is the one
+    the lineage started from, though the lineage still carries the column's
+    judgements.
+    """
+    lineage = _lineage(backtests, read)
+    digest = fixture_digest(backtests, read) if lineage is not None else None
+    return digest if lineage is not None and digest != lineage.origin else None
+
+
 def carried_digests(backtests: Sequence[Backtest], read: Callable[[str], bytes] | None = None
                     ) -> frozenset[str]:
     """The earlier fixtures whose judgements the current one inherits (OMNI-325).
@@ -307,18 +340,8 @@ def carried_digests(backtests: Sequence[Backtest], read: Callable[[str], bytes] 
     Listing a digest can only use up judgements, never return any, so the
     file is safe in one direction; ``specs/`` is FORBIDDEN in the other.
     """
-    from sis.fixture_columns import LINEAGE_FILE, read_lineage
-
-    home = fixture_home(backtests)
-    if home is None:
-        return frozenset()
-    reader = read or _read_repo_file
-    try:
-        text = reader(f"{home}/{LINEAGE_FILE}")
-    except (FileNotFoundError, KeyError):
-        return frozenset()
-    weeks, digests = read_lineage(text.decode("utf-8"))
-    return digests if weeks == weeks_key(backtests) else frozenset()
+    lineage = _lineage(backtests, read)
+    return lineage.digests if lineage is not None else frozenset()
 
 
 def counts_repeats(declared: bool | None, default: bool) -> bool:
@@ -469,7 +492,7 @@ def recorded_events(
 
 __all__ = [
     "AFTER_BACKTEST", "BEFORE_BACKTEST", "HISTORY_DIR", "HOLDOUT_SPENT", "Budget", "Rotation",
-    "budget", "carried_digests", "counts", "counts_repeats", "fixture_digest",
+    "added_columns", "budget", "carried_digests", "counts", "counts_repeats", "fixture_digest",
     "fixture_home", "held_out_weeks", "history_events",
     "judged_holdout", "names_key", "plan_rotation", "recorded_events", "refusal",
     "spent", "weeks_key",

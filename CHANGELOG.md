@@ -45,6 +45,11 @@ release renames that heading to the new tag.
   the index last; `sis.adoption` takes the run lock and audits each write; an
   adopted private column resets the futility stop; `pretest` skips stochastic
   contracts and shows only the held-out fixture's series.
+- OMNI-325 (second review of PR 333): a passed feature step or one declined PR
+  no longer blocks a column's verdict; taking a losing column out leaves an
+  earlier futility stop standing (the lineage records its `origin`); a column
+  is promoted only if the captured trace gives the same values; a sibling
+  contract passes over a series its fixture already holds.
 - OMNI-321: `discovery.research_spend_usd` is $5.00 (was $1.00), and a run
   spends at most what the hard spend cap has left, where before a cap that
   did not fit whole refused the run.
