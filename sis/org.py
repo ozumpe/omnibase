@@ -33,6 +33,7 @@ from sis import (
     gauntlet,
     holdout,
     llm,
+    memorised,
     promotion,
     review,
     verdict,
@@ -1202,6 +1203,13 @@ def run_cycle(
     backend, runs = str(config.get("proposer.backend")), int(config.get("proposer.workbench_runs"))
     if (why := workbench.refusal(named_spec, backend, runs, gauntlet.sandbox_mode())) is not None:
         raise RuntimeError(why)
+    # Held-out weeks the proposing model may have read about (OMNI-226): said,
+    # or refused before any spend, as proposer.memorised_weeks asks.
+    rule = memorised.configured_rule()
+    if (why := memorised.refusal(named_spec, rule)) is not None:
+        raise RuntimeError(why)
+    if (standing := memorised.standing(named_spec, rule)) is not None:
+        print(f"[sis] {standing}", file=sys.stderr)
     uses_workbench = workbench.applies(named_spec, backend, runs)
     estimate_usd = reserved_usd(named_spec, estimate_usd)
     ceo, pm, cto, designer, swe, qa, devops = (

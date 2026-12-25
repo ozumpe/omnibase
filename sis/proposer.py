@@ -39,7 +39,7 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
-from sis import config, llm, pretest, workbench
+from sis import config, llm, memorised, pretest, workbench
 from sis.backtest import Split, TrainingSplit, holdout
 from sis.contract import (
     Contract,
@@ -309,7 +309,7 @@ def _build_prompt(current_source: str, spec: FeatureContract,
         parts.append(f"\nThe module that defines those laws, inputs and baselines:\n\n"
                      f"{oracle}\n")
     if spec.backtests:
-        parts.append(_backtest_bar(spec))
+        parts.append(_backtest_bar(memorised.judged_spec(spec, memorised.configured_rule())))
     split = pretest.shown(spec)
     if split is not None:
         # Less the pretest gate's validation tail when it screens (OMNI-325):
@@ -320,6 +320,10 @@ def _build_prompt(current_source: str, spec: FeatureContract,
         if current_source.strip() else "\nThere is no module yet: write it from scratch.\n")
     parts.append("\nReturn the complete module, correct and fully typed.")
     return "".join(parts) + _history_section(history, building=True)
+
+
+_TABLE_BAR = ("The module's literals may hold at most {limit} numbers, digits in text "
+              "included: fit a few coefficients, never embed a table of values.")
 
 
 def _backtest_bar(spec: FeatureContract) -> str:
@@ -362,6 +366,7 @@ def _backtest_bar(spec: FeatureContract) -> str:
             f"{skill.margin:.0%} below that of the baseline `{skill.baseline}` defined in "
             f"the module above{confirmed}. Matching the baseline is a rejection: the module must "
             "carry information the baseline ignores.")
+    lines.append(_TABLE_BAR.format(limit=memorised.configured_limit()))
     lines.append("A rejection names the rule and the episode that failed it, never a "
                  "recorded value or by how much it was missed.")
     return "\n".join(lines) + "\n"
@@ -411,6 +416,7 @@ def _sampled_bar(spec: FeatureContract) -> str:
         )
         lines.append(f"- the scenario bounds defined in the module above must hold for "
                      f"your samples: {rules}.")
+    lines.append(_TABLE_BAR.format(limit=memorised.configured_limit()))
     lines.append("A rejection names the rule that failed, never a recorded value or by "
                  "how much it was missed.")
     return "\n".join(lines) + "\n"

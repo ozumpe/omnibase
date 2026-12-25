@@ -32,6 +32,13 @@ release renames that heading to the new tag.
   inconclusive verdict applies to `ca_price_wholesale_dist`, which used to call
   it a rejection. The worst miss is recorded as `worst_miss` in the private
   episodic log only.
+- OMNI-226: a new `embedded_data` gate refuses a forecast that carries more
+  than 100 numbers in its literals (`proposer.embedded_numbers_max`). Each
+  cycle says how many held-out weeks are after the proposing model's training
+  cutoff (`proposer.training_cutoffs`); `proposer.memorised_weeks=refuse`
+  judges on those alone. For Claude Opus 5.6 that is 0 of 354 today, so the
+  default is `warn`. Docker tests check that neither a gate nor the workbench
+  can open a connection.
 - OMNI-342: a sandbox kill after a timeout waits until docker reports the
   container stopped, sending the kill again if needed, and warns if it
   still runs after 15 s (fixes a CI flake where the worker reported a

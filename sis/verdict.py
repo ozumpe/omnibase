@@ -197,6 +197,7 @@ def legacy_gate(reason: str | None) -> str | None:
         ("backtest failed", "backtest"),
         ("backtest inconclusive", "backtest_inconclusive"),
         ("pretest failed", "pretest"),
+        ("embedded data:", "embedded_data"),
         ("slo exceeded", "slo"),
         ("slo workload raised", "slo_error"),
         ("invariant violated in sandbox", "invariant"),

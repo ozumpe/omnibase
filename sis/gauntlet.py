@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from sis import canonical, config, pretest, scoring
+from sis import canonical, config, memorised, pretest, scoring
 from sis import verdict as verdict_mod
 from sis.backtest import (
     DEFAULT_COMPARATOR,
@@ -1197,6 +1197,13 @@ def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
     spec, oracle_mod = ctx.contract, ctx.oracle
     if not spec.backtests:
         return None
+    if judged:
+        # Only the weeks the proposing model cannot have read about, when the
+        # configuration asks for that (OMNI-226).
+        try:
+            spec = memorised.judged_spec(spec, memorised.configured_rule())
+        except ValueError as exc:
+            return _harness(f"harness: the backtest gate has no weeks to judge on — {exc}")
 
     comparators_src = pathlib.Path(COMPARATORS_PATH)
     if not comparators_src.exists():
@@ -1573,7 +1580,7 @@ def _timed_out(result: subprocess.CompletedProcess[str], gate: str) -> Result | 
 DOCKER_FAULT_CODES = frozenset({125, 126, 127})
 
 # Gates that never touch the sandbox; a failure there cannot be a sandbox fault.
-_IN_PROCESS_GATES = frozenset({GateName.AST, GateName.NOOP})
+_IN_PROCESS_GATES = frozenset({GateName.AST, GateName.EMBEDDED_DATA, GateName.NOOP})
 
 # The pre-OMNI-208 reading of an old record's reason; validate() itself sets
 # a typed verdict on every failure and never parses one.
@@ -1706,6 +1713,15 @@ def _gate_ast(ctx: _GateContext) -> Result | None:
     except SyntaxError as exc:
         return _reject("ast", f"SyntaxError: {exc}")
     return None
+
+
+def _gate_embedded_data(ctx: _GateContext) -> Result | None:
+    """A module judged on held-out history may not carry a table of values (OMNI-226).
+
+    Before anything runs, so a remembered price series spends no judgement.
+    """
+    refused = memorised.table_refusal(ctx.code_str, ctx.contract, memorised.configured_limit())
+    return None if refused is None else _reject("embedded_data", refused)
 
 
 def _gate_noop(ctx: _GateContext) -> Result | None:
@@ -2819,6 +2835,7 @@ def _slo_round(ctx: _GateContext, slo: DomainSLO, *, start: int) -> Result | lis
 
 _GATES: dict[GateName, Callable[[_GateContext], Result | None]] = {
     GateName.AST: _gate_ast,
+    GateName.EMBEDDED_DATA: _gate_embedded_data,
     GateName.NOOP: _gate_noop,
     GateName.MYPY: _gate_mypy,
     GateName.INTERFACE: _gate_interface,

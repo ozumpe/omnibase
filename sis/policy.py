@@ -126,6 +126,8 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # The training split's validation tail: what the proposer may not see,
     # and the screen before a holdout judgement (OMNI-325).
     "sis/pretest.py",
+    # What a candidate may remember of the exam, and which weeks count (OMNI-226).
+    "sis/memorised.py",
     # Which discovered data sources a human approved, and the check that a
     # source's licence still reads as approved (OMNI-323). A loop able to edit
     # it could approve its own inputs. The approved list itself is

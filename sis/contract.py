@@ -93,6 +93,9 @@ class GateName(str, Enum):
     """
 
     AST = "ast"
+    # How many numbers a module judged on held-out history carries (OMNI-226,
+    # sis.memorised): a table of remembered prices is not a model.
+    EMBEDDED_DATA = "embedded_data"
     NOOP = "noop"
     MYPY = "mypy"
     INTERFACE = "interface"
@@ -661,6 +664,7 @@ class FeatureContract:
         """The Class-2 profile: the right shape, the spec's cases, and history."""
         return (
             GateName.AST,
+            GateName.EMBEDDED_DATA,
             GateName.MYPY,
             GateName.INTERFACE,
             GateName.ACCEPTANCE,

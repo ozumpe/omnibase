@@ -85,6 +85,15 @@ from sis.paths import PROJECT_ROOT
 CONFIG_FILE = PROJECT_ROOT / "config.yml"
 
 
+# Anthropic's training data cutoffs, read on 2026-12-25 from the model pages at
+# platform.claude.com/docs/en/models and support article 8114494 (OMNI-226).
+DEFAULT_TRAINING_CUTOFFS = (
+    "claude-opus-5-6=2026-10-31", "claude-opus-5-5=2026-06-30", "claude-opus-5=2026-05-31",
+    "claude-opus-4-8=2026-01-31", "claude-sonnet-5-5=2026-06-30", "claude-sonnet-5=2026-01-31",
+    "claude-haiku-5-5=2026-06-30", "claude-fable-5-1=2026-06-30", "claude-fable-5=2026-01-31",
+)
+
+
 class ConfigTier(str, Enum):
     """How strongly a key is protected *from a human operator*.
 
@@ -374,6 +383,23 @@ SCHEMA: tuple[Key, ...] = (
         "SIS_PROPOSER_RETRY_OUTPUT_LIMIT",
         "Output limit of the one retry a proposal cut off at output_limit gets. "
         "Cut off again, the run stops.", positive=True),
+    # What a proposed forecast may remember of its exam (OMNI-226, sis.memorised).
+    # Forbidden like the gates: these decide what a verdict is worth.
+    Key("proposer", "embedded_numbers_max", ConfigTier.FORBIDDEN, Kind.INT, 100,
+        "SIS_EMBEDDED_NUMBERS_MAX",
+        "Numbers a module judged on held-out history may carry in its literals, "
+        "text included. More is a table of remembered values, refused before it runs.",
+        positive=True),
+    Key("proposer", "memorised_weeks", ConfigTier.FORBIDDEN, Kind.STR, "warn",
+        "SIS_MEMORISED_WEEKS",
+        "Held-out weeks from before the proposing model's training cutoff: 'warn' "
+        "judges on all weeks and says how many are after it; 'refuse' judges only on "
+        "those, and refuses a cycle with fewer than brakes.holdout_rotation_min_weeks.",
+        choices=("warn", "refuse")),
+    Key("proposer", "training_cutoffs", ConfigTier.FORBIDDEN, Kind.STR_LIST,
+        DEFAULT_TRAINING_CUTOFFS, "SIS_TRAINING_CUTOFFS",
+        "Training cutoff per model, one model=YYYY-MM-DD each: the last day the model "
+        "may have read about. Vendors name a month; its last day is used."),
     # The workbench (OMNI-206): a real proposer building a feature with a
     # training split may run code on it in the docker sandbox before it
     # submits. Forbidden like the sandbox and the brakes: these decide what
@@ -1106,6 +1132,9 @@ class ProposerConfig:
     llm_model: str | None
     output_limit: int
     retry_output_limit: int
+    embedded_numbers_max: int
+    memorised_weeks: str
+    training_cutoffs: tuple[str, ...]
     workbench_runs: int
     workbench_run_seconds: float
     workbench_output_chars: int

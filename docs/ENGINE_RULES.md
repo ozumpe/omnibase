@@ -443,6 +443,24 @@ touch the code a rule is about. History (what changed when) belongs in
     at 95%, and at most 1% of the weeks off by more than 10%). Its fixture is private, so the contract is registered only
     once `specs/ca_price_wholesale/private.json` is promoted; a malformed one
     makes only this contract unavailable, with the reason (OMNI-176).
+  - **A forecast may not remember its exam** (`sis/memorised.py`, OMNI-226).
+    The held-out weeks are history a language model may have read. (1) The
+    `embedded_data` gate, right after syntax, refuses a module judged on
+    held-out history whose literals could hold more than
+    `proposer.embedded_numbers_max` numbers (100; the largest stub has 41),
+    digits in strings and unbroken text included. It looks at the module only
+    and never compares it with the fixture, which would say which numbers were
+    right. A static count can be evaded, so (2) does not depend on it.
+    (2) `proposer.training_cutoffs` holds each model's training cutoff.
+    Under `proposer.memorised_weeks: warn` (default) the verdict uses every
+    held-out week and each cycle prints how many are after the cutoff; under
+    `refuse` only those weeks are judged, and a cycle with fewer than
+    `brakes.holdout_rotation_min_weeks`, or a model without a cutoff, is
+    refused before spend. For `claude-opus-5-6` (October 2026) none of
+    `ca_price_wholesale`'s 354 weeks is after it, so `refuse` waits for a
+    rotation. (3) No sandboxed program can open a connection: docker's
+    `--network none`, tested in the gates' worker, a gate command and the
+    workbench without the Python-level guard.
   - **A stochastic contract changes only the backtest's comparator** (OMNI-313,
     Phase C 2). With `determinism: stochastic` the gate batches `sampled_runs`
     calls (a contract field, default 32) per episode in the candidate's worker,
@@ -707,7 +725,8 @@ touch the code a rule is about. History (what changed when) belongs in
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
     OMNI-35), how a sensor column gets into a fixture, which one, and the
     screen on training weeks (`sis/fixture_columns.py`, `sis/adoption.py`,
-    `sis/pretest.py`, OMNI-325), which scenario generator drives a twin (`sis/scenarios.py`,
+    `sis/pretest.py`, OMNI-325), what a candidate may remember of its exam and
+    which weeks count then (`sis/memorised.py`, OMNI-226), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
     error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
     rules a stochastic forecast is judged by (`sis/scoring.py`, OMNI-312), how judgements of a

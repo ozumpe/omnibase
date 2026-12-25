@@ -52,6 +52,7 @@ QUESTIONS: Mapping[str, str] = {
 # gate's own reason is never shown.
 _GATE_SENTENCES: Mapping[str, str] = {
     "ast": "The code did not parse.",
+    "embedded_data": "It carried a table of numbers instead of a model.",
     "noop": "It changed nothing that matters.",
     "mypy": "It failed the type check.",
     "interface": "It did not keep the contract's interface.",

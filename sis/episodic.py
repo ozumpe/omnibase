@@ -93,7 +93,7 @@ class EpisodicEvent:
     pr_id: str | None = None
     candidate_sha: str | None = None
     gauntlet_passed: bool | None = None
-    # reject_gate: ast | noop | mypy | interface | acceptance | invariant
+    # reject_gate: ast | embedded_data | noop | mypy | interface | acceptance | invariant
     #            | backtest | backtest_inconclusive | correctness | benchmark
     #            | benchmark_inconclusive
     #            | benchmark_unmeasurable | benchmark_malformed | policy | timeout
