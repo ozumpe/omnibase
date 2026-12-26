@@ -7,6 +7,7 @@ import datetime
 import hashlib
 import json
 import pathlib
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -653,3 +654,120 @@ def test_a_text_schema_is_found_under_the_fixtures_contract(
         adoption.series_input(f"{name}_dist", "wire", "X", home=name, text=tmp_path)
     with pytest.raises(FixtureRefused, match="no adapter"):
         adoption.series_input(f"{name}_dist", "wire", "X", text=tmp_path)
+
+
+# --- between ephemeral boxes, in human mode (OMNI-349) ---------------------------
+
+
+@pytest.fixture
+def human_env(staged_env, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(adoption, "mode", lambda: adoption.HUMAN)
+    pages: list[tuple[str, str]] = []
+    return staged_env, pages, lambda title, body: pages.append((title, body))
+
+
+def _stage(env, backtests, page=None, pool=None, name: str = NAME):
+    root, _, ledger = env
+    return adoption.stage(name, backtests, candidates=[cand()] if pool is None else pool,
+                          approved=approved(), ledger=ledger, staging_dir=root / "staging",
+                          root=root, page=page)
+
+
+def test_a_staged_column_pages_what_to_review_and_never_a_value(human_env) -> None:
+    env, pages, page = human_env
+    staged = _stage(env, env[1], page)
+    assert staged is not None
+    [(title, body)] = pages
+    for part in (NAME, "ext", NEW, WARNS_AHEAD, "0.50", staged.digest):
+        assert part in title + body, part
+    for reading in column():
+        assert repr(reading.value) not in (title + body).replace(staged.digest, "")
+
+
+def test_nothing_to_stage_pages_nobody(human_env) -> None:
+    env, pages, page = human_env
+    assert _stage(env, env[1], page, pool=[]) is None
+    assert pages == [] and not (env[0] / "staging").exists() and not env[2].exists()
+
+
+def test_a_second_box_does_not_replace_a_column_that_waits_for_review(
+        human_env, tmp_path: pathlib.Path) -> None:
+    # The box is rebuilt from the tag: all it has is the ledger and the
+    # staging folder the first one kept, whichever contract asks.
+    env, pages, page = human_env
+    staged = _stage(env, env[1], page)
+    assert staged is not None
+    better = cand("EXT.B.W", score=0.99)
+    for name in (NAME, f"{NAME}_dist"):
+        with pytest.raises(adoption.NotYet, match="waits for a review"):
+            _stage(env, env[1], page, name=name,
+                   pool=[dataclasses.replace(better, contract=name)])
+    assert contract_author.load_staged(NAME, staging_dir=env[0] / "staging").digest \
+        == staged.digest
+    assert len(pages) == 1 and len(adoption.read_ledger(env[2])) == 1
+    # Nor is there anything to settle while the ledger is ahead of specs/.
+    assert adoption.settle(NAME, env[1], [], ledger=env[2], staging_dir=env[0] / "staging",
+                           root=env[0], page=page) is None
+
+
+def test_a_declined_column_makes_room_for_the_next(human_env, monkeypatch) -> None:
+    env, _, _ = human_env
+    _stage(env, env[1])
+    adoption.conclude(NAME, env[1], source="ext", series=NEW, state=adoption.REJECTED,
+                      reason="not wanted", ledger=env[2])
+    second = "EXT.B.W"
+    rules = SourceRules(source="ext", series={second: RULES.series[NEW]})
+    monkeypatch.setattr(adoption, "series_input", lambda *a, **_: (
+        rules, [dataclasses.replace(r, series=second) for r in column()], []))
+    staged = _stage(env, env[1], pool=[cand(second)])
+    assert staged is not None and staged.candidate.series == second
+
+
+def test_a_lost_staging_folder_is_staged_again(human_env) -> None:
+    env, _, _ = human_env
+    first = _stage(env, env[1])
+    shutil.rmtree(env[0] / "staging")
+    again = _stage(env, env[1])
+    assert first is not None and again is not None and again.digest == first.digest
+
+
+def test_a_staged_revert_pages_once_and_is_kept(human_env) -> None:
+    env, pages, page = human_env
+    root, _, ledger = env
+    staged = _stage(env, env[1], page)
+    assert staged is not None
+    contract_author.promote(contract_author.load_staged(NAME, staging_dir=root / "staging"),
+                            approved=True, digest=staged.digest, specs_dir=root / "specs")
+    live, digest = _live(root)
+    pages.clear()
+    for _ in range(2):      # two weekly runs before you promote the revert
+        done = adoption.settle(NAME, live, [_event(digest, "rejected", "backtest")],
+                               ledger=ledger, staging_dir=root / "staging", root=root, page=page)
+        assert done is not None and done.state == adoption.REJECTED
+        with pytest.raises(adoption.NotYet, match="revert is pending"):
+            _stage(env, live, page, pool=[cand("EXT.B.W")])
+    revert = contract_author.load_staged(NAME, staging_dir=root / "staging")
+    [(title, body)] = pages
+    for part in (NAME, "ext", NEW, WARNS_AHEAD, "0.50", revert.digest):
+        assert part in title + body, part
+
+
+def test_waiting_is_a_line_not_a_failure(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
+                                         capsys: pytest.CaptureFixture[str]) -> None:
+    real = run_lock.acquire
+    monkeypatch.setattr(run_lock, "acquire", lambda path=None: real(tmp_path / "loop.lock"))
+
+    def waits(*_: object) -> int:
+        raise adoption.NotYet("x waits for a review")
+
+    monkeypatch.setattr(adoption, "_command", waits)
+    assert adoption.main(["stage", "--contract", "ca_price_persistence"]) == 0
+    assert "waits for a review" in capsys.readouterr().out
+
+
+def test_a_ledger_line_from_before_the_tag_was_kept_still_reads(tmp_path: pathlib.Path) -> None:
+    path = tmp_path / "ledger.jsonl"
+    path.write_text(json.dumps({"contract": NAME, "source": "ext", "series": NEW, "weeks": "w",
+                                "state": "staged", "at": "2026-12-25T00:00:00+00:00"}) + "\n")
+    [record] = adoption.read_ledger(path)
+    assert record.tag == "" and record.score is None

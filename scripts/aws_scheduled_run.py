@@ -474,15 +474,25 @@ fi
 # Sensor discovery's state, kept in the bucket between ephemeral boxes
 # (OMNI-321): the worklist, the researched and read ledgers, the ranked
 # candidates and the discovered sources' traces. Local dir -> bucket prefix.
-DISCOVERY_DIRS = (("runtime/discovery", "discovery/state"),
+# The staged contract change (OMNI-349) comes first, so a write-back cut short
+# leaves a staged change the ledger lacks, which is only staged again.
+DISCOVERY_DIRS = (("runtime/contract_staging", "discovery/staging"),
+                  ("runtime/discovery", "discovery/state"),
                   ("runtime/sensor_traces/discovered", "discovery/traces/discovered"),
                   ("runtime/sensor_traces/text", "discovery/traces/text"))
-_DISCOVERY_MODULES = "import sis.research, sis.scout, sis.text_signals"
-# In order: text signals before the scout, which ranks their flags too.
+# NotYet marks a release whose adoption never replaces a change under review.
+_DISCOVERY_MODULES = ("import sis.research, sis.scout, sis.text_signals; "
+                      "from sis.adoption import NotYet")
+# On the box a column is only ever staged: a human promotes it.
+_ADOPT_MODE = "--policy-sensor-adoption human"
+# In order: text signals before the scout, which ranks their flags too; the
+# verdict on the last column before the next one is staged.
 DISCOVERY_STEPS = (("sis.discovery", "worklist", "worklist"),
                    ("sis.research", "run", "research"),
                    ("sis.text_signals", "run", "text"),
-                   ("sis.scout", "run", "scout"))
+                   ("sis.scout", "run", "scout"),
+                   ("sis.adoption", f"settle {_ADOPT_MODE}", "settle"),
+                   ("sis.adoption", f"stage {_ADOPT_MODE}", "stage"))
 # What discovery adds to after the loop's last sync: the log, the spend and its
 # own model calls.
 _RESYNCED = ("loop.log", "episodic.jsonl", "episodic_state.json", "llm_calls.jsonl")
@@ -496,10 +506,12 @@ def discovery_lines(contract: str, run_id: str,
     (SIGTERM, Ctrl-C, the run's time limit) or HOLDING line since the run's
     start marker, so a box being taken down never starts paid research.
     Worklist, research, text signals and scout run in that order on the
-    contract (the scout ranks the text flags too), each one's failure a log
-    line, never the run's. Their state is fetched from the bucket first and
-    written back after, so a new box neither re-proposes a source nor pays
-    twice for a document. If the state cannot be fetched, nothing runs: this
+    contract (the scout ranks the text flags too), then the adoption step
+    settles the last sensor column and stages the next for a human's review
+    (OMNI-349); each one's failure is a log line, never the run's. Their
+    state is fetched from the bucket first and written back after, so a new
+    box neither re-proposes a source, pays twice for a document nor replaces
+    a change under review. If the state cannot be fetched, nothing runs: this
     box alone would start from empty. A failed write-back pages. The log and
     the spend state are synced to the run's folder again afterwards, since
     the loop's own last sync came before discovery. Spend comes out of the

@@ -358,8 +358,10 @@ poetry run python -m sis.scout run --contract ca_price_wholesale
   `discovery.scout_max_fetches` and `discovery.scout_max_fetches_per_source`.
   A failing source is a skip; nothing is adopted here.
 
-Adopting a ranked series as a model input (OMNI-325) is designed, not built:
-`docs/SENSOR_ADOPTION.md`.
+Adopting a ranked series as a model input is the next step
+(`python -m sis.adoption`, OMNI-325): it stages the series as a new column of
+the contract's fixture for your review. The weekly AWS run does this after the
+scout when it runs with `--discovery` (OMNI-349). See `docs/SENSOR_ADOPTION.md`.
 
 ## Text sources to dated flags (OMNI-326)
 

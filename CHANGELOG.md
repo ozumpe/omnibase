@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-349: with `--discovery`, the weekly AWS run also settles the last sensor
+  column and stages the next one for a human's review, always in mode `human`.
+  The staged change is kept in the private bucket (`discovery/staging/`) and
+  pages once, without values. `sis.adoption stage` no longer replaces a column
+  that waits for a review, and waiting is a log line, not a failure. The box
+  needs a release with this change; an older one skips discovery.
 - OMNI-357: each contract has its own deploy slot: blue, green, live version and
   pending PR in the `SelfModel`, and one deploy adapter in the `Workspace`.
   Merging or closing one contract's PR no longer touches another's, and after a

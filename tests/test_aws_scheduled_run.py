@@ -214,6 +214,11 @@ case "$*" in
   *"python -m sis.research run"*)
     mkdir -p runtime/discovery; echo '{"week": "w"}' >> runtime/discovery/researched.jsonl
     exit "${FAKE_RESEARCH_EXIT:-0}" ;;
+  *"python -m sis.adoption stage"*)
+    if [ -n "${FAKE_ADOPTION_EXIT:-}" ]; then exit "$FAKE_ADOPTION_EXIT"; fi
+    staged=runtime/contract_staging/ca_price_wholesale
+    if [ -f "$staged/MANIFEST.json" ]; then echo "a column waits for a review"
+    else mkdir -p "$staged"; echo "$RANDOM$RANDOM" > "$staged/MANIFEST.json"; fi ;;
   *"run python -c"*ScoredWeek*)
     if grep -q torn runtime/episodic_scored.jsonl; then
       echo "JSONDecodeError: Expecting value" >&2; exit 1
@@ -1847,7 +1852,7 @@ def test_discovery_runs_after_the_loop_and_keeps_its_state(tmp_path: pathlib.Pat
     assert code == 0, log
     order = [calls.index(f"python -m {m}") for m in
              ("sis.discovery worklist", "sis.research run", "sis.text_signals run",
-              "sis.scout run")]
+              "sis.scout run", "sis.adoption settle", "sis.adoption stage")]
     assert calls.index("main.py") < order[0] and order == sorted(order)
     assert calls.index("aws s3 sync s3://the-bucket/discovery/state/") < order[0]
     assert calls.index("aws s3 sync runtime/discovery/ s3://the-bucket/discovery/state/") \
@@ -1901,6 +1906,38 @@ def test_a_failing_discovery_step_never_ends_the_run(tmp_path: pathlib.Path) -> 
     assert code == 0, log
     assert "sis.research failed; the rest goes on" in log
     assert "python -m sis.scout run" in calls
+    assert f"[scheduled] {RUN} exit 0" in log
+
+
+def test_adoption_only_stages_on_the_box(tmp_path: pathlib.Path) -> None:
+    # OMNI-349: the mode is passed each time, so nothing on the box sets it.
+    script = sr.runner_script(_cfg(contract="ca_price_wholesale_dist", discovery=True))
+    for verb in ("settle", "stage"):
+        assert (f"python -m sis.adoption {verb} --policy-sensor-adoption human "
+                "--contract ca_price_wholesale_dist") in script
+    assert "contract_author" not in script and "auto_new_approved" not in script
+
+
+def test_the_next_box_finds_the_staged_change(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    kept = tmp_path / "bucket" / "discovery" / "staging" / "ca_price_wholesale" / "MANIFEST.json"
+    first = kept.read_text()
+    shutil.rmtree(home / "omnibase" / "runtime")     # a new box, from the tag
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    assert "a column waits for a review" in log and kept.read_text() == first
+
+
+def test_a_failing_adoption_never_ends_the_run(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_ADOPTION_EXIT": "1"})
+    assert code == 0, log
+    assert "sis.adoption failed; the rest goes on" in log
     assert f"[scheduled] {RUN} exit 0" in log
 
 
@@ -1998,7 +2035,7 @@ def test_the_trigger_flag_reaches_the_box(capsys: pytest.CaptureFixture[str]) ->
 def test_each_discovery_step_runs_under_the_time_left() -> None:
     script = sr.runner_script(_cfg(discovery=True, discovery_minutes=20))
     assert "local until=$((SECONDS + 1200))" in script
-    assert script.count('timeout -k 30 "$left" poetry run python -m sis.') == 4
+    assert script.count('timeout -k 30 "$left" poetry run python -m sis.') == 6
     assert "ran out of time; the rest goes on" in script and "out of time;" in script
 
 

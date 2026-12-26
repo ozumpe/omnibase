@@ -564,13 +564,16 @@ python scripts/aws_scheduled_run.py run --contract sum_of_divisors --box ephemer
 a clean loop exit only (code 0, no crash, interrupt or HOLDING), the runner
 builds the worklist, then runs research, text signals and the scout on the
 contract (docs/SENSOR_RUNBOOK.md), with whatever the run's spend cap has left.
+Last it settles the previous sensor column and stages the next one for your
+review (OMNI-349), which pages you; how to review, promote or decline it is in
+[SENSOR_ADOPTION.md](SENSOR_ADOPTION.md#reviewing-a-change-the-aws-run-staged).
 Their state lives in the bucket under `discovery/`, fetched before and written
-back after, so a new box neither re-proposes a source nor pays twice for a
-document. If that state can't be fetched, nothing runs; if it can't be written
+back after, so a new box neither re-proposes a source, pays twice for a
+document nor replaces a change you are reviewing. If that state can't be fetched, nothing runs; if it can't be written
 back, the run pages. The log and spend state go up to the run's folder again
 afterwards. A failing step is a log line, never the run's exit code. Research
 also needs the Atlassian settings in the secret. A release without the modules
-skips the step. Discovery gets `--discovery-minutes` (30) in all, each step
+(any before OMNI-349) skips the step. Discovery gets `--discovery-minutes` (30) in all, each step
 under `timeout` with what is left, and `--limit-minutes` must cover the loop
 and that (the runner refuses less than 30 minutes for the loop). The box also
 gets the Anthropic key for search, whatever the proposer. **Before the first

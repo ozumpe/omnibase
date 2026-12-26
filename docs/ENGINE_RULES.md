@@ -817,7 +817,9 @@ touch the code a rule is about. History (what changed when) belongs in
   only into the gitignored fixture. The command holds the run lock, and each
   write is audited and paged. The files, and the lineage that carries the
   spent holdout judgements over, belong to the fixture, so every contract
-  judged on it shares them. Anything else stops at a human.
+  judged on it shares them. Anything else stops at a human. The weekly AWS
+  run only ever stages (OMNI-349): it passes `human`, keeps the staged change
+  in the private bucket and never replaces one that waits for a review.
 - Branches: `feature/*` → `develop` → `main`. Never push to `develop`/`main` directly
   (see workflow below).
 - Secrets: `secrets.local.yml` (gitignored) locally; AWS Secrets Manager in cloud
