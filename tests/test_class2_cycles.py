@@ -18,10 +18,12 @@ import pytest
 
 ray = pytest.importorskip("ray")
 
-from sis import org  # noqa: E402
-from sis.contract import ROMAN  # noqa: E402
+from sis import gauntlet, org, roles  # noqa: E402
+from sis.backtest import Backtest, BacktestSkill, TailBudget  # noqa: E402
+from sis.contract import ROMAN, FeatureContract  # noqa: E402
 from sis.paths import PROJECT_ROOT  # noqa: E402
 from sis.policy import DEFAULT_TARGET_PATHS  # noqa: E402
+from tests.test_backtest import _write_expect, _write_fixture  # noqa: E402
 
 _STUB = (PROJECT_ROOT / "runtime/candidates/roman.py").read_text(encoding="utf-8")
 _BROKEN = _STUB.replace('return "".join(parts)', 'return "".join(parts).lower()')
@@ -48,7 +50,7 @@ def handles(workdir: pathlib.Path) -> Iterator[dict[str, Any]]:
     before = os.environ.get("SIS_TARGET_PATHS")
     os.environ["SIS_TARGET_PATHS"] = ",".join(
         [*DEFAULT_TARGET_PATHS, _target_rel(workdir, "roman_broken"),
-         _target_rel(workdir, "roman_retrained")])
+         _target_rel(workdir, "roman_retrained"), _target_rel(workdir, "forecast_better")])
     ray.shutdown()
     try:
         yield org.bootstrap()
@@ -244,3 +246,70 @@ def test_the_serve_canary_is_refused_for_a_feature(handles: dict[str, Any]) -> N
     with pytest.raises(RuntimeError, match="cannot judge contract 'roman'"):
         org.run_cycle(handles, "Roman numerals", "As specified.", contract_name="roman",
                       canary_backend="serve")
+
+
+# --- a merged forecast the gate cannot confirm (OMNI-216) -----------------------
+
+# Off by 9 on every third week: a fifth better than the baseline on average, and
+# the weeks disagree too much to be sure of a tenth.
+_UNSURE = "def forecast(n: int) -> float:\n    return 100.0 + n + (9.0 if n % 3 == 0 else 0.0)\n"
+
+
+def _register_forecast(handles: dict[str, Any], workdir: pathlib.Path, name: str,
+                       answer: str) -> str:
+    exam = workdir / name
+    exam.mkdir()
+    (exam / "oracle.py").write_text(
+        "def base(n):\n    return 100.0 + n + (4.5 if n % 2 else 3.5)\n", encoding="utf-8")
+    (exam / "tests.py").write_text(
+        "from target import forecast\n\n\ndef test_it() -> None:\n"
+        "    assert forecast(1) > 0\n", encoding="utf-8")
+    (exam / "stub.py").write_text(answer, encoding="utf-8")
+    (workdir / f"{name}.py").write_text(_UNSURE, encoding="utf-8")
+    weeks = []
+    for n in range(40):
+        weeks.append(Backtest(name=f"week{n}", fixture=_write_fixture(exam / f"f{n}.json", [n]),
+                              expect=_write_expect(exam / f"e{n}.json", 100.0 + n)))
+    ray.get(handles["SelfModel"].register_contract.remote(FeatureContract(
+        name=name, spec_ref="X", entry="forecast", entry_module=_target_rel(workdir, name),
+        acceptance_tests=str(exam / "tests.py"), public_api=("forecast",),
+        oracle_path=str(exam / "oracle.py"), stub_candidate_path=str(exam / "stub.py"),
+        backtests=tuple(weeks),
+        skill=BacktestSkill("base", 0.10, confidence=0.95, tail=TailBudget(0.10, 0.05)))))
+    return name
+
+
+def test_an_unconfirmed_merged_model_is_only_replaced_by_a_better_one(
+    handles: dict[str, Any], workdir: pathlib.Path,
+) -> None:
+    # Steadier, so the interval confirms it against the baseline, but worse on
+    # average than the merged model: it used to be accepted in its place.
+    name = _register_forecast(handles, workdir, "forecast_worse",
+                              "def forecast(n: int) -> float:\n    return 103.3 + n\n")
+    result = org.run_cycle(handles, "Forecast", "As specified.", contract_name=name)
+    assert result["status"] == "rolled_back", result.get("reason")
+    assert "did not beat the merged model" in result["reason"]
+    # Still a retrain for a later cycle that does not say so itself.
+    assert ray.get(handles["SelfModel"].feature.remote(name))["retrain"] is True
+
+    name = _register_forecast(handles, workdir, "forecast_better",
+                              "def forecast(n: int) -> float:\n    return 101.0 + n\n")
+    result = org.run_cycle(handles, "Forecast", "As specified.", contract_name=name)
+    assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
+
+
+def test_a_cycle_judges_the_merged_module_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    judged: list[str] = []
+
+    def _validate(source: str, **_: Any) -> gauntlet.Result:
+        judged.append(source)
+        return gauntlet.Result(passed=False, reason="r")
+
+    monkeypatch.setattr(gauntlet, "validate", _validate)
+    _SWE = roles.SWE.__ray_metadata__.modified_class
+    swe = _SWE.__new__(_SWE)
+    swe._standing = (ROMAN.name, roles._sha("a"), gauntlet.Result(passed=False, reason="kept"))
+    assert swe._judge_standing(ROMAN, "a").reason == "kept" and judged == []
+    assert swe._judge_standing(ROMAN, "a").reason == "r" and judged == ["a"]   # taken once
+    swe._standing = (ROMAN.name, roles._sha("a"), gauntlet.Result(passed=False, reason="kept"))
+    assert swe._judge_standing(ROMAN, "b").reason == "r"                       # another module

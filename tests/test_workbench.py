@@ -289,7 +289,7 @@ def test_the_workbench_runs_in_the_real_docker_sandbox(monkeypatch: pytest.Monke
         "except OSError:\n"
         "    print('READ-ONLY')\n"
         "try:\n"
-        "    socket.create_connection(('1.1.1.1', 53), timeout=2)\n"
+        "    socket.create_connection(('1.1.1.1', 443), timeout=2)\n"
         "    print('NETWORK')\n"
         "except OSError:\n"
         "    print('NO NETWORK')\n"

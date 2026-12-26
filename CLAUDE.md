@@ -49,9 +49,9 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A Serve replica never runs its candidate.** It forwards to a sandbox worker. `--canary serve` stays refused with any non-stub proposer until a human lifts it (OMNI-49).
 - **The contract picks the gates** (`Contract.gate_profile()`):
   - Class 1 (make it faster): syntax → no-op → mypy → interface → acceptance → invariants → backtest → differential + paired benchmark.
-  - Class 2 (a feature): syntax → mypy → interface → acceptance → invariants → pretest → backtest → optional SLO.
+  - Class 2 (a feature): syntax → embedded data (no table of remembered values, `sis/memorised.py`, OMNI-226) → mypy → interface → acceptance → invariants → pretest → backtest → optional SLO.
 - **The benchmark decides on total cost over five short runs on fresh workers** (OMNI-223). No input is timed twice. Timed batches run no per-call Python. Each worker gets its own CPU. Read `docs/ENGINE_RULES.md` first.
-- **A forecast must beat its baseline on held-out history** (`BacktestSkill`), and a retrain must also beat the merged model it replaces (OMNI-237). A rejection shows neither error.
+- **A forecast must beat its baseline over all held-out history** (`BacktestSkill`, with an interval that can say inconclusive), within a tail budget and never by one week's veto (OMNI-216); a retrain must also beat the merged model (OMNI-237). A rejection shows neither error.
 - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`, D5). Spent: the next cycle is refused before spend, as a neutral stop that pages.
 - **Rotation takes only fresh weeks** (`build_fixture.py --rotate`, OMNI-225); the old held-out set joins the training split.
 - **A forecasting proposer may run code on its training split only** (`sis/workbench.py`, OMNI-206): docker only, never the held-out fixture, bounded by `proposer.workbench_*`.
@@ -60,7 +60,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, pretest, scenarios, prediction error, scoring, holdout budget, futility stop, brakes, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pins, and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, canary, metrics, load generator and paths, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, pretest, memorised, scenarios, prediction error, scoring, holdout budget, futility stop, brakes, workbench, contract author, site export, `specs/`, cost, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pins, and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.

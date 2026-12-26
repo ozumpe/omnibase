@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import time
 import uuid
 from collections import Counter
@@ -92,8 +93,9 @@ class EpisodicEvent:
     pr_id: str | None = None
     candidate_sha: str | None = None
     gauntlet_passed: bool | None = None
-    # reject_gate: ast | noop | mypy | interface | acceptance | invariant
-    #            | backtest | correctness | benchmark | benchmark_inconclusive
+    # reject_gate: ast | embedded_data | noop | mypy | interface | acceptance | invariant
+    #            | backtest | backtest_inconclusive | correctness | benchmark
+    #            | benchmark_inconclusive
     #            | benchmark_unmeasurable | benchmark_malformed | policy | timeout
     #            | benchmark_worker (the candidate's benchmark worker crashed,
     #                         OMNI-208) | unknown (an untyped failure no
@@ -163,6 +165,10 @@ class EpisodicEvent:
     # (OMNI-338). Kept here, in the private log, so a verdict can be rerun.
     # None when no validation ran (a resubmission, a pause) and on older rows.
     gauntlet_seed: int | None = None
+    # The candidate's largest held-out miss, as a share of the recorded value
+    # (OMNI-216). Reported here only: it is measured on held-out answers, so no
+    # prompt, ticket or public page shows it (M31).
+    worst_miss: float | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -442,7 +448,7 @@ _DUCK_TYPES: dict[str, str] = {
     "baseline_sha": "VARCHAR",
     "trigger": "VARCHAR", "trigger_mae": "DOUBLE", "trigger_basis": "VARCHAR",
     "resubmitted": "BOOLEAN", "trigger_firings": "VARCHAR", "trigger_predictor": "VARCHAR",
-    "gauntlet_seed": "BIGINT",
+    "gauntlet_seed": "BIGINT", "worst_miss": "DOUBLE",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 
@@ -716,11 +722,18 @@ def event_from_cycle_result(
         baseline_sha=_opt_str(result.get("baseline_sha")),
         resubmitted=result.get("resubmitted") is True,
         gauntlet_seed=_opt_count(result.get("gauntlet_seed")),
+        worst_miss=_opt_miss(result.get("worst_miss")),
     )
 
 
 def _opt_str(value: Any) -> str | None:
     return None if value is None else str(value)
+
+
+def _opt_miss(value: Any) -> float | None:
+    """A share of a value, or None for anything that is not one: finite and not negative."""
+    ok = isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value < math.inf
+    return float(value) if ok else None
 
 
 def _opt_count(value: Any) -> int | None:

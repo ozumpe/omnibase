@@ -225,8 +225,9 @@ def test_a_retrain_left_open_goes_on_as_the_same_retrain_in_a_batch_run(
         lambda: series, budget=budget, floor=floor, window_weeks=window, title="t", body="b",
         page=lambda title, _: run.error_pages.append(title), may_start=brake.may_start,
         acted=brake.acted(), resume=brake.resume)
-    outcomes = iter([("review_requested", "c1"), ("rolled_back", "c2"),
-                     ("verified_awaiting_human_merge", "c3")])
+    # "inconclusive" too (OMNI-216): it ended the retrain after one try.
+    outcomes = iter([("inconclusive", "c1"), ("review_requested", "c2"), ("rolled_back", "c3"),
+                     ("inconclusive", "c4"), ("verified_awaiting_human_merge", "c5")])
 
     def run_cycle(work: loop.Work) -> dict[str, Any]:
         status, cycle_id = next(outcomes)
@@ -239,7 +240,7 @@ def test_a_retrain_left_open_goes_on_as_the_same_retrain_in_a_batch_run(
     loop.run_loop(lambda: loop.Tick(breaker_open=False, budget_ok=True, work=trigger()),
                   run_cycle, interval_s=0, max_cycles=10, stop_when_idle=True,
                   sleep=lambda _: None)
-    assert [w.continued for w in run.cycles] == [False, True, True]
+    assert [w.continued for w in run.cycles] == [False, True, True, True, True]
     assert all(w.retrain for w in run.cycles)
     assert len(run.error_pages) == 1                    # one firing, one page
     assert [r.cycle_id for r in futility.retrains(run.store.events(), C, "b1")] == ["c1"]

@@ -1391,10 +1391,10 @@ class LaunchedBox:
         _refuse_beside_another(box)
 
     def bring_up(self, box: Box) -> None:
-        self.launched = True   # from here on, a failure is torn down: it may have launched
         # A SIGTERM waits for the launch to end: taken in the middle, the box
         # could appear after the tear-down had looked for it.
         with sigterm_deferred():
+            self.launched = True   # from here on, a failure is torn down: it may have launched
             self._launch(box)
         box.wait_online(timeout_s=900)
         box.wait_bootstrapped()

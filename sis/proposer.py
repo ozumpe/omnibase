@@ -39,8 +39,8 @@ import time
 from collections.abc import Sequence
 from typing import Any
 
-from sis import config, llm, pretest, workbench
-from sis.backtest import TrainingSplit
+from sis import config, llm, memorised, pretest, workbench
+from sis.backtest import Split, TrainingSplit, holdout
 from sis.contract import (
     Contract,
     Determinism,
@@ -309,7 +309,7 @@ def _build_prompt(current_source: str, spec: FeatureContract,
         parts.append(f"\nThe module that defines those laws, inputs and baselines:\n\n"
                      f"{oracle}\n")
     if spec.backtests:
-        parts.append(_backtest_bar(spec))
+        parts.append(_backtest_bar(memorised.judged_spec(spec, memorised.configured_rule())))
     split = pretest.shown(spec)
     if split is not None:
         # Less the pretest gate's validation tail when it screens (OMNI-325):
@@ -320,6 +320,11 @@ def _build_prompt(current_source: str, spec: FeatureContract,
         if current_source.strip() else "\nThere is no module yet: write it from scratch.\n")
     parts.append("\nReturn the complete module, correct and fully typed.")
     return "".join(parts) + _history_section(history, building=True)
+
+
+_TABLE_BAR = ("The module's literals may hold at most {limit} numbers, digits in text "
+              "included, and one of more than 6 digits counts once per 6: fit a few "
+              "coefficients, round them to 6 significant digits, never embed a table of values.")
 
 
 def _backtest_bar(spec: FeatureContract) -> str:
@@ -333,8 +338,19 @@ def _backtest_bar(spec: FeatureContract) -> str:
         return _sampled_bar(spec)
     lines = [f"\nIt must also pass {len(spec.backtests)} recorded episode(s), held out "
              "and not shown here, each called like the entry point with the state "
-             "known at that moment. Every episode must be passed:"]
-    for compare, tolerance in sorted({(bt.compare, bt.tolerance) for bt in spec.backtests}):
+             "known at that moment:"]
+    skill = spec.skill
+    tail = skill.tail if skill is not None else None
+    # With a tail budget the held-out episodes are judged together (OMNI-216).
+    single = [bt for bt in spec.backtests if tail is None or bt.split is not Split.HOLDOUT]
+    if single:
+        lines[0] = lines[0][:-1] + ". Every episode must be passed:"
+    if tail is not None:
+        lines.append(
+            "- every answer a finite number, and at most "
+            f"{tail.allowed(len(holdout(spec.backtests)))} of the held-out ones off by more "
+            f"than {tail.beyond:.0%} of the recorded value (relative)")
+    for compare, tolerance in sorted({(bt.compare, bt.tolerance) for bt in single}):
         if compare == "within_tolerance":
             lines.append(f"- each answer within {tolerance:.0%} of the recorded value "
                          "(relative)")
@@ -343,14 +359,16 @@ def _backtest_bar(spec: FeatureContract) -> str:
         else:
             lines.append(f"- each answer accepted by comparator `{compare}` at "
                          f"tolerance {tolerance:g}")
-    skill = spec.skill
     if skill is not None:
+        confirmed = (f", confirmed by a paired {skill.confidence:.0%} interval"
+                     if skill.confidence is not None else "")
         lines.append(
             f"- and over all of them together, your mean absolute error must be at least "
             f"{skill.margin:.0%} below that of the baseline `{skill.baseline}` defined in "
-            "the module above. Matching the baseline is a rejection: the module must "
+            f"the module above{confirmed}. Matching the baseline is a rejection: the module must "
             "carry information the baseline ignores.")
-    lines.append("A rejection names the rule and the episode that failed it, never a "
+    lines.append(_TABLE_BAR.format(limit=memorised.configured_limit()))
+    lines.append("A rejection names the rule that failed, never which held-out episode, a "
                  "recorded value or by how much it was missed.")
     return "\n".join(lines) + "\n"
 
@@ -399,6 +417,7 @@ def _sampled_bar(spec: FeatureContract) -> str:
         )
         lines.append(f"- the scenario bounds defined in the module above must hold for "
                      f"your samples: {rules}.")
+    lines.append(_TABLE_BAR.format(limit=memorised.configured_limit()))
     lines.append("A rejection names the rule that failed, never a recorded value or by "
                  "how much it was missed.")
     return "\n".join(lines) + "\n"
