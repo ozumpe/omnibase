@@ -19,6 +19,7 @@ in-memory runs need neither.
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -380,7 +381,7 @@ def llm_key(provider: str, env_name: str | None) -> str | None:
 
 
 # An environment variable with such a name holds a credential.
-_SECRET_NAME = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD)$")
+_SECRET_NAME = re.compile(r"(?:KEY|TOKEN|SECRET|PASSWORD)$", re.IGNORECASE)
 
 
 def known_secrets() -> set[str]:
@@ -392,16 +393,19 @@ def known_secrets() -> set[str]:
     try:
         held = cached_settings()
     except Exception:  # noqa: BLE001 - a source nobody can read gave nobody a key
-        return found
+        return {s for s in found if s}
     found.update(held.llm_keys.values())
     if held.atlassian is not None:
         found.add(held.atlassian.api_token)
+        if held.atlassian.email and held.atlassian.api_token:
+            pair = f"{held.atlassian.email}:{held.atlassian.api_token}".encode()
+            found.add(base64.b64encode(pair).decode("ascii"))
     if held.github is not None:
         found.add(held.github.token)
     if held.frontend is not None:
         found.update((held.frontend.oauth_key, held.frontend.oauth_secret,
                       held.frontend.cookie_secret))
-    return found
+    return {s for s in found if s}
 
 
 def settings_summary(settings: Settings) -> dict[str, Any]:

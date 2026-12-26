@@ -167,3 +167,51 @@ def test_the_file_is_private_and_never_committed(llm_calls: Path) -> None:
     ignored = subprocess.run(["git", "check-ignore", "-q", "runtime/llm_calls.jsonl"],
                              cwd=PROJECT_ROOT, check=False)
     assert ignored.returncode == 0
+
+
+def test_record_prompt_false_keeps_metadata_without_raw_document_text(llm_calls: Path) -> None:
+    client: Any = llm_log.recorded(_Client(), "researcher", record_prompt=False)
+    client.complete(system="extract", user="<data>copyrighted article</data>", max_tokens=9)
+    client.converse(system="extract", messages=[{"role": "user", "content": "secret text"}],
+                    tools=TOOLS, max_tokens=9, allow_tools=False)
+    first, second = _rows(llm_calls)
+    assert first["prompt_omitted"] is True and "user" not in first and "system" not in first
+    assert first["answer"] == "answer to <data>copyrighted article</data>"
+    assert second["prompt_omitted"] is True and second["allow_tools"] is False
+    assert "messages" not in second and "secret text" not in json.dumps(second)
+
+
+def test_default_path_is_skipped_when_episodic_store_is_none(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    default = tmp_path / "default_llm_calls.jsonl"
+    monkeypatch.setattr(llm_log, "_DEFAULT_LLM_CALLS", default)
+    monkeypatch.setattr(llm_log, "LLM_CALLS", default)
+    monkeypatch.setenv("SIS_EPISODIC_STORE", "none")
+    config.reset_config_cache()
+    llm_log.recorded(_Client(), "proposer").complete(system="s", user="q", max_tokens=9)
+    assert not default.exists()
+
+
+def test_redaction_covers_case_insensitive_env_basic_auth_repr_and_nan(
+        llm_calls: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    import base64
+
+    quoted = 'bad"tok\\99'
+    basic = base64.b64encode(b"u@example.com:atlassian-token-77").decode("ascii")
+    source = tmp_path / "secrets.json"
+    source.write_text(json.dumps({
+        "atlassian": {"base_url": "https://x", "email": "u@example.com",
+                      "api_token": "atlassian-token-77"},
+        "gemini": {"api_key": quoted}}))
+    monkeypatch.setenv("SIS_SECRETS_FILE", str(source))
+    monkeypatch.setenv("lowercase_api_key", "lower-secret-88")
+    config.reset_config_cache()
+    client: Any = llm_log.recorded(_Client(RuntimeError(f"boom {quoted!r} {basic}")), "proposer")
+    with pytest.raises(RuntimeError):
+        client.converse(system="s", messages=[{"role": "user", "content": "lower-secret-88",
+                                               "bad": float("nan")}],
+                        tools=TOOLS, max_tokens=9, allow_tools=True)
+    raw = llm_calls.read_text(encoding="utf-8")
+    assert quoted not in raw and basic not in raw and "lower-secret-88" not in raw
+    row = json.loads(raw, parse_constant=lambda c: (_ for _ in ()).throw(ValueError(c)))
+    assert row["allow_tools"] is True and row["messages"][0]["bad"] == "nan"

@@ -184,6 +184,9 @@ touch the code a rule is about. History (what changed when) belongs in
   `runtime/llm_calls.jsonl`, which syncs to the run's private S3 folder.
   Credentials are stripped before writing, a row that cannot be written warns
   and never fails the call, and the file is gitignored: it never goes public.
+  `sis/text_signals.py` passes `record_prompt=False` so raw third-party
+  document text is never stored (keeping metadata and answers only), and
+  `episodic.store=none` turns off default-path recording.
   A conversation's row holds only the messages new since its last one
   (`messages_from`). The search API's own request is not a row; its query and
   hits are in the researcher's conversation.

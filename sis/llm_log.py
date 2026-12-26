@@ -27,7 +27,9 @@ from __future__ import annotations
 
 import dataclasses
 import datetime
+import fcntl
 import json
+import math
 import os
 import re
 import sys
@@ -36,13 +38,14 @@ from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from sis import settings
+from sis import config, settings
 from sis.paths import RUNTIME_DIR
 
 if TYPE_CHECKING:
     from sis.llm import LLMClient, LLMResponse, ToolTurn
 
 LLM_CALLS = RUNTIME_DIR / "llm_calls.jsonl"
+_DEFAULT_LLM_CALLS = LLM_CALLS
 
 MASK = "[redacted]"
 # A shorter value would blank ordinary text wherever it occurs.
@@ -58,26 +61,51 @@ _KEY_SHAPES = re.compile(
     r"|ATATT[A-Za-z0-9_=-]{20,})")
 
 
+def _clean(value: Any) -> Any:
+    """Replace non-finite floats so every recorded line is valid JSON. Pure."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {str(k): _clean(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_clean(item) for item in value]
+    return value
+
+
 def redact(row: str, secrets: Iterable[str]) -> str:
     """*row*, a line of JSON, without *secrets* or anything shaped like a key. Pure."""
     for secret in sorted(set(secrets), key=len, reverse=True):
-        if len(secret) >= _MIN_SECRET_CHARS:
-            row = row.replace(json.dumps(secret, ensure_ascii=False)[1:-1], MASK)
+        if len(secret) < _MIN_SECRET_CHARS:
+            continue
+        forms = (
+            json.dumps(secret, ensure_ascii=False)[1:-1],
+            json.dumps(repr(secret)[1:-1], ensure_ascii=False)[1:-1],
+        )
+        for form in dict.fromkeys(forms):
+            row = row.replace(form, MASK)
     return _KEY_SHAPES.sub(MASK, row)
 
 
 def _append(row: Mapping[str, Any]) -> None:
     """Append *row* to :data:`LLM_CALLS`; a failure is a warning, never raised."""
     try:
-        line = redact(json.dumps(row, ensure_ascii=False, default=str),
-                      settings.known_secrets()) + "\n"
         path: Path = LLM_CALLS
+        if path == _DEFAULT_LLM_CALLS and config.get("episodic.store") == "none":
+            return
+        line = redact(json.dumps(_clean(row), ensure_ascii=False, default=str, allow_nan=False),
+                      settings.known_secrets()) + "\n"
+        data = line.encode("utf-8", errors="replace")
         path.parent.mkdir(parents=True, exist_ok=True)
-        # One write to an append-only file: the role actors are separate
-        # processes, and their rows must not interleave.
+        # Lock and flush: role actors are separate processes, and prompts can be
+        # hundreds of KB (larger than any single-write atomicity guarantee).
         fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        with os.fdopen(fd, "ab", buffering=0) as fh:
-            fh.write(line.encode("utf-8", errors="replace"))
+        with os.fdopen(fd, "ab") as fh:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                fh.write(data)
+                fh.flush()
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
     except Exception as exc:  # noqa: BLE001 - the call it records was already paid for
         print(f"[sis] WARNING: an LLM call was not recorded in {LLM_CALLS.name}: "
               f"{type(exc).__name__}", file=sys.stderr)
@@ -106,9 +134,10 @@ def unchanged(before: list[str], now: list[str]) -> int:
 class _Recorder:
     """The recording side of one client."""
 
-    def __init__(self, client: LLMClient, role: str) -> None:
+    def __init__(self, client: LLMClient, role: str, *, record_prompt: bool = True) -> None:
         self._client = client
         self._role = role
+        self._record_prompt = record_prompt
         self._complete = client.complete
         self._converse: Any = getattr(client, "converse", None)
         self._conversation = ""
@@ -122,7 +151,8 @@ class _Recorder:
                  **prompt, **outcome})
 
     def complete(self, *, system: str, user: str, max_tokens: int) -> LLMResponse:
-        prompt = {"system": system, "user": user}
+        prompt: dict[str, Any] = ({"system": system, "user": user}
+                                  if self._record_prompt else {"prompt_omitted": True})
         try:
             response = self._complete(system=system, user=user, max_tokens=max_tokens)
         except BaseException as exc:
@@ -134,8 +164,8 @@ class _Recorder:
     def _turn_prompt(self, system: str, messages: list[dict[str, Any]],
                      tools: list[dict[str, Any]]) -> dict[str, Any]:
         """What this turn sends that the conversation's last row did not hold."""
-        opening = json.dumps([system, tools], default=str)
-        now = [json.dumps(message, default=str) for message in messages]
+        opening = json.dumps(_clean([system, tools]), default=str, allow_nan=False)
+        now = [json.dumps(_clean(message), default=str, allow_nan=False) for message in messages]
         start = unchanged(self._sent, now) if opening == self._opening else 0
         self._opening, self._sent = opening, now
         prompt: dict[str, Any] = {}
@@ -149,10 +179,14 @@ class _Recorder:
     def converse(self, *, system: str, messages: list[dict[str, Any]],
                  tools: list[dict[str, Any]], max_tokens: int,
                  allow_tools: bool) -> ToolTurn:
-        try:
-            prompt = self._turn_prompt(system, messages, tools)
-        except Exception as exc:  # noqa: BLE001 - recording never stops a call
-            prompt = {"unrecorded_prompt": type(exc).__name__}
+        if not self._record_prompt:
+            prompt: dict[str, Any] = {"prompt_omitted": True}
+        else:
+            try:
+                prompt = self._turn_prompt(system, messages, tools)
+            except Exception as exc:  # noqa: BLE001 - recording never stops a call
+                prompt = {"unrecorded_prompt": type(exc).__name__}
+        prompt = {**prompt, "allow_tools": allow_tools}
         try:
             turn: ToolTurn = self._converse(
                 system=system, messages=messages, tools=tools, max_tokens=max_tokens,
@@ -166,13 +200,15 @@ class _Recorder:
         return turn
 
 
-def recorded(client: LLMClient, role: str) -> LLMClient:
+def recorded(client: LLMClient, role: str, *, record_prompt: bool = True) -> LLMClient:
     """*client*, appending each of its calls to :data:`LLM_CALLS` from now on.
 
     The same object, its two calling methods replaced: callers tell clients
-    apart by class (``ToolLLMClient``), which a wrapper would hide.
+    apart by class (``ToolLLMClient``), which a wrapper would hide. Pass
+    ``record_prompt=False`` when the prompt carries third-party text that must
+    not be stored (e.g. :mod:`sis.text_signals`).
     """
-    recorder = _Recorder(client, role)
+    recorder = _Recorder(client, role, record_prompt=record_prompt)
     setattr(client, "complete", recorder.complete)  # noqa: B010 - mypy refuses an assignment
     if callable(getattr(client, "converse", None)):
         setattr(client, "converse", recorder.converse)  # noqa: B010
