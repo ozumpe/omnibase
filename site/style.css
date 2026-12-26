@@ -59,6 +59,9 @@ p { margin: 0; }
 .indigo-text { color: #a5b4fc; }
 .eyebrow { font-size: .7rem; text-transform: uppercase; letter-spacing: .08em; }
 .eyebrow.sky { color: var(--sky); }
+.eyebrow.emerald { color: var(--emerald); }
+.link-chip { text-decoration: none; padding: .35rem .7rem; }
+.link-chip:hover { border-color: var(--sky); background: rgba(14, 165, 233, .25); }
 
 /* layout */
 main { max-width: 80rem; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1.25rem; }
@@ -168,6 +171,14 @@ main { max-width: 80rem; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1
 .doors { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .6rem; }
 .door { border: 1px solid var(--line); background: var(--deep); border-radius: .75rem; padding: .9rem; text-decoration: none; color: var(--fg); display: flex; flex-direction: column; gap: .25rem; font-size: .9rem; }
 .door:hover { border-color: var(--sky); }
+
+/* Phase C milestone write-up */
+.milestone-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .75rem; }
+.milestone-item { border: 1px solid var(--line); background: var(--deep); border-radius: .75rem; padding: .85rem .95rem; display: flex; flex-direction: column; gap: .3rem; font-size: .85rem; }
+.milestone-item strong { color: #fff; font-size: .86rem; }
+.milestone-item span { color: var(--muted); font-size: .79rem; line-height: 1.55; }
+.milestone-note { margin-top: .85rem; padding-top: .75rem; border-top: 1px solid rgba(30, 41, 59, .8); color: var(--text); font-size: .8rem; line-height: 1.55; }
+.milestone-note strong { color: #fff; }
 
 footer { max-width: 80rem; margin: 0 auto; padding: .5rem 1.25rem 3rem; color: var(--muted); font-size: .8rem; display: grid; gap: .4rem; }
 .small { font-size: .75rem; }
