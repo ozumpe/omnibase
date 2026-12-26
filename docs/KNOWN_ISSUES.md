@@ -20,17 +20,6 @@ None open.
 
 ## Low
 
-- [OMNI-249] **L57** — The scheduled-run keys can read every run secret
-  through the box *(found 2026-10-26 by the weekly code review; fix built
-  2026-12-25, in force once the runner's policy is swapped)*. The policy
-  attached before the fix grants `ssm:SendCommand` with `AWS-RunShellScript`
-  (root) on the tagged box, and `ec2:RunInstances` plus `iam:PassRole` for the
-  instance role, which reads the run secret. So whoever holds those keys can
-  read the Atlassian, GitHub and Anthropic credentials. The new policy lets
-  them start two fixed SSM documents instead; the steps are in
-  `docs/AWS_RUN.md`, "Moving to the locked-down keys". Left after the swap:
-  remove the old way (tofu, `infra/aws/box`, `AWS-RunShellScript`) from
-  `scripts/aws_scheduled_run.py` and close this entry.
 - [OMNI-174] **L59** — `tests/test_feature_cycles.py::
   test_a_feature_is_planned_once_and_carried_on_after_a_restart` failed once
   in a full `pytest -n auto` run *(seen 2026-10-26; the output was not
@@ -96,6 +85,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-249] **L57** — the scheduled run's AWS keys had a root shell on the box, and could launch one with any user data and the box's role, so they could read every run credential; they now start two fixed SSM documents and nothing else, tried on AWS on 2026-12-25
 - [OMNI-202] **L74** — `sis/canary.py` and `sis/metrics.py` were STRICT, though the FORBIDDEN `develop` judge takes its verdict from them, so a human approving an engine change could loosen it unawares; both are FORBIDDEN, with `sis/paths.py` (where the exam's files are) and `sis/loadgen.py` (which drives Serve canary inputs), and a test walks what every FORBIDDEN module imports
 - [OMNI-347] **L102** — the `[cycle]` line and the episodic log set a workbench proposal's output tokens, summed over every turn, against the limit of one call (`out 25155/16000 tokens`), a false overrun; both now give the number of turns and the last turn's tokens with its own limit
 - [OMNI-338] **L101** — the loop's validations drew their seed from the process's `random`, and `backtest.sample_seeds` promised fresh seeds without a test pinning it; `gauntlet.validation_seed` now draws each from `secrets`, every `Result` carries it, and the episodic log records it as `gauntlet_seed`

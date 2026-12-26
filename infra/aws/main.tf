@@ -75,8 +75,7 @@ resource "aws_iam_role_policy" "least" {
       },
       {
         # Writes only where a run writes (OMNI-246): its logs, the EIA trace and
-        # the scored series. Never the private fixtures (specs/) or the box
-        # stack's state (tofu/).
+        # the scored series. Never the private fixtures (specs/).
         Sid    = "WriteRunArtifacts"
         Effect = "Allow"
         Action = "s3:PutObject"
@@ -146,8 +145,8 @@ resource "aws_s3_bucket_public_access_block" "artifacts" {
 }
 
 # --------------------------------------------------------------------------
-# The box. Its definition is the module in modules/box, shared with the
-# box-only stack in box/ that a scheduled run applies and destroys (OMNI-169).
+# The box a human builds (modules/box). A scheduled run's comes from the
+# launch-box document (run_documents.tf).
 # With create_instance = false this stack is the long-lived base only: the
 # secret keeps its value and the pager its confirmed subscription between
 # scheduled runs, and no second box carries the same Name tag.

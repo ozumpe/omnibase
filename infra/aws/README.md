@@ -23,8 +23,7 @@ tofu apply
 
 State is local and gitignored, like `terraform.tfvars`.
 
-**Two stacks, one box** (OMNI-169). `box/` is the old way to build it, with `tofu`
-and its state in the bucket; it goes once the runner policy is swapped. The instance is `modules/box`. This stack
+**Who builds the box** (OMNI-169). The instance is `modules/box`. This stack
 builds it while `create_instance` is true, the default and the human runbook.
 A scheduled run (`scripts/aws_scheduled_run.py --box ephemeral`) has it built by
 this stack's `launch-box` document and drives it through `box-step`
