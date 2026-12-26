@@ -16,8 +16,7 @@ start two SSM documents of the base stack and nothing else. ``<name>-launch-box`
 builds the box from a release tag; ``<name>-box-step`` runs one named step of
 the box's own copy of this script (``box start|tail|interrupt``). The keys hold
 no shell and can launch nothing themselves. Where the documents can't be seen
-(an older base stack or runner policy), the run takes the old way: tofu and
-``AWS-RunShellScript``. That way goes once the policy is swapped.
+(an older base stack or runner policy), the run is refused.
 
 Two ways to have a box (``--box``):
 
@@ -25,10 +24,8 @@ Two ways to have a box (``--box``):
   stopped. It is started for the run and stopped after. A box that is already
   running is refused, never touched: a human may be using it.
 - ``ephemeral`` (OMNI-169): the run builds its own box through the launch
-  document (the old way: ``tofu apply`` on ``infra/aws/box``, state in the
-  artifacts bucket), waits for its bootstrap, and terminates it after, on every
-  way out. The base it stands on
-  (``infra/aws`` with ``create_instance = false``) stays human, so the secret
+  document, waits for its bootstrap, and terminates it after, on every way out.
+  The base it stands on (``infra/aws`` with ``create_instance = false``) stays human, so the secret
   keeps its value and the pager its confirmed subscription. Any box already
   carrying the Name tag is refused: the run never adopts a box it did not build.
 
@@ -51,18 +48,13 @@ import argparse
 import contextlib
 import dataclasses
 import enum
-import hashlib
-import os
 import pathlib
-import platform
 import re
 import signal
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
-import zipfile
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, Protocol
 
@@ -73,24 +65,12 @@ TMUX_SESSION = "sis"
 RUNNER_PATH = "/home/ubuntu/sis-scheduled-run.sh"
 LOG_PATH = "/home/ubuntu/omnibase/runtime/loop.log"
 
-BOX_STACK = pathlib.Path(__file__).resolve().parent.parent / "infra" / "aws" / "box"
-STATE_KEY = "tofu/box.tfstate"
-
-# The one OpenTofu a run downloads, checked against its release's SHA256SUMS
-# (1.10 is the first with S3's own state lock, ``use_lockfile``).
-TOFU_VERSION = "1.10.6"
-TOFU_SHA256 = {
-    "amd64": "15b7bed76420b50da3e121769c43341df8cd57d751ca14e6dbe9c850124c6dac",
-    "arm64": "a32f653d686a8cad9b9be82101eb5b5e834fbfa8d095842fa1820c5d27fad967",
-}
-
 # Every value that reaches a shell line is checked against one of these first.
 _CONTRACT = re.compile(r"^[a-z_][a-z0-9_]{0,63}$")
 _RUN_ID = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
 _SECRET_ID = re.compile(r"^[A-Za-z0-9/_+=.@-]{1,512}$")
-# ...and every value that reaches a tofu -var.
+# The one kind of ref the launch document takes.
 _RELEASE_TAG = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
-_GIT_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")
 # The LLM providers a run may use, each with the variable its key is exported
 # as. sis.llm.KEY_ENV, written out: the box runs a release tag (OMNI-293); a
@@ -685,7 +665,7 @@ code=$?
 
 
 def start_commands(cfg: RunConfig) -> list[str]:
-    """``AWS-RunShellScript`` lines (run as root) that start the loop in tmux.
+    """Shell lines (run as root) that start the loop in tmux.
 
     Refuses, with ``SIS_REFUSED``, if a loop or the tmux session already
     exists: two loops would not share the spend cap (M28).
@@ -755,22 +735,6 @@ def interrupt_commands() -> list[str]:
     ]
 
 
-def bootstrap_commands() -> list[str]:
-    """Where a new box's first boot is: ``SIS_BOOT done``, ``failed`` or ``running``.
-
-    ``cloud-init status`` covers user_data; the bootstrap's own last line is
-    what says the repo, poetry and the sandbox image are all there.
-    """
-    return [
-        "st=$(cloud-init status 2>/dev/null | sed -n 's/^status: //p')",
-        "if grep -q '^sis bootstrap complete' /var/log/sis-bootstrap.log 2>/dev/null; then "
-        "echo SIS_BOOT done; "
-        "elif [ \"$st\" = error ] || [ \"$st\" = done ] || [ \"$st\" = degraded ]; then "
-        "echo SIS_BOOT failed; tail -n 20 /var/log/sis-bootstrap.log 2>/dev/null; "
-        "else echo SIS_BOOT running; fi",
-    ]
-
-
 class Step(enum.Enum):
     """What the driver may have the box do; the box-step document's own list."""
 
@@ -786,9 +750,9 @@ BOX_STEPS = (Step.START, Step.TAIL, Step.INTERRUPT)
 
 
 def step_commands(step: Step, run_id: str = "", cfg: RunConfig | None = None) -> list[str]:
-    """The shell of one step, whoever runs it: the box itself, or the old way."""
-    if step is Step.BOOT:
-        return bootstrap_commands()
+    """The shell of one of :data:`BOX_STEPS`, for the box to run."""
+    if step not in BOX_STEPS:
+        raise ValueError(f"{step.value} is the document's own step (infra/aws/box_step.sh)")
     if step is Step.TAIL:
         return tail_commands(run_id)
     if step is Step.INTERRUPT:
@@ -935,7 +899,7 @@ class Terminated(BaseException):
     """
 
 
-# While a step must not be cut short (tofu holding its state lock, the box
+# While a step must not be cut short (the launch document at work, the box
 # coming down), SIGTERM is noted here instead of raised.
 _deferring = 0
 _term_pending = False
@@ -955,8 +919,7 @@ def _on_sigterm(signum: int, frame: object) -> None:
 def sigterm_deferred(*, then_raise: bool = True) -> Iterator[None]:
     """Hold off a SIGTERM until the block ends, then raise it (*then_raise*).
 
-    Around ``tofu``: raising inside :func:`subprocess.run` kills tofu mid-apply
-    and can leave its S3 state lock held for the ``tofu destroy`` that follows.
+    Around the launch: the box could appear after the tear-down had looked for it.
     Around the tear-down, with ``then_raise=False``: nothing is left to stop.
     A held SIGTERM is spent when the outermost block ends, raised or not, so a
     later block never raises a stale one; an error out of the block ends the
@@ -972,7 +935,7 @@ def sigterm_deferred(*, then_raise: bool = True) -> Iterator[None]:
         if not _deferring:
             held, _term_pending = _term_pending, False
     if then_raise and held:
-        raise Terminated("SIGTERM (held until tofu finished)")
+        raise Terminated("SIGTERM (held until the step finished)")
 
 
 def trap_sigterm() -> None:
@@ -985,9 +948,7 @@ class Box:
     """The run instance, through EC2 and SSM. *ec2* and *ssm* are boto3 clients."""
 
     def __init__(self, ec2: Any, ssm: Any, *, name: str = DEFAULT_NAME,
-                 sleep: Callable[[float], None] = time.sleep,
-                 documents: bool = False) -> None:
-        self.documents = documents   # through the box-step document (OMNI-249)
+                 sleep: Callable[[float], None] = time.sleep) -> None:
         self.ec2, self.ssm, self.name, self.sleep = ec2, ssm, name, sleep
         self._id: str | None = None
 
@@ -1073,28 +1034,20 @@ class Box:
     def step(self, step: Step, run_id: str = "", cfg: RunConfig | None = None,
              timeout_s: int = 300) -> tuple[str, str]:
         """Have the box do *step*; return (status, output) as :meth:`_send` does."""
-        if not self.documents:
-            return self.run(step_commands(step, run_id, cfg), timeout_s)
         parameters = {"Step": [step.value]}
         if run_id:
             parameters["RunId"] = [run_id]
         if cfg is not None:
             parameters["Options"] = [box_options(cfg)]
-        return self._send(step_document(self.name), parameters, timeout_s,
-                          DocumentVersion=DEFAULT_VERSION)
+        return self._send(parameters, timeout_s)
 
-    def run(self, commands: Sequence[str], timeout_s: int = 300) -> tuple[str, str]:
-        """The old way: run *commands* as root; return (status, output)."""
-        return self._send("AWS-RunShellScript", {
-            "commands": list(commands), "executionTimeout": [str(timeout_s)]}, timeout_s)
-
-    def _send(self, document: str, parameters: dict[str, list[str]],
-              timeout_s: int, **version: str) -> tuple[str, str]:
-        """Send it, wait for it; return (status, output): stdout, and stderr too
+    def _send(self, parameters: dict[str, list[str]], timeout_s: int) -> tuple[str, str]:
+        """Send the box-step document, wait for it; return (status, output): stdout, and stderr too
         when the command failed or stdout is empty, since it then says why."""
         sent = self.ssm.send_command(
-            InstanceIds=[self.instance_id], DocumentName=document, Parameters=parameters,
-            TimeoutSeconds=60, Comment="OMNI-168 scheduled run", **version)
+            InstanceIds=[self.instance_id], DocumentName=step_document(self.name),
+            DocumentVersion=DEFAULT_VERSION, Parameters=parameters,
+            TimeoutSeconds=60, Comment="OMNI-168 scheduled run")
         command_id = sent["Command"]["CommandId"]
         for _ in range(timeout_s // 2 + 30):
             self.sleep(2)
@@ -1116,6 +1069,7 @@ class Box:
 # The base stack's two documents (OMNI-249)
 # --------------------------------------------------------------------------
 
+_VARIABLES = pathlib.Path(__file__).resolve().parent.parent / "infra" / "aws" / "variables.tf"
 DEFAULT_VERSION = "$DEFAULT"   # SSM's own name for a document's default version
 
 
@@ -1128,12 +1082,11 @@ def step_document(name: str) -> str:
 
 
 def documents_ready(ssm: Any, name: str) -> bool:
-    """Whether the run can go through the documents.
+    """Whether both documents are there for this caller.
 
     No if either is missing (the base stack is older) or may not be seen (the
-    caller still has the old runner policy, which doesn't grant it). So swapping
-    the policy is what moves a run to the documents, and swapping it back undoes
-    that. Any other error is raised: it says nothing about either.
+    caller has another policy). Any other error is raised: it says nothing
+    about either.
     """
     for document in (launch_document(name), step_document(name)):
         try:
@@ -1147,7 +1100,7 @@ def documents_ready(ssm: Any, name: str) -> bool:
     return True
 
 
-def default_repo_ref(variables: pathlib.Path = BOX_STACK.parent / "variables.tf") -> str:
+def default_repo_ref(variables: pathlib.Path = _VARIABLES) -> str:
     """The release tag of ``infra/aws``'s ``repo_ref`` default."""
     block = variables.read_text(encoding="utf-8").partition('variable "repo_ref"')[2]
     block = block.partition("\n}\n")[0]   # never a later variable's default
@@ -1155,137 +1108,6 @@ def default_repo_ref(variables: pathlib.Path = BOX_STACK.parent / "variables.tf"
     if found is None or not _RELEASE_TAG.match(found.group(1)):
         raise RuntimeError(f"{variables} has no release tag as repo_ref's default")
     return found.group(1)
-
-
-# --------------------------------------------------------------------------
-# OpenTofu (OMNI-169)
-# --------------------------------------------------------------------------
-
-def tofu_arch(machine: str | None = None) -> str:
-    m = (machine or platform.machine()).lower()
-    if m in ("x86_64", "amd64"):
-        return "amd64"
-    if m in ("aarch64", "arm64"):
-        return "arm64"
-    raise RuntimeError(f"no OpenTofu build pinned for {m}")
-
-
-def install_tofu(cache: pathlib.Path,
-                 fetch: Callable[[str], bytes] | None = None) -> pathlib.Path:
-    """The pinned ``tofu``, downloaded once and refused if its checksum differs."""
-    arch = tofu_arch()
-    target = cache / f"tofu-{TOFU_VERSION}-{arch}" / "tofu"
-    if target.exists():
-        return target
-    name = f"tofu_{TOFU_VERSION}_linux_{arch}.zip"
-    url = f"https://github.com/opentofu/opentofu/releases/download/v{TOFU_VERSION}/{name}"
-    data = (fetch or _fetch)(url)
-    digest = hashlib.sha256(data).hexdigest()
-    if digest != TOFU_SHA256[arch]:
-        raise RuntimeError(f"{name}: sha256 {digest} is not the pinned {TOFU_SHA256[arch]}")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-        zpath = pathlib.Path(tmp) / name
-        zpath.write_bytes(data)
-        with zipfile.ZipFile(zpath) as zf:
-            zf.extract("tofu", tmp)
-        extracted = pathlib.Path(tmp) / "tofu"
-        extracted.chmod(0o755)
-        extracted.replace(target)
-    return target
-
-
-def _fetch(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 - a fixed https URL
-        return bytes(resp.read())
-
-
-@dataclasses.dataclass(frozen=True)
-class BoxVars:
-    """What ``infra/aws/box`` is applied with; each value is checked first."""
-
-    run_id: str
-    region: str = DEFAULT_REGION
-    name_prefix: str = DEFAULT_NAME
-    repo_ref: str | None = None          # None: the stack's default release tag
-    allow_branch_ref: bool = False
-
-    def __post_init__(self) -> None:
-        if not _RUN_ID.match(self.run_id):
-            raise ValueError(f"run id {self.run_id!r} is not YYYYMMDDTHHMMSSZ")
-        if not re.match(r"^[a-z]{2}-[a-z]+-[0-9]$", self.region):
-            raise ValueError(f"region {self.region!r} is not an AWS region")
-        if not re.match(r"^[a-z][a-z0-9-]{0,40}$", self.name_prefix):
-            raise ValueError(f"name {self.name_prefix!r} is not a name prefix")
-        if self.repo_ref is not None:
-            if not _GIT_REF.match(self.repo_ref) or ".." in self.repo_ref:
-                raise ValueError(f"repo ref {self.repo_ref!r} is not a git ref")
-            if not _RELEASE_TAG.match(self.repo_ref) and not self.allow_branch_ref:
-                raise ValueError(f"repo ref {self.repo_ref!r} is not a release tag; "
-                                 "a branch needs --allow-branch-ref (OMNI-63)")
-
-    def args(self) -> list[str]:
-        out = [f"-var=region={self.region}", f"-var=name_prefix={self.name_prefix}",
-               f"-var=run_id={self.run_id}"]
-        if self.repo_ref is not None:
-            out.append(f"-var=repo_ref={self.repo_ref}")
-        if self.allow_branch_ref:
-            out.append("-var=allow_branch_ref=true")
-        return out
-
-
-def tofu_commands(vars_: BoxVars, bucket: str) -> dict[str, list[str]]:
-    """init, apply and destroy for ``infra/aws/box`` (argv tails, after the binary)."""
-    if not re.match(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", bucket):
-        raise ValueError(f"bucket {bucket!r} is not an S3 bucket name")
-    common = ["-input=false", "-no-color"]
-    return {
-        "init": ["init", *common, "-reconfigure", f"-backend-config=bucket={bucket}",
-                 f"-backend-config=key={STATE_KEY}", f"-backend-config=region={vars_.region}"],
-        "apply": ["apply", *common, "-auto-approve", *vars_.args()],
-        "destroy": ["destroy", *common, "-auto-approve", *vars_.args()],
-    }
-
-
-class Tofu:
-    """``tofu`` on the box stack. *run* is :func:`subprocess.run`'s shape."""
-
-    def __init__(self, binary: pathlib.Path, vars_: BoxVars, bucket: str, *,
-                 stack: pathlib.Path = BOX_STACK, data_dir: pathlib.Path | None = None,
-                 run: Callable[..., Any] = subprocess.run,
-                 say: Callable[[str], None] = print) -> None:
-        self.binary, self.stack, self.run_, self.say = binary, stack, run, say
-        self.commands = tofu_commands(vars_, bucket)
-        self.env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_INPUT": "0",
-                    "TF_DATA_DIR": str(data_dir or pathlib.Path(tempfile.mkdtemp(
-                        prefix="sis-box-tofu-")))}
-        self._initialised = False
-
-    def _do(self, step: str, timeout_s: int) -> None:
-        argv = [str(self.binary), f"-chdir={self.stack}", *self.commands[step]]
-        # Never kill tofu while it holds the state lock: SIGTERM is held off
-        # here, and tofu runs in its own session, so a signal sent to this
-        # process's group (timeout(1), a terminal) does not reach it either.
-        with sigterm_deferred():
-            done = self.run_(argv, env=self.env, capture_output=True, text=True,
-                             timeout=timeout_s, check=False, start_new_session=True)
-        tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-15:])
-        if done.returncode != 0:
-            raise RuntimeError(f"tofu {step} failed ({done.returncode}):\n{tail}")
-        self.say(f"[scheduled] tofu {step}: ok")
-
-    def init(self) -> None:
-        if not self._initialised:
-            self._do("init", 600)
-            self._initialised = True
-
-    def apply(self) -> None:
-        self.init()
-        self._do("apply", 1200)
-
-    def destroy(self) -> None:
-        self.init()
-        self._do("destroy", 1200)
 
 
 # --------------------------------------------------------------------------
@@ -1325,39 +1147,6 @@ def _refuse_beside_another(box: Box) -> None:
         raise Refused(f"an instance tagged Name={box.name} already exists; an ephemeral "
                       "run builds its own box and never adopts one (a human may be "
                       "using it, or an earlier run could not destroy it)")
-
-
-class EphemeralBox:
-    """OMNI-169: the run's own box, ``tofu apply``-ed for it and destroyed after."""
-
-    gone_word = "destroyed"
-
-    def __init__(self, tofu: Tofu) -> None:
-        self.tofu = tofu
-        self.applied = False
-
-    def check(self, box: Box) -> None:
-        _refuse_beside_another(box)
-
-    def bring_up(self, box: Box) -> None:
-        self.applied = True   # from here on, a failure is torn down: apply may half-succeed
-        self.tofu.apply()
-        box.wait_online(timeout_s=900)
-        box.wait_bootstrapped()
-
-    def tear_down(self, box: Box) -> bool:
-        if not self.applied:
-            return True
-        last: Exception | None = None
-        for _ in range(2):   # one retry: a destroy right after a failed apply can race
-            try:
-                self.tofu.destroy()
-                break
-            except Exception as exc:  # noqa: BLE001 - retried, then reported
-                last = exc
-        else:
-            raise RuntimeError(f"tofu destroy failed twice: {last}")
-        return box.gone()
 
 
 class LaunchedBox:
@@ -1465,7 +1254,7 @@ class LaunchedBox:
             return True
         settled = self._settle(box)
         last: Exception | None = None
-        for _ in range(2):   # one retry, as for tofu destroy
+        for _ in range(2):   # one retry
             try:
                 ours = set(box.of_run(self.run_id))
                 if self._instance is not None:   # its tag may not show yet
@@ -1498,7 +1287,7 @@ class Outcome:
 # call can fail for a moment (throttling, a dropped connection) mid-run.
 POLL_RETRIES = 5
 # After SIGTERM: how long the loop gets to stop and sync its logs. Short, because
-# the box must still come down (an ephemeral box's tofu destroy takes a minute
+# the box must still come down (terminating an ephemeral box takes a minute
 # or two) before whatever sent SIGTERM loses patience and sends SIGKILL.
 TERM_GRACE_S = 60.0
 
@@ -1647,12 +1436,6 @@ def _clients(region: str) -> tuple[Any, Any]:
     return boto3.client("ec2", region_name=region), boto3.client("ssm", region_name=region)
 
 
-def _account(region: str) -> str:
-    import boto3
-
-    return str(boto3.client("sts", region_name=region).get_caller_identity()["Account"])
-
-
 def add_run_options(run: argparse.ArgumentParser) -> None:
     """The flags that say what the loop does; the box's ``box start`` takes the same."""
     run.add_argument("--contract", required=True)
@@ -1701,19 +1484,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--dry-run", action="store_true",
                      help="print what would be sent to the box; call no AWS API")
     run.add_argument("--box", choices=("stopped", "ephemeral"), default="stopped",
-                     help="start and stop a human's stopped box (OMNI-168), or build one "
-                          "with tofu and destroy it after (OMNI-169)")
+                     help="start and stop a human's stopped box (OMNI-168), or have one "
+                          "launched and terminate it after (OMNI-169)")
     run.add_argument("--repo-ref", default=None,
                      help="ephemeral: the release tag the new box clones (default: the "
                           "stack's)")
-    run.add_argument("--allow-branch-ref", action="store_true",
-                     help="ephemeral: let --repo-ref name a branch (OMNI-63)")
-    run.add_argument("--bucket", default=None,
-                     help="ephemeral: the state bucket (default: the artifacts bucket, "
-                          "<name>-artifacts-<account>)")
-    run.add_argument("--tofu", type=pathlib.Path, default=None,
-                     help=f"ephemeral: a tofu binary (default: download {TOFU_VERSION}, "
-                          "checksum-verified)")
     sub.add_parser("status", help="the instance's state")
     on_box = sub.add_parser("box", help="on the box only, by the box-step document: one step")
     steps = on_box.add_subparsers(dest="step", required=True)
@@ -1734,36 +1509,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cfg.discovery and args.limit_minutes < cfg.discovery_minutes + 30:
             parser.error(f"--limit-minutes {args.limit_minutes:g} leaves the loop less than 30 "
                          f"minutes before --discovery-minutes {cfg.discovery_minutes}")
-        box_vars = BoxVars(run_id=cfg.run_id, region=args.region, name_prefix=args.name,
-                           repo_ref=args.repo_ref, allow_branch_ref=args.allow_branch_ref)
         if args.dry_run:
-            if args.box == "ephemeral":
-                bucket = args.bucket or f"{args.name}-artifacts-000000000000"
-                for step, tail in tofu_commands(box_vars, bucket).items():
-                    line = f"tofu -chdir={BOX_STACK} {' '.join(tail)}"
-                    print(f"# tofu {step}: {line.replace('000000000000', '<account>')}")
             print(f"# through the documents (OMNI-249): {step_document(args.name)} "
                   f"Step=start RunId={cfg.run_id} Options={box_options(cfg)}")
             print("\n".join(start_commands(cfg)))
             return 0
         ec2, ssm = _clients(args.region)
-        documents = documents_ready(ssm, args.name)
-        print("[scheduled] driving the box through " + (
-            f"{launch_document(args.name)} and {step_document(args.name)}" if documents else
-            "AWS-RunShellScript: the run documents are missing, or these keys still have "
-            "the old runner policy (OMNI-249)"))
-        box = Box(ec2, ssm, name=args.name, documents=documents)
+        names = f"{launch_document(args.name)} and {step_document(args.name)}"
+        if not documents_ready(ssm, args.name):
+            print(f"[scheduled] refused: these keys can't see {names}: apply the base stack, "
+                  "or attach the runner policy (OMNI-249)", file=sys.stderr)
+            return 3
+        print(f"[scheduled] driving the box through {names}")
+        box = Box(ec2, ssm, name=args.name)
         life: Lifecycle = StoppedBox()
-        if args.box == "ephemeral" and documents:
+        if args.box == "ephemeral":
             try:
                 life = LaunchedBox(cfg.run_id, args.repo_ref or default_repo_ref())
             except Refused as exc:
                 print(f"[scheduled] refused: {exc}", file=sys.stderr)
                 return 3
-        elif args.box == "ephemeral":
-            bucket = args.bucket or f"{args.name}-artifacts-{_account(args.region)}"
-            binary = args.tofu or install_tofu(pathlib.Path.home() / ".cache" / "sis")
-            life = EphemeralBox(Tofu(binary, box_vars, bucket))
         trap_sigterm()
         try:
             out = run_once(box, cfg, limit_s=args.limit_minutes * 60, lifecycle=life)

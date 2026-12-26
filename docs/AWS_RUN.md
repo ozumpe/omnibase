@@ -575,8 +575,8 @@ under `timeout` with what is left, and `--limit-minutes` must cover the loop
 and that (the runner refuses less than 30 minutes for the loop). The box also
 gets the Anthropic key for search, whatever the proposer. **Before the first
 `--discovery` run, re-apply the base stack
-on your Mac** (`tofu -chdir=infra/aws apply -var create_instance=false`; the
-[OMNI-249 move](#moving-to-the-locked-down-keys-omni-249) includes it): the box's role gains write access
+on your Mac** (`tofu -chdir=infra/aws apply -var create_instance=false`) if its
+last apply is older than v0.12.0: the box's role gains write access
 to `discovery/*`.
 
 **Setting up ephemeral runs (once, laptop).** Split the stack in two: the base
@@ -594,8 +594,8 @@ stays yours, the box becomes the task's.
    `${account_id}` where your account goes; the script fills it in from
    `--account-id` or from `aws.account_id` (quoted) in `secrets.local.yml`
    (OMNI-273). The scheduled run itself never reads either file. The box needs
-   a release that has OMNI-249. Moving an
-   existing setup over is [below](#moving-to-the-locked-down-keys-omni-249).
+   v0.12.0 or later. The commands are
+   [below](#setting-up-or-changing-the-documents-and-the-policy).
 
 #### What the keys can do (OMNI-249)
 
@@ -634,65 +634,44 @@ those two and no other:
   a box a scheduled run built, never one you built; read the artifacts bucket,
   which includes the licensed private fixtures. They can't write to it.
 
-The driver uses the documents when it can see both. If it can't, because the
-base stack or the policy is older, it takes the old way (tofu on
-`infra/aws/box`, and `AWS-RunShellScript`) and says so in its first line. So
-swapping the policy is what moves a run over, and swapping it back undoes it.
+A run whose keys can't see both documents is refused (exit 3): the base stack is
+older than v0.12.0, or the user has another policy.
 
-#### Moving to the locked-down keys (OMNI-249)
+#### Setting up or changing the documents and the policy
 
-Once, on the machine that holds the base stack's state, with admin
-credentials. Do steps 3 to 5 in one sitting, not just before a scheduled run.
-Before step 4 every scheduled run goes the old way.
+On the machine that holds the base stack's state, with admin credentials, and
+not just before a scheduled run:
 
-1. Merge the change to `develop` and cut a release from it. Runs are unaffected:
-   the old policy keeps the driver on the old way.
-2. Check out that release and pull its providers:
+1. Check out the release, then plan. Read the plan before applying it.
    ```bash
    git fetch --tags && git checkout <the release tag>
    tofu -chdir=infra/aws init
-   ```
-3. Apply the base stack. Expect 6 to add (two documents, the marker that
-   replaces each when it changes, the launcher role and its policy) and nothing
-   destroyed. The box's role also gains write access to `discovery/*` if it
-   lacks it (OMNI-321), so one apply serves both.
-   ```bash
    tofu -chdir=infra/aws plan -var create_instance=false -out=base.tfplan
    tofu -chdir=infra/aws apply base.tfplan
    ```
-4. Swap the policy. The first two commands show what is attached now; note the
-   old policy's ARN, or save the inline policy's text, for the way back.
+2. Write the policy for your account and attach it to the runner's user. It must
+   be the only policy there: any other one can give back what this one withholds.
    ```bash
-   aws iam list-attached-user-policies --user-name <the runner user>
-   aws iam list-user-policies --user-name <the runner user>
    poetry run python scripts/runner_policy.py --account-id <account-id>
    aws iam create-policy --policy-name sis-scheduled-runner-documents \
      --policy-document file://infra/aws/scheduled_runner_policy.local.json
    aws iam attach-user-policy --user-name <the runner user> \
      --policy-arn arn:aws:iam::<account-id>:policy/sis-scheduled-runner-documents
-   aws iam detach-user-policy --user-name <the runner user> --policy-arn <the old ARN>
+   aws iam list-attached-user-policies --user-name <the runner user>
+   aws iam list-user-policies --user-name <the runner user>
    ```
-   An inline policy is removed with `aws iam delete-user-policy` instead. The
-   keys are locked down only once the old policy is gone.
-5. Make a watched run. Its first line must name the two documents, and it must
-   end with `instance destroyed: yes`:
+3. Make a watched run. It must end with `instance destroyed: yes`:
    ```bash
    python scripts/aws_scheduled_run.py run --contract ca_price_wholesale --box ephemeral
    ```
-   If it fails, attach the old policy again and detach the new one: the next
-   run goes the old way, whatever the base stack holds.
 
 #### What a run does
 
-On the old way, an ephemeral run downloads OpenTofu 1.10.6 and refuses it unless its
-sha256 is the one pinned in the script, and keeps the box stack's state at
-`s3://sis-first-run-artifacts-<account>/tofu/box.tfstate`, with S3's own lock
-beside it, so a second run cannot apply at the same time. Either way it refuses to start
-if any instance already carries the Name tag: it never adopts a box it did not
+An ephemeral run refuses to start if any instance already carries the Name tag: it never adopts a box it did not
 build. Then it waits up to 40 minutes for the bootstrap's last line
 (`sis bootstrap complete`), and a failed bootstrap ends the run before any
 spend. `--repo-ref vX.Y.Z` picks the release the box clones; the launch
-document takes no branch (the old way does, with `--allow-branch-ref`, OMNI-63).
+document takes no branch (to run one, build the box yourself, step 1).
 A box that can't be destroyed in two tries, or a launch that can't be seen to
 have ended (it goes on inside AWS for up to 5 minutes), is reported
 as `instance destroyed: NO, take it down by hand`, and the script exits 1.
@@ -724,11 +703,7 @@ minutes to finish its cycle and sync (step 5d), and **stops (or destroys) the
 instance on every way out**, an error included. A failed log read is retried
 (five in a row end the run), and SIGTERM (the task killed) presses Ctrl-C,
 gives the loop 1 minute to sync, then takes the box down (OMNI-266). A
-running `tofu apply` or `destroy` is never cut short by SIGTERM, since a
-killed tofu can leave the state lock held; the run stops once it ends. tofu
-runs in its own session, so a SIGTERM sent to the runner's process group
-(`timeout`, a terminal) does not reach it; a systemd unit that kills its whole
-cgroup still does, so use `KillMode=mixed` there. Wherever the SIGTERM lands,
+launch under way is waited for first, so its box is not missed. Wherever the SIGTERM lands,
 the box still comes down and the run still reports (OMNI-283). Give
 whatever sends SIGTERM a few minutes before SIGKILL, or the box can be left up. It prints the run's `[cycle]`, `[loop]`
 and sync lines, and exits 0 only for a run that ended, with the box stopped
@@ -875,9 +850,8 @@ a debugging session nobody needs yet. Revisit when runs are routine.
 | `aws_budgets_budget` | the infra-side spend alarm (80% and 100% of a monthly cap) |
 
 The base stack's state stays local, on the laptop that applies it
-(`*.tfstate` is gitignored, like `terraform.tfvars`). The scheduled runs' box
-stack (`infra/aws/box`) keeps its state in the artifacts bucket instead, with a
-lock, because a task on another machine applies and destroys it
+(`*.tfstate` is gitignored, like `terraform.tfvars`). A scheduled run's box is in no state: the launch document
+builds it and the run terminates it
 ([Scheduled runs](#scheduled-runs-omni-168-omni-169)).
 
 ### Which code runs
