@@ -26,11 +26,23 @@ State is local and gitignored, like `terraform.tfvars`.
 **The landing page's reader** (OMNI-348). `site.tf` makes a role that only this
 repository's `github-pages` environment can take, with no stored key. It reads
 each run's `episodic.jsonl` and `loop.log` and the scored series, nothing else.
-After the apply, tell GitHub its name once; until then the page shows the
+It is its own apply, after the scheduled run's documents (OMNI-249,
+`docs/AWS_RUN.md`) are in place and a watched run has passed. From the repository
+root, on an up-to-date `develop`, with `create_instance` as you last applied it:
+
+```bash
+tofu -chdir=infra/aws init
+tofu -chdir=infra/aws plan -var create_instance=false -out=base.tfplan
+```
+
+Expect 3 to add (GitHub's identity provider, a role and its policy), nothing
+destroyed, and neither run document replaced. If the plan says otherwise, stop.
+Then apply it and tell GitHub the role's name once; until then the page shows the
 committed `site/data/site.json`:
 
 ```bash
-gh secret set SITE_ROLE_ARN --repo ozumpe/omnibase --body "$(tofu output -raw site_role_arn)"
+tofu -chdir=infra/aws apply base.tfplan
+gh secret set SITE_ROLE_ARN --repo ozumpe/omnibase --body "$(tofu -chdir=infra/aws output -raw site_role_arn)"
 gh workflow run pages.yml --repo ozumpe/omnibase
 ```
 

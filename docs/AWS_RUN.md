@@ -652,10 +652,9 @@ Before step 4 every scheduled run goes the old way.
    git fetch --tags && git checkout <the release tag>
    tofu -chdir=infra/aws init
    ```
-3. Apply the base stack. Expect 9 to add (two documents, the marker that
-   replaces each when it changes, the launcher role and its policy, and the landing
-   page's reader: GitHub's identity provider, a role and its policy, OMNI-348) and
-   nothing destroyed. The box's role also gains write access to `discovery/*` if it
+3. Apply the base stack. Expect 6 to add (two documents, the marker that
+   replaces each when it changes, the launcher role and its policy) and nothing
+   destroyed. The box's role also gains write access to `discovery/*` if it
    lacks it (OMNI-321), so one apply serves both.
    ```bash
    tofu -chdir=infra/aws plan -var create_instance=false -out=base.tfplan
