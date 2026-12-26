@@ -307,17 +307,18 @@ def runs(folders: Iterable[RunFolder]) -> tuple[list[dict[str, Any]], list[Mappi
                 seen.add(key)
                 new.append(record)
         attempts = tried(new)
-        quiet = not new and bool(_NO_WORK.search(folder.log))
+        # The box's latest run: a log kept between runs names each run's release.
+        releases = list(_RELEASE.finditer(folder.log))
+        tail = folder.log[releases[-1].start():] if releases else folder.log
+        quiet = not new and bool(_NO_WORK.search(tail))
         kept.extend(new)
         if not attempts and not quiet:
             continue
-        # The box's latest line: a log kept between runs names each run's release.
-        releases = _RELEASE.findall(folder.log)
         started = datetime.datetime.strptime(folder.name, "%Y%m%d-%H%M").replace(
             tzinfo=datetime.UTC)
         shown.append({
             "ts": attempts[0]["ts"] if attempts else started.isoformat(),
-            "release": releases[-1] if releases else None,
+            "release": releases[-1].group(1) if releases else None,
             "quiet": quiet,
             "cost_usd": round(sum((float(r.get("cost_usd") or 0.0) for r in new), 0.0), 2),
             "attempts": attempts,

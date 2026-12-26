@@ -73,8 +73,13 @@ def _records(path: pathlib.Path) -> list[dict[str, Any]]:
 
 
 def folders(root: pathlib.Path) -> list[RunFolder]:
+    runs_dir = root / "runs"
+    if not runs_dir.is_dir():
+        return []
     out = []
-    for path in sorted((root / "runs").iterdir()):
+    for path in sorted(runs_dir.iterdir()):
+        if not path.is_dir():
+            continue
         log = path / "loop.log"
         out.append(RunFolder(
             name=path.name, records=_records(path / "episodic.jsonl"),

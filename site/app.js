@@ -241,7 +241,7 @@ function drawReasons(runs) {
   list.replaceChildren();
   const counts = new Map();
   for (const a of runs.flatMap((run) => run.attempts)) {
-    if (a.kind === "reject" || a.kind === "neutral") counts.set(a.why, (counts.get(a.why) || 0) + 1);
+    if ((a.kind === "reject" || a.kind === "neutral") && a.why) counts.set(a.why, (counts.get(a.why) || 0) + 1);
   }
   const rows = [...counts].sort((a, b) => b[1] - a[1]);
   for (const [why, count] of rows) {
@@ -295,8 +295,8 @@ async function main() {
   setField("spent", dollars(cost.spent_usd));
   setField("budget", dollars(cost.budget_usd));
   setField("per_accepted", dollars(cost.per_accepted_usd));
-  const last = weeks.length ? weeks[weeks.length - 1] : null;
-  document.getElementById("latest").textContent = last && last.actual !== null
+  const last = [...weeks].reverse().find((w) => w.actual !== null);
+  document.getElementById("latest").textContent = last
     ? `Latest scored week, ${day(last.next_week)}: it said ${price(last.predicted)}, the baseline said ${price(last.baseline)}, and the price was ${price(last.actual)}.` : "";
   // Drawn while its panel may be hidden, so again once it has a width of its own.
   drawChart(weeks, merged);

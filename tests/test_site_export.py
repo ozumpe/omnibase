@@ -179,8 +179,10 @@ def test_a_cycle_a_later_folder_holds_again_counts_once() -> None:
 def test_a_quiet_run_is_shown_and_an_empty_folder_is_not() -> None:
     quiet = "[loop] stopped after 0 cycle(s): no further work; spent $0.0000 of $2.50\n"
     crashed = "[loop] stopped after 0 cycle(s): interrupted (Ctrl-C); spent $0.0000 of $2.50\n"
+    carried = f"[sis] running v0.10.2 (aaa)\n{quiet}[sis] running v0.11.0 (bbb)\n{crashed}"
     shown, _ = runs([RunFolder("20261210-2005", [], log=quiet),
                      RunFolder("20261217-2005", [], log=crashed),
+                     RunFolder("20261218-2005", [], log=carried),
                      RunFolder("not-a-run", [], log=quiet)])
     assert [(run["ts"], run["quiet"]) for run in shown] == [("2026-12-10T20:05:00+00:00", True)]
 
@@ -241,6 +243,7 @@ def test_a_page_with_fewer_runs_than_the_last_is_refused(tmp_path: pathlib.Path)
     out = tmp_path / "site.json"
     out.write_text(json.dumps({"runs": [{}, {}]}), encoding="utf-8")
     assert export.main(["--local", str(_mirror(tmp_path / "b")), "--out", str(out)]) == 1
+    assert export.main(["--local", str(tmp_path / "empty"), "--out", str(out)]) == 1
     assert json.loads(out.read_text(encoding="utf-8")) == {"runs": [{}, {}]}
 
 
