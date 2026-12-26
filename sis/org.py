@@ -33,6 +33,7 @@ from sis import (
     gauntlet,
     holdout,
     llm,
+    memorised,
     promotion,
     review,
     verdict,
@@ -1202,6 +1203,13 @@ def run_cycle(
     backend, runs = str(config.get("proposer.backend")), int(config.get("proposer.workbench_runs"))
     if (why := workbench.refusal(named_spec, backend, runs, gauntlet.sandbox_mode())) is not None:
         raise RuntimeError(why)
+    # Held-out weeks the proposing model may have read about (OMNI-226): said,
+    # or refused before any spend, as proposer.memorised_weeks asks.
+    rule = memorised.configured_rule()
+    if (why := memorised.refusal(named_spec, rule)) is not None:
+        raise RuntimeError(why)
+    if (standing := memorised.standing(named_spec, rule)) is not None:
+        print(f"[sis] {standing}", file=sys.stderr)
     uses_workbench = workbench.applies(named_spec, backend, runs)
     estimate_usd = reserved_usd(named_spec, estimate_usd)
     ceo, pm, cto, designer, swe, qa, devops = (
@@ -1217,7 +1225,8 @@ def run_cycle(
     # it on every result, so the episodic log says which target a cycle was
     # about — the first AWS run's log could not.
     known_contract: dict[str, str | None] = {"name": contract_name}
-    called: dict[str, Any] = {"model": None, "usage": None, "gauntlet_seed": None}
+    called: dict[str, Any] = {"model": None, "usage": None, "gauntlet_seed": None,
+                              "worst_miss": None}
     # What this cycle has cost and produced so far, for the error path below:
     # whether the CEO has been told of the cost, and a canary to retire.
     # "precharged" is the part of cost_usd the CEO has already counted: the
@@ -1288,6 +1297,7 @@ def run_cycle(
         # The seed the SWE's gauntlet ran with, for the private log only
         # (OMNI-338): a verdict can be rerun from it. None when none ran.
         res.setdefault("gauntlet_seed", called["gauntlet_seed"])
+        res.setdefault("worst_miss", called["worst_miss"])
         # Whether a proposal came back: the futility stop counts only retrains
         # that got one (OMNI-237, OMNI-254).
         res.setdefault("proposed", bool(seen.get("proposed")))
@@ -1456,6 +1466,7 @@ def run_cycle(
         called["model"] = impl.get("model")
         called["usage"] = impl.get("usage")
         called["gauntlet_seed"] = impl.get("gauntlet_seed")
+        called["worst_miss"] = impl.get("worst_miss")
         seen.update(cost_usd=cost_usd, pr_id=impl.get("pr_id"),
                     candidate_sha=impl.get("candidate_sha"), proposed=bool(impl.get("proposed")))
 
@@ -1514,6 +1525,7 @@ def run_cycle(
                     called["model"] = impl.get("model") or called["model"]
                     called["usage"] = impl.get("usage")
                     called["gauntlet_seed"] = impl.get("gauntlet_seed")
+                    called["worst_miss"] = impl.get("worst_miss")
                     seen.update(cost_usd=cost_usd, pr_id=impl.get("pr_id"),
                                 candidate_sha=impl.get("candidate_sha"))
                     # The reason stays the retry's own, which the gate and the

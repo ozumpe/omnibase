@@ -64,7 +64,7 @@ HISTORY_DIR = RUNTIME_DIR / "history"
 # one of them never ran on the held-out episodes. ``pytest`` is the
 # acceptance gate's name before OMNI-17; ``tampering`` and ``timeout`` are
 # not here, since they can happen at any gate (see :func:`judged_holdout`).
-BEFORE_BACKTEST = frozenset({"ast", "noop", "mypy", "interface", "acceptance",
+BEFORE_BACKTEST = frozenset({"ast", "embedded_data", "noop", "mypy", "interface", "acceptance",
                              "pytest", "invariant", "pretest"})
 
 # What follows a backtest pass: the gates after it in a profile, and every
@@ -143,7 +143,7 @@ def judged_holdout(event: EpisodicEvent) -> bool:
     gate = event.reject_gate
     if gate is None:
         return False
-    if gate == "backtest" or gate in AFTER_BACKTEST:
+    if gate in ("backtest", "backtest_inconclusive") or gate in AFTER_BACKTEST:
         return True
     at = gate_named(reason)
     if gate == "harness":

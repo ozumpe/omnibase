@@ -756,7 +756,8 @@ jump week of autumn 2022. It was re-scoped to price on 2026-10-30 because a skil
 answers that objection. A per-week tolerance cannot separate a good forecast from
 persistence, since both miss the jump week alike; `BacktestSkill` asks the question that
 does: is the candidate's mean absolute error over the held-out weeks far enough below
-persistence's, run on the same weeks in the trusted harness?
+persistence's, run on the same weeks in the trusted harness? Since OMNI-216 a paired
+interval must confirm it, and a tail budget replaces the per-week tolerance.
 That judges what the twin is for, forecasting, on the series the project already
 records. The LA spot price it reads as input is licensed, so its fixture is private
 ([SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md)). The sensor itself stays outside the loop's
