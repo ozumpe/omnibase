@@ -306,7 +306,7 @@ def _offline(action: str, reason: str, *, unreachable: str) -> int:
         # As the next CEO will see it (OMNI-301): a cycle that never reported
         # is spend and a failure, so status shows it and a reset is not undone.
         saved, before = before, brakes.settle_saved(before, brakes.ceo_config_from_env())
-        if before != saved:
+        if before != saved and saved.get("reserved_usd"):
             print(f"a cycle never reported on its ${float(saved['reserved_usd']):.4f} "
                   "reservation: counted as spent and as a failure, as the next loop would.")
         decided = plan(action, before, reason)

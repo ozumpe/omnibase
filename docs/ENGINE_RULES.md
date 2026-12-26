@@ -880,13 +880,15 @@ touch the code a rule is about. History (what changed when) belongs in
   judged one at a time in the order they arrive, by the one SWE actor. So no
   two gates share the machine, and with an SLO nothing is judged until every
   proposal is in. The first to pass every gate gets the one PR. The others are
-  told to stop before their next model call and are recorded as `not_judged`:
+  told to stop before their next model call or workbench run and are recorded as `not_judged`:
   their cost is charged, they are neither a failure nor an acceptance, and they
   use no held-out judgement.
   - The CEO reserves each proposal and one review as separate entries, all or
-    none (`CEO.reserve_slots`); an outcome replaces only its own entry, and the
-    brakes are evaluated when none is left. A step that never reported is
-    settled whole, as one cycle would be.
+    none (`CEO.reserve_slots`). An outcome replaces its own entry, and the
+    review's too once its cost includes one. An entry worth $0 stays until the
+    step is over, and the brakes are evaluated then. A step that never reported
+    is settled whole, as one cycle would be; an error of the step itself is one
+    outcome of its own, charged what was still reserved.
   - `parallel.plan` gives each proposal an equal share of what is left under
     the cap after one review, at most `proposer.workbench_spend_usd` and at
     least half of it (a one-shot proposal needs its full estimate). Too little
@@ -897,7 +899,8 @@ touch the code a rule is about. History (what changed when) belongs in
     verdict, an unsaved brake state or a spent holdout budget
     (`parallel.ends_step`).
   - A cut-off proposal is not retried inside such a step. If all are cut off,
-    the breaker opens and names `proposer.output_limit`.
+    the breaker opens and names the limit they met: `proposer.output_limit`, or
+    the spend each had, which fewer candidates or a larger budget raises.
   - Each candidate has its own episodic row, with the step's `step_id` and its
     `slot`; the `[cycle]` line lists every candidate's status and cost.
 

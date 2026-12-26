@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import math
 import sys
 import traceback
 from collections.abc import Mapping
@@ -1280,13 +1281,20 @@ def run_cycle(
     # "precharged" is the part of cost_usd the CEO has already counted: the
     # cut-off call before a retry (OMNI-219). "reserved" is what the CEO holds
     # for the call in flight, charged if the SWE's process dies during it.
-    # "slots" names the reservations an outcome replaces, when the step works on
-    # several candidates (OMNI-353); None replaces them all.
+    # When the step works on several candidates (OMNI-353), "slots" gives the
+    # reservations an outcome replaces for what it cost, and "open" holds those
+    # not replaced yet. None: an outcome replaces them all.
     seen: dict[str, Any] = {"cost_usd": 0.0, "charged": False, "precharged": 0.0,
-                            "reserved": estimate_usd, "slots": None}
+                            "reserved": estimate_usd, "slots": None, "open": {}}
 
     def _slots() -> dict[str, Any]:
-        return {} if seen["slots"] is None else {"slots": seen["slots"]}
+        return {} if seen["slots"] is None else {"slots": seen["slots"](_unreported())}
+
+    def _replaced(named: Mapping[str, Any]) -> None:
+        """The CEO has the outcome: what it replaced is no longer open."""
+        for name in named.get("slots", list(seen["open"])):
+            seen["open"].pop(name, None)
+        seen["charged"] = True
 
     def _unreported() -> float:
         """What the cycle cost that the CEO has not counted yet."""
@@ -1295,16 +1303,17 @@ def run_cycle(
     def _outcome(*, success: bool, gate: str | None = None,
                  halt: str | None = None) -> str | None:
         """Tell the CEO how the cycle ended and what it cost. Once per cycle."""
+        named = _slots()
         trip: str | None = ray.get(ceo.report_outcome.remote(
-            success=success, cost_usd=_unreported(), reject_gate=gate, halt=halt,
-            **_slots()))
-        seen["charged"] = True
+            success=success, cost_usd=_unreported(), reject_gate=gate, halt=halt, **named))
+        _replaced(named)
         return trip
 
     def _neutral() -> str | None:
+        named = _slots()
         trip: str | None = ray.get(ceo.record_neutral.remote(
-            cost_usd=_unreported(), **_slots()))
-        seen["charged"] = True
+            cost_usd=_unreported(), **named))
+        _replaced(named)
         return trip
 
     def _file_bug(summary: str) -> str | None:
@@ -1545,6 +1554,7 @@ def run_cycle(
             if asked is not None and "ask" in asked:
                 return _several(slots, asked["ask"], plan, earlier)
             if asked is not None:
+                _implemented(asked["done"])
                 return _conclude(asked["done"], plan)
             # One candidate after all (a branch left by an earlier run holds a
             # step already): what is reserved covers it, and its outcome
@@ -1643,15 +1653,17 @@ def run_cycle(
         at the first that passes: the others stop before their next model call
         and are recorded as not judged, at what they cost. The returned result
         is the one that stands for the step, with every candidate listed.
+
+        An error of the step itself, not of a candidate, leaves here as one
+        outcome of its own: it is charged what is still reserved, since what
+        the proposals still running spent is unknown, and carries nothing of
+        the candidate reported last.
         """
         step_id = episodic.EpisodicEvent.new_cycle_id()
         story_id = str(plan["feature_story_id"])
-        # From here an outcome replaces one candidate's reservation. Until one
-        # is due, an error leaves them all standing, for the next step to settle.
-        seen.update(step_id=step_id, slots=[], charged=True)
+        seen.update(step_id=step_id, open=slots.reservations())
         proposers: Any = Proposer  # Ray's decorator adds .options()
-        workers = {n: proposers.options(max_concurrency=2).remote()
-                   for n in range(1, slots.width + 1)}
+        workers: dict[int, Any] = {}
         results: list[dict[str, Any]] = []
 
         def _take(number: int, ref: Any) -> Proposal:
@@ -1661,7 +1673,9 @@ def run_cycle(
             except ray.exceptions.RayError as exc:
                 made = Proposal(None, slots.proposal_usd, failure="error",
                                 reason=episodic.error_reason(exc, "the proposer's process ended"))
-            seen.update(slot=number, slots=[slots.name(number)], charged=False,
+            seen.update(slot=number, charged=False,
+                        slots=lambda cost: slots.replaced_by(
+                            number, cost_usd=cost, proposal_usd=made.cost_usd),
                         cost_usd=made.cost_usd, precharged=0.0,
                         # What a judge that dies is charged: a review may have run.
                         reserved=made.cost_usd + slots.review_usd,
@@ -1679,17 +1693,20 @@ def run_cycle(
         try:
             print(f"[sis] step {step_id}: {slots.width} proposals at once, at most "
                   f"${slots.proposal_usd:.2f} each", flush=True)
+            for n in range(1, slots.width + 1):
+                workers[n] = proposers.options(max_concurrency=2).remote()
             pending = {worker.propose.remote(ask, number=n, spend_usd=slots.proposal_usd): n
                        for n, worker in workers.items()}
             if named_spec is not None and named_spec.slo is not None:
                 # Its gate measures time, so nothing else may run beside it.
                 ray.wait(list(pending), num_returns=len(pending))
-            cut_off = 0
+            stops: list[str | None] = []   # the limit each cut-off proposal met
             while pending:
                 (ref,), _ = ray.wait(list(pending), num_returns=1)
                 number = pending.pop(ref)
                 made = _take(number, ref)
-                cut_off += made.failure == "cut_off"
+                if made.failure == "cut_off":
+                    stops.append(made.limit)
                 try:
                     judging = swe.implement.remote(
                         story_id, contract_name, earlier=earlier, retrain=retrain,
@@ -1699,8 +1716,9 @@ def run_cycle(
                     seen["implementing"] = False
                     _implemented(impl)
                     result = _conclude(impl, plan, (
-                        parallel.all_cut_off(slots.width, (made.usage or {}).get("output_limit"))
-                        if cut_off == slots.width else None))
+                        parallel.all_cut_off(
+                            slots, stops, (made.usage or {}).get("output_limit"))
+                        if len(stops) == slots.width else None))
                 except Exception as exc:  # noqa: BLE001 - an outcome, as for one candidate
                     result = _failed(exc)
                     seen["implementing"] = False
@@ -1718,12 +1736,18 @@ def run_cycle(
                                "spec_id": str(plan["spec_id"]), "story_id": story_id,
                                "candidate_sha": made.sha,
                                "breaker_bug_id": _breaker_alarm(trip)}, made.cost_usd))
+            # The step is over and settled: only now are the brakes evaluated.
+            trip = ray.get(ceo.record_neutral.remote(slots=[parallel.REVIEW, parallel.STEP]))
+        except Exception:
+            left = math.fsum(seen["open"].values())
+            seen.update(slot=None, slots=None, charged=False, implementing=False,
+                        cost_usd=left, precharged=0.0, pr_id=None, canary_version=None,
+                        candidate_sha=None, proposed=any(r.get("proposed") for r in results))
+            called.update(model=None, usage=None, gauntlet_seed=None, worst_miss=None)
+            raise
         finally:
             for worker in workers.values():
                 ray.kill(worker)
-        # The review's reservation goes last, and with it the step is settled:
-        # only now are the brakes evaluated.
-        trip = ray.get(ceo.record_neutral.remote(slots=[parallel.REVIEW]))
         final = results[parallel.stands_for(results)]
         if (alarm := _breaker_alarm(trip)) is not None:
             final["breaker_bug_id"] = alarm

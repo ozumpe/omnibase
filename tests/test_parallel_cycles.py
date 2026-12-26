@@ -13,13 +13,14 @@ import tempfile
 import time
 from collections.abc import Iterator
 from dataclasses import replace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 ray = pytest.importorskip("ray")
 
-from sis import config, episodic, org, proposer  # noqa: E402
+from sis import config, episodic, org, proposer, verdict  # noqa: E402
 from sis.contract import ROMAN  # noqa: E402
 from sis.paths import PROJECT_ROOT  # noqa: E402
 from sis.policy import DEFAULT_TARGET_PATHS  # noqa: E402
@@ -27,7 +28,7 @@ from sis.policy import DEFAULT_TARGET_PATHS  # noqa: E402
 _GOOD = (PROJECT_ROOT / "runtime/candidates/roman.py").read_text(encoding="utf-8")
 _WRONG = _GOOD.replace('return "".join(parts)', 'return "".join(parts).lower()')
 _NAMES = ("par_first", "par_second", "par_none", "par_dead", "par_cut", "par_stub",
-          "par_errors")
+          "par_errors", "par_lost", "par_built")
 
 
 @pytest.fixture(scope="module")
@@ -200,7 +201,7 @@ def test_all_cut_off_stops_the_run_and_names_the_limit(
     cut = {"seconds": 0, "failure": "cut_off", "reason": "stopped at the token limit"}
     result, _ = _run(handles, workdir, monkeypatch, "par_cut", {1: cut, 2: cut})
     assert result["status"] == "rolled_back" and result["breaker_bug_id"]
-    assert "all 2 proposals of a step cut off at 16000" in _ceo(handles)["trip_reason"]
+    assert "2 cut off at 16000 output tokens" in _ceo(handles)["trip_reason"]
 
 
 def test_a_brake_that_opens_on_the_step_is_reported_once_at_its_end(
@@ -215,6 +216,65 @@ def test_a_brake_that_opens_on_the_step_is_reported_once_at_its_end(
     assert result["breaker_bug_id"]
     saved = store.load_state("ceo")
     assert saved is not None and saved["tripped"] and saved["reserved_usd"] == 0.0
+
+
+def test_an_error_of_the_step_itself_settles_it_and_repeats_no_candidate(
+    handles: dict[str, Any], workdir: pathlib.Path, store: episodic.JsonlEpisodicStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review of PR 348: the reservations stayed behind, and the row of the
+    # candidate reported last was written again with its cost.
+    before = _ceo(handles)["spent_usd"]
+    real, calls = ray.wait, []
+
+    def wait(*args: Any, **kwargs: Any) -> Any:
+        calls.append(args)
+        if len(calls) == 2:
+            raise RuntimeError("lost the cluster")
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(ray, "wait", wait)
+    result, _ = _run(handles, workdir, monkeypatch, "par_lost", {
+        1: {"seconds": 0, "answer": _WRONG}, 2: {"seconds": 30, "answer": _GOOD}})
+    assert result["status"] == "error" and "lost the cluster" in result["reason"]
+    judged, lost = store.events()
+    assert judged.slot == 1 and judged.outcome == "rolled_back"
+    assert lost.slot is None and lost.candidate_sha is None and lost.step_id == judged.step_id
+    after = _ceo(handles)
+    assert after["reserved_usd"] == 0.0 and "unsettled" not in after
+    assert after["consecutive_failures"] == 2
+    # What the proposal still running spent is unknown: its whole reservation.
+    assert lost.cost_usd > 0.05
+    assert after["spent_usd"] == pytest.approx(before + judged.cost_usd + lost.cost_usd)
+
+
+def test_a_feature_already_built_is_recorded_under_its_name(
+    handles: dict[str, Any], workdir: pathlib.Path, store: episodic.JsonlEpisodicStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Review of PR 348: with the contract taken from the config, a step that
+    # turned out to have nothing to build was recorded without a contract.
+    spec = replace(ROMAN, name="par_built", entry_module=_rel(workdir, "par_built"),
+                   invariant_examples=10)
+    ray.get(handles["SelfModel"].register_contract.remote(spec))
+    done = {"passed": False, "no_gain": True, "pr_id": None, "cost_usd": 0.0,
+            "candidate_sha": "c0ffee", "contract": "par_built", "model": None,
+            **verdict.carried("already built: it passes every gate", "built")}
+
+    class _Built:
+        """The real SWE, but question() finds the feature built."""
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(handles["SWE"], name)
+
+        question = SimpleNamespace(remote=lambda *a, **k: ray.put({"done": done}))
+
+    monkeypatch.setenv("SIS_CONTRACT", "par_built")
+    config.reset_config_cache()
+    result = org.run_cycle({**handles, "SWE": _Built()}, "t", "b")
+    assert result["status"] == "no_gain"
+    (event,) = store.events()
+    assert event.contract == "par_built" and event.candidate_sha == "c0ffee"
 
 
 def test_the_real_proposers_make_the_stubs_answer(

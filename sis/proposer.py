@@ -95,9 +95,18 @@ class ProposalCutOff(RuntimeError):
     (:func:`last_cost_usd`).
     """
 
+    # Which limit it met; their remedies differ (OMNI-353).
+    limit: Literal["output", "spend"] = "output"
+
+
+class WorkbenchSpent(ProposalCutOff):
+    """The workbench met its spend limit before the final answer could be sent."""
+
+    limit = "spend"
+
 
 class ProposalStopped(RuntimeError):
-    """Told to stop (:func:`stop`): no further model call was sent."""
+    """Told to stop (:func:`stop`): no further model call or program was started."""
 
 
 # Set by :func:`stop` for the rest of this process. Only a parallel slot's
@@ -106,7 +115,7 @@ _stopping = threading.Event()
 
 
 def stop() -> None:
-    """Send no further model call from this process (OMNI-353)."""
+    """Start no further model call or program from this process (OMNI-353)."""
     _stopping.set()
 
 
@@ -122,7 +131,8 @@ class Proposal:
     A value, not module state, so it can cross from the process that made it
     to the one that judges it (OMNI-352). *candidate* is None when there is
     nothing to judge, and *failure* then says why: ``cut_off`` at the output
-    limit, ``refused`` before anything was sent, ``stopped``, or ``error``.
+    limit or the workbench's spend limit (*limit* says which), ``refused``
+    before anything was sent, ``stopped``, or ``error``.
     """
 
     candidate: str | None
@@ -131,6 +141,7 @@ class Proposal:
     usage: dict[str, Any] | None = None
     failure: Literal["cut_off", "refused", "stopped", "error"] | None = None
     reason: str = ""
+    limit: Literal["output", "spend"] | None = None
 
     @property
     def answered(self) -> bool:
@@ -152,9 +163,11 @@ def attempt(current_source: str, baseline_latency: float, **options: Any) -> Pro
     place to look (OMNI-175).
     """
     reset_last_usage()  # a propose() that fails before its call reports none
+    met: Literal["output", "spend"] | None = None
     try:
         candidate = propose(current_source, baseline_latency, **options)
     except ProposalCutOff as exc:
+        met = exc.limit
         failed: tuple[Literal["cut_off", "refused", "stopped", "error"], str] = (
             "cut_off", str(exc))
     except ProposalStopped as exc:
@@ -170,7 +183,7 @@ def attempt(current_source: str, baseline_latency: float, **options: Any) -> Pro
             exc, "in the proposer, while asking for the proposal")
     else:
         return Proposal(candidate, last_cost_usd(), last_model(), last_usage())
-    return Proposal(None, last_cost_usd(), last_model(), last_usage(), *failed)
+    return Proposal(None, last_cost_usd(), last_model(), last_usage(), *failed, limit=met)
 
 
 # Stable, cacheable instructions (the system prompt). Kept byte-frozen — no
@@ -673,7 +686,7 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
                 size += len(_WORKBENCH_CLOSED.encode("utf-8"))
         limit = limits.turn_limit if open_ else final_limit
         if _last_cost_usd + workbench.turn_bound_usd(size, limit, client.model) > limits.spend_usd:
-            raise ProposalCutOff(
+            raise WorkbenchSpent(
                 f"the workbench reached its ${limits.spend_usd:g} spend limit before the "
                 f"final answer (max_tokens={limit}) could be sent")
         _check_not_stopped()
@@ -724,6 +737,7 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
             elif index > 0:
                 text, failed = "not run: one run per turn; only the first was run", True
             else:
+                _check_not_stopped()   # it may have come while the model answered
                 runs += 1
                 remaining = limits.wall_seconds - (time.monotonic() - started)
                 exit_code, output = workbench.run(

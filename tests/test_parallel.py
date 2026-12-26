@@ -33,7 +33,7 @@ def test_each_proposal_gets_an_equal_share_of_what_one_review_leaves() -> None:
     assert two is not None and two.width == 2
     assert two.proposal_usd == pytest.approx(1.155, abs=3e-4)
     assert three is not None and three.proposal_usd == pytest.approx(0.77, abs=3e-4)
-    assert two.reservations().keys() == {"candidate-1", "candidate-2", "review"}
+    assert two.reservations().keys() == {"candidate-1", "candidate-2", "review", "step"}
     plenty = _plan(2, available=100.0)
     assert plenty is not None and plenty.proposal_usd == 1.5, "never more than one may spend"
 
@@ -245,6 +245,57 @@ def test_no_order_of_events_loses_spend_or_passes_the_cap(
     assert really_spent - 1e-9 <= final["spent_usd"] <= budget + 1e-9
 
 
+def test_a_paid_review_is_not_also_reserved() -> None:
+    # Review of PR 348: the review stayed reserved after its cost was charged,
+    # so the step passed the cap, and a restart charged it twice.
+    slots = parallel.plan(2, available_usd=2.5, judgements_left=None,
+                          proposal_usd=1.5, least_usd=0.75, review_usd=0.19)
+    assert slots is not None
+    ceo = _ceo(budget_usd=2.5, slo_min_spend_usd=1e9, breaker_threshold=1)
+    assert ceo.reserve_slots(slots.reservations())
+    proposal, cost = slots.proposal_usd, slots.proposal_usd + slots.review_usd
+    named = slots.replaced_by(1, cost_usd=cost, proposal_usd=proposal)
+    assert named == ["candidate-1", "review"]
+    assert slots.replaced_by(1, cost_usd=proposal, proposal_usd=proposal) == ["candidate-1"]
+    ceo.report_outcome(success=False, cost_usd=cost, slots=named)
+    state = ceo.state_snapshot()
+    assert state["spent_usd"] + state["reserved_usd"] <= 2.5
+    assert not ceo.breaker_open(), "the step is not over"
+    again = _ceo(budget_usd=2.5, slo_min_spend_usd=1e9, state=state).state_snapshot()
+    assert again["spent_usd"] <= 2.5 and again["reserved_usd"] == 0.0
+
+
+def test_a_step_whose_end_was_lost_still_has_its_brakes_evaluated() -> None:
+    def ended_early() -> Any:
+        ceo = _ceo(budget_usd=5.0, breaker_threshold=1, slo_min_spend_usd=1e9)
+        assert ceo.reserve_slots({"candidate-1": 0.5, "review": 0.2, "step": 0.0})
+        ceo.report_outcome(success=False, cost_usd=0.6, slots=["candidate-1", "review"])
+        assert ceo.state_snapshot()["reserved_usd"] == 0.0 and not ceo.breaker_open()
+        return ceo
+
+    saved = ended_early().state_snapshot()
+    booted = _ceo(budget_usd=5.0, breaker_threshold=1, slo_min_spend_usd=1e9, state=saved)
+    assert booted.breaker_open() and booted.state_snapshot()["consecutive_failures"] == 1
+    # sis.admin, with no CEO running, sees what that CEO would (OMNI-301).
+    cfg = brakes.CEOConfig(budget_usd=5.0, breaker_threshold=1, slo_min_spend_usd=1e9)
+    assert brakes.settle_saved(saved, cfg) == booted.state_snapshot()
+    outlived = ended_early()
+    assert not outlived.reserve_slots({"candidate-1": 0.5, "step": 0.0})
+    assert outlived.breaker_open()
+
+
+def test_a_step_with_no_finished_proposal_names_the_limit_that_was_met() -> None:
+    slots = _plan(2)
+    assert slots is not None
+    tokens = parallel.all_cut_off(slots, ["output", "output"], 16000)
+    assert "2 cut off at 16000 output tokens: raise proposer.output_limit" in tokens
+    assert "spend" not in tokens
+    spent = parallel.all_cut_off(slots, ["spend", "spend"], 16000)
+    assert "lower loop.parallel_candidates" in spent and "output_limit" not in spent
+    both = parallel.all_cut_off(slots, ["spend", "output"], 16000)
+    assert "raise proposer.output_limit" in both and "lower loop.parallel_candidates" in both
+
+
 # --- a proposal as a value ------------------------------------------------------------
 
 
@@ -258,7 +309,9 @@ def test_every_way_a_proposal_ends_comes_back_with_its_cost(
         monkeypatch.setattr(proposer, "propose", propose)
         return proposer.attempt("", 0.0)
 
-    assert ends(proposer.ProposalCutOff("too long")).failure == "cut_off"
+    cut, spent = ends(proposer.ProposalCutOff("too long")), ends(proposer.WorkbenchSpent("$1"))
+    assert (cut.failure, cut.limit) == ("cut_off", "output")
+    assert (spent.failure, spent.limit) == ("cut_off", "spend")
     assert ends(proposer.ProposalStopped("lost")).failure == "stopped"
     broke = ends(ConnectionError("reset"))
     assert broke.failure == "error" and not broke.answered and broke.cost_usd == 0.3

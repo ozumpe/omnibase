@@ -252,7 +252,8 @@ class CEO(Role):
             self._paused = state.get("paused")
             self._version = int(state.get("version", 0))
             self._lineage = str(state.get("lineage") or self._lineage)
-            if reserved := float(state.get("reserved_usd", 0.0)):
+            reserved = float(state.get("reserved_usd", 0.0))
+            if reserved or state.get("unsettled"):
                 self._held = {"saved": reserved}
             self._settle_unknown_outcome()
 
@@ -276,7 +277,14 @@ class CEO(Role):
         spent up to what was reserved, and, its result unknown too, as a
         failure. Either can trip a brake, as a reported outcome would.
         """
+        if not self._held:
+            return
         if not self._reserved:
+            # Every outcome of a step was reported, but not its end, where its
+            # brakes are evaluated (OMNI-353): nothing to charge, only that.
+            self._release(None)
+            self._version += 1
+            self._evaluate_brakes()
             return
         self._spent += self._reserved
         self._release(None)
@@ -479,6 +487,9 @@ class CEO(Role):
             "trip_reason": self._trip_reason,
             "paused": self._paused,
             "reserved_usd": self._reserved,
+            # A step with every outcome reported but not its end: its brakes
+            # are still to be evaluated (OMNI-353).
+            **({"unsettled": True} if self._held and not self._reserved else {}),
             "version": self._version,
             "lineage": self._lineage,
         }
@@ -872,10 +883,16 @@ class SWE(Role):
 
     def _prepare(
         self, story_id: str, spec: contract.Contract, paid: dict[str, Any],
-        earlier: Sequence[Mapping[str, Any]], retrain: bool,
+        earlier: Sequence[Mapping[str, Any]], retrain: bool, *, announce: bool = True,
     ) -> _Start | dict[str, Any]:
-        """Where the step starts, or its result when nothing needs proposing."""
-        ray.get(self._ws.transition.remote(story_id, IssueStatus.IN_PROGRESS, "SWE picked up"))
+        """Where the step starts, or its result when nothing needs proposing.
+
+        *announce* is off for a candidate of a step already picked up by
+        :meth:`question`, which said so on the story (OMNI-353).
+        """
+        if announce:
+            ray.get(self._ws.transition.remote(
+                story_id, IssueStatus.IN_PROGRESS, "SWE picked up"))
 
         # Start from the target as merged on the base branch, so a cycle that
         # follows a merged optimisation builds on it instead of re-proposing
@@ -931,7 +948,8 @@ class SWE(Role):
         # revises: it must keep the feature's gain over the base, but need
         # not beat the head a review sent back (OMNI-131).
         judged_against = self._base_source(spec)[0] if revising else current_source
-        ray.get(self._ws.emit.remote("target.source", story_id=story_id, origin=origin))
+        if announce:
+            ray.get(self._ws.emit.remote("target.source", story_id=story_id, origin=origin))
         if building and feature is None and current_source:
             # A feature already built: judged again, since its spec may have
             # changed. Passing, there is nothing to build, which is the target
@@ -1000,7 +1018,8 @@ class SWE(Role):
             # Paid for already, by another process: reported whatever follows.
             paid.update(contract=spec.name, cost=proposal.cost_usd, model=proposal.model,
                         usage=proposal.usage, proposed=proposal.answered)
-        start = self._prepare(story_id, spec, paid, earlier, retrain)
+        start = self._prepare(story_id, spec, paid, earlier, retrain,
+                              announce=proposal is None)
         if isinstance(start, dict):
             return start
         # From here on an error is reported with what the proposal cost (M16).

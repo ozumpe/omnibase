@@ -23,6 +23,9 @@ from sis import episodic, verdict
 
 # The ledger entry for the one review a step may pay for.
 REVIEW = "review"
+# An entry worth nothing, held until the step is over: the brakes are evaluated
+# once no entry is left, so not between its candidates.
+STEP = "step"
 
 # A share is rounded down to this many dollars, so the shares and the review
 # never add up to more than was left, whatever floating point does.
@@ -43,7 +46,16 @@ class Slots:
 
     def reservations(self) -> dict[str, float]:
         return {**{self.name(n): self.proposal_usd for n in range(1, self.width + 1)},
-                REVIEW: self.review_usd}
+                REVIEW: self.review_usd, STEP: 0.0}
+
+    def replaced_by(self, number: int, *, cost_usd: float, proposal_usd: float) -> list[str]:
+        """The entries that an outcome of candidate *number* costing *cost_usd* replaces.
+
+        Its own, and the review's too when it cost more than the *proposal_usd*
+        its proposal did: the rest was the review, or a judge that died and may
+        have paid for one. Left in, the review would count twice.
+        """
+        return [self.name(number), *([REVIEW] if cost_usd > proposal_usd else [])]
 
 
 def plan(wanted: int, *, available_usd: float, judgements_left: int | None,
@@ -101,10 +113,23 @@ def stands_for(results: Sequence[Mapping[str, Any]]) -> int:
     return (ended or failed or judged or [len(results) - 1])[-1]
 
 
-def all_cut_off(width: int, limit: object) -> str:
-    """Why the run stops when every proposal of a step was cut off."""
-    at = f" at {limit} output tokens" if isinstance(limit, int) else ""
-    return f"all {width} proposals of a step cut off{at}; raise proposer.output_limit"
+def all_cut_off(slots: Slots, stops: Sequence[str | None], output_limit: object) -> str:
+    """Why the run stops when every proposal of a step was cut off.
+
+    *stops* says for each which limit it met (``Proposal.limit``). The two need
+    opposite remedies: a larger output limit makes each turn's worst case
+    dearer, so a proposal meets its spend limit sooner.
+    """
+    spend = sum(stop == "spend" for stop in stops)
+    why = []
+    if spend < len(stops):
+        at = f" at {output_limit} output tokens" if isinstance(output_limit, int) else ""
+        why.append(f"{len(stops) - spend} cut off{at}: raise proposer.output_limit")
+    if spend:
+        why.append(f"{spend} reached the ${slots.proposal_usd:.2f} each may spend: lower "
+                   "loop.parallel_candidates, or raise brakes.budget_usd or "
+                   "proposer.workbench_spend_usd")
+    return f"no proposal of a step's {len(stops)} was finished: {'; '.join(why)}"
 
 
 def describe(candidates: Sequence[Mapping[str, Any]]) -> str:

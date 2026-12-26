@@ -222,17 +222,21 @@ def settle_saved(snapshot: Mapping[str, Any], cfg: CEOConfig) -> dict[str, Any]:
     saved state with no CEO running, so it settles first: otherwise its status
     shows less spend than the next CEO will, and a reset it saves is undone
     by the charge that CEO makes on boot. State with nothing reserved comes
-    back unchanged.
+    back unchanged, unless a step's end was lost (``unsettled``, OMNI-353):
+    then only its brakes are still to be evaluated.
     """
     after = dict(snapshot)
     reserved = float(after.get("reserved_usd") or 0.0)
-    if not reserved:
+    unsettled = after.pop("unsettled", False)
+    if not reserved and not unsettled:
         return after
     after["spent_usd"] = float(after.get("spent_usd", 0.0)) + reserved
     after["reserved_usd"] = 0.0
-    after["consecutive_failures"] = streak_after(
-        float(after.get("consecutive_failures", 0.0)), success=False, reject_gate=None,
-        slo_failure_weight=cfg.slo_failure_weight)
+    after["consecutive_failures"] = float(after.get("consecutive_failures", 0.0))
+    if reserved:
+        after["consecutive_failures"] = streak_after(
+            after["consecutive_failures"], success=False, reject_gate=None,
+            slo_failure_weight=cfg.slo_failure_weight)
     version = after.get("version")
     if type(version) is int:
         after["version"] = version + 1
