@@ -22,7 +22,8 @@ import pytest
 from sis import config, episodic, error_series, loop, model_error
 from sis.episodic import ScoredWeek
 from sis.model_error import BudgetRule
-from sis.prediction_error import CALIFORNIA, Step
+from sis.modelled_actors import CALIFORNIA
+from sis.prediction_error import Step
 
 START = datetime.datetime(2026, 1, 5, tzinfo=datetime.UTC)
 

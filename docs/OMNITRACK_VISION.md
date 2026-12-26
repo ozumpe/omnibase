@@ -213,8 +213,8 @@ built twice.
 
 ### E4 — Per-actor slots
 Registry entries, a deploy slot per modelled actor, an episodic partition per actor, and a
-budget share. Mechanically the smallest of the five; `Workspace.cloud` becoming a map
-rather than a single slot is most of it. **The CEO brake stays global** — N loops each
+budget share. The registry is built (OMNI-356, `sis/modelled_actors.py`). Mechanically the
+smallest of the five; `Workspace.cloud` becoming a map rather than a single slot is most of it. **The CEO brake stays global** — N loops each
 honouring their own cap is N times the budget.
 
 ### E5 — Emergence gate
@@ -603,6 +603,8 @@ error-budget firing pages and starts a cycle, skill decay starts one; the knobs 
 → *Demonstrated (OMNI-199, `scripts/phase_b_demo.py`): a seeded supply shock breaches the
 budget for two windows, pages and starts a cycle; a quiet market starts none. The scenario
 only starts the cycle; its candidate is still judged on held-out history (D4).*
+→ *Thresholds are per actor (OMNI-356): each modelled actor's declaration may set its own
+budget, floor and breach length; `model_error.*` is the default.*
 
 That's a decision to be made case by case, actor by actor and project by project. My opinion is to optimize the implementation
 of a model over time based on historic values/timelines. The situation for each actor can change suddenly and drastically - 

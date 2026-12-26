@@ -39,7 +39,7 @@ gauntlet → canary → human merge → promote/rollback → log → circuit bre
 - **The LA spot price is licensed** (Thomson Reuters via EIA): model it, never redistribute it. Fixtures that need it are private (`specs/<name>/private/`, gitignored, sha256 in `private.json`).
 - A forecasting contract may have a training split (`specs/<name>/training.json`, OMNI-205): public history known before its first held-out question. The proposer sees it less the pretest gate's 8-week tail (OMNI-325); the backtest gate fits a shock threshold on it (OMNI-320).
 - Scenarios (`specs/scenarios.py`) are seeded and can only refute a candidate, never promote one (D4).
-- `sis/prediction_error.py` reports prediction error and skill against climatology, acting on nothing. Each capture appends the scored weeks to the episodic store (`sis/error_series.py`). Phase B's two triggers are decided in `sis/model_error.py` and start cycles only with `--loop-trigger model-error`.
+- `sis/prediction_error.py` reports error and skill against climatology. A capture appends scored weeks to the episodic store (`sis/error_series.py`). The triggers (`sis/model_error.py`) start cycles only with `--loop-trigger model-error`. Targets and thresholds: `sis/modelled_actors.py`.
 - Episodic store (`sis/episodic.py`) records every cycle: spec → diff → verdict → outcome. Backends: jsonl (default), duckdb, none.
 
 ## Hard rules
@@ -60,7 +60,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, canary, metrics, load generator and paths, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, pretest, memorised, scenarios, prediction error, scoring, holdout budget, futility stop, brakes, parallel plan, workbench, contract author, site export, `specs/`, cost, LLM boundary and log, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pins, and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, canary, metrics, load generator and paths, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, pretest, memorised, scenarios, prediction error, modelled actors, scoring, holdout budget, futility stop, brakes, parallel plan, workbench, contract author, site export, `specs/`, cost, LLM boundary and log, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pins, and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.

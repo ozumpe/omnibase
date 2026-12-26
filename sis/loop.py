@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from sis.contract import FeatureContract
     from sis.futility import Guard
     from sis.model_error import BudgetRule, Decision, SkillRule
+    from sis.modelled_actors import ModelledActor
     from sis.ports import Cloud
     from sis.prediction_error import Step
 
@@ -699,12 +700,15 @@ class RetrainBrake:
         return self.guard.acted(self.contract, basis=self.basis)
 
 
-def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
+def model_error_rules(settings: Any, actor: ModelledActor | None = None
+                      ) -> tuple[BudgetRule, SkillRule, int]:
     """The two rules and the window size the ``model_error`` config section names.
 
     ``breach_weeks`` (how long) becomes the number of windows in a row that
     cover it; ``mae_budget`` (acceptable error) and ``skill_floor`` are the
-    thresholds. Raises ``ValueError`` for a setting the rules refuse.
+    thresholds. *actor*'s own replace them, one by one, where it declares any
+    (:mod:`sis.modelled_actors`, D9). Raises ``ValueError`` for a setting the
+    rules refuse.
     """
     from sis.model_error import BudgetRule, SkillRule, windows_for
 
@@ -713,10 +717,15 @@ def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
     if minimum > window:
         raise ValueError(f"model_error.min_weeks ({minimum}) is more than "
                          f"model_error.window_weeks ({window}): no window could breach")
-    windows = windows_for(int(settings.breach_weeks), window)
-    return (BudgetRule(mae_budget=float(settings.mae_budget), min_scored=minimum,
+
+    def own(name: str) -> Any:
+        declared = getattr(actor, name) if actor is not None else None
+        return getattr(settings, name) if declared is None else declared
+
+    windows = windows_for(int(own("breach_weeks")), window)
+    return (BudgetRule(mae_budget=float(own("mae_budget")), min_scored=minimum,
                        windows=windows),
-            SkillRule(skill_floor=float(settings.skill_floor), min_paired=minimum,
+            SkillRule(skill_floor=float(own("skill_floor")), min_paired=minimum,
                       windows=windows),
             window)
 
@@ -724,16 +733,17 @@ def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
 def scored_steps(store: Any, predictor: Any) -> Callable[[], Sequence[Step]]:
     """Reads the live predictor's scored series from the episodic *store*, each tick.
 
-    *predictor* returns an :class:`~sis.error_series.Predictor`. Its version
-    is taken from its source on every read, so once a better predictor is
+    *predictor* returns an :class:`~sis.error_series.Predictor`; the series is
+    the target of the modelled actor its contract belongs to. Its version is
+    taken from its source on every read, so once a better predictor is
     merged, its own (fresh) series is judged, not the one that started the cycle.
     """
-    from sis import error_series
-    from sis.prediction_error import CALIFORNIA
+    from sis import error_series, modelled_actors
 
     def _read() -> Sequence[Step]:
-        return error_series.as_steps(store.scored(), target=CALIFORNIA,
-                                     predictor=predictor().version)
+        live = predictor()
+        return error_series.as_steps(store.scored(), predictor=live.version,
+                                     target=modelled_actors.of_contract(live.contract).target)
 
     return _read
 

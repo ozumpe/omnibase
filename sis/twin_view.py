@@ -32,8 +32,9 @@ import statistics
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 
+from sis.modelled_actors import CALIFORNIA
 from sis.ports import Reading
-from sis.prediction_error import CALIFORNIA, Question, Report
+from sis.prediction_error import Question, Report
 from sis.replay import AsOf, as_of
 from sis.sensor_input import Absent
 

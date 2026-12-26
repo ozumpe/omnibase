@@ -65,10 +65,10 @@ class Generated:
         return SimSensor(self.readings, self.absent)
 
     def decision_times(self, series: str | None = None) -> list[datetime.datetime]:
-        """When each week's first vintage of *series* (default California's price) was known."""
+        """When each week's first vintage of *series* was known (default: the generator's own)."""
         gen = pinned()
-        times: list[datetime.datetime] = gen.decision_times(
-            self.scenario, series if series is not None else gen.CALIFORNIA)
+        times: list[datetime.datetime] = gen.decision_times(self.scenario) if series is None \
+            else gen.decision_times(self.scenario, series)
         return times
 
 

@@ -72,7 +72,8 @@ touch the code a rule is about. History (what changed when) belongs in
   minimum, is over the error budget, so a twin that starts crashing cannot sit
   behind its last healthy weeks. The series they judge is kept
   after each capture (OMNI-198, `sis/error_series.py`, STRICT): each week
-  scored once per predictor version, appended to the episodic store, a later
+  scored once per predictor version, for every modelled actor's live contract
+  and the run's own, appended to the episodic store, a later
   vintage of an actual a revision row, never an overwrite; `as_steps` turns it
   into their steps. **They start cycles in `--loop` only with
   `--loop-trigger model-error`** (OMNI-197, off by default: `loop.trigger`
@@ -88,7 +89,15 @@ touch the code a rule is about. History (what changed when) belongs in
   holdout budget apply unchanged. The knobs are config (`model_error.*`,
   STRICT): `mae_budget` (acceptable error) and `breach_weeks` (how long,
   counted in whole windows of `window_weeks` that share no week), plus
-  `skill_floor` and `min_weeks`. **Refine often** while there is no good base:
+  `skill_floor` and `min_weeks`. **Each modelled actor is declared once**, in
+  `sis/modelled_actors.py` (OMNI-356, D9, POLICY-FORBIDDEN): its contracts and
+  which one is live, the series it forecasts, the unit, and any of
+  `mae_budget`, `skill_floor` and `breach_weeks` of its own; one it leaves out
+  is the config's. Scoring, the trigger, the futility stop and the worst-weeks
+  list take the target from there, and no other module names it (a test holds
+  the exceptions: the price viewers, the landing page, the sensor's lists). A
+  target in another unit than declared is refused, since the budget is in that
+  unit. A "modelled actor" is never an engineering role. **Refine often** while there is no good base:
   a tight budget and a short breach, e.g. `--model-error-mae-budget 0.10
   --model-error-breach-weeks 4 --model-error-window-weeks 2
   --model-error-min-weeks 2`. **Leave it alone** once the model is good: a
@@ -746,7 +755,9 @@ touch the code a rule is about. History (what changed when) belongs in
     spend (`sis/parallel.py`, OMNI-353), what a candidate may remember of its exam and
     which weeks count then (`sis/memorised.py`, OMNI-226), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
-    error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
+    error is computed (`sis/prediction_error.py`, OMNI-36), which actors are
+    modelled and at what error each is acted on (`sis/modelled_actors.py`,
+    OMNI-356), the proper scoring
     rules a stochastic forecast is judged by (`sis/scoring.py`, OMNI-312), how judgements of a
     held-out fixture are counted (`sis/holdout.py`, OMNI-207), when retraining
     stops as futile (`sis/futility.py`, OMNI-228), what the

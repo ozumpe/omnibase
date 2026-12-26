@@ -1,0 +1,110 @@
+"""sis.modelled_actors — which actors of the modelled world the engine forecasts (OMNI-356).
+
+A **modelled actor** is one part of the world the twin models, such as
+California's gasoline price. It is not an engineering role: the CEO, SWE and
+the others (``sis/roles.py``) build the models, and nothing here is about them.
+
+Each one is declared once, as a :class:`ModelledActor`: the contracts that
+answer its question and which of them is live, the series it forecasts and the
+unit, and its own thresholds for "wrong enough to act on" (D9: set actor by
+actor). A threshold left out is the ``model_error.*`` setting. Scoring after a
+capture, the model-error trigger, the futility stop and the worst-weeks list
+read the target from here; no other module names it.
+
+Two contracts that answer the same question (a point forecast and its
+distribution) are one actor. A run may still name either; the live one is what
+is scored and watched when it names none.
+
+The thresholds decide when LLM budget is spent, and what is modelled is a
+human's choice (D8), so this file is FORBIDDEN to the loop (``sis/policy.py``).
+"""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class ModelledActor:
+    """One modelled actor's declaration."""
+
+    name: str
+    target: str                         # the series it forecasts
+    unit: str                           # the target's unit, as its source writes it
+    contracts: tuple[str, ...]          # every contract that answers its question
+    live: str                           # the one scored and watched by default
+    # Its own thresholds, in its own unit; None is the model_error.* setting.
+    mae_budget: float | None = None
+    skill_floor: float | None = None
+    breach_weeks: int | None = None
+    # Series that are parts of the target, so they move with every miss of it
+    # and explain none (sis.discovery).
+    parts: frozenset[str] = frozenset()
+
+    def __post_init__(self) -> None:
+        if not (self.name and self.target and self.unit):
+            raise ValueError("a modelled actor needs a name, a target series and a unit")
+        if self.live not in self.contracts:
+            raise ValueError(f"modelled actor {self.name}: its live contract {self.live!r} is "
+                             f"not one of its contracts ({', '.join(self.contracts) or 'none'})")
+        if self.mae_budget is not None and not (math.isfinite(self.mae_budget)
+                                                and self.mae_budget > 0):
+            raise ValueError(f"modelled actor {self.name}: mae_budget must be positive")
+        if self.skill_floor is not None and not (math.isfinite(self.skill_floor)
+                                                 and self.skill_floor < 1):
+            raise ValueError(f"modelled actor {self.name}: skill_floor must be below 1")
+        if self.breach_weeks is not None and self.breach_weeks < 1:
+            raise ValueError(f"modelled actor {self.name}: breach_weeks must be at least 1")
+
+
+# California regular reformulated gasoline, retail.
+CALIFORNIA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
+
+CA_PRICE = ModelledActor(
+    name="ca_price",
+    target=CALIFORNIA,
+    unit="Dollars per Gallon",
+    contracts=("ca_price_persistence", "ca_price_wholesale", "ca_price_wholesale_dist"),
+    live="ca_price_wholesale",
+    # The Los Angeles and San Francisco retail prices average into California's.
+    parts=frozenset({"PET.EMM_EPMRR_PTE_Y05LA_DPG.W", "PET.EMM_EPMRR_PTE_Y05SF_DPG.W"}),
+)
+
+
+def declared(*actors: ModelledActor) -> tuple[ModelledActor, ...]:
+    """*actors* as a registry. Raises ``ValueError`` if two share a name, target or contract."""
+    for what, values in (("name", [a.name for a in actors]),
+                         ("target", [a.target for a in actors]),
+                         ("contract", [c for a in actors for c in a.contracts])):
+        twice = sorted({v for v in values if values.count(v) > 1})
+        if twice:
+            raise ValueError(f"declared by more than one modelled actor: {what} "
+                             f"{', '.join(twice)}")
+    return actors
+
+
+# In order: the first one is what a run that names no forecaster watches.
+MODELLED_ACTORS: tuple[ModelledActor, ...] = declared(CA_PRICE)
+
+
+def of_contract(contract: str,
+                actors: Sequence[ModelledActor] | None = None) -> ModelledActor:
+    """The modelled actor *contract* forecasts. Raises ``ValueError`` for none."""
+    held = MODELLED_ACTORS if actors is None else actors
+    for actor in held:
+        if contract in actor.contracts:
+            return actor
+    raise ValueError(f"no modelled actor declares the contract {contract!r} "
+                     "(sis/modelled_actors.py)")
+
+
+def parts_of(target: str, actors: Sequence[ModelledActor] | None = None) -> frozenset[str]:
+    """The series that are parts of *target*; none for one no actor forecasts."""
+    held = MODELLED_ACTORS if actors is None else actors
+    return next((a.parts for a in held if a.target == target), frozenset())
+
+
+__all__ = ["CALIFORNIA", "CA_PRICE", "MODELLED_ACTORS", "ModelledActor", "declared",
+           "of_contract", "parts_of"]

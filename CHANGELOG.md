@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-356: each modelled actor is declared once, in `sis/modelled_actors.py`
+  (FORBIDDEN): its contracts and the live one, the series it forecasts, the
+  unit, and its own error budget, skill floor and breach length, with
+  `model_error.*` as the default. Scoring, the model-error trigger, the futility
+  stop and the worst-weeks list read the target from there. A capture scores
+  every declared actor, not only the run's contract. Only California's price is
+  declared, without thresholds of its own, so the trigger decides as before.
 - OMNI-365 (L103): a proposal that stopped at the workbench's spend limit is no
   longer retried at a larger output limit, which only made it dearer. The
   cycle's reason, and the breaker's when a retry stops there, name
