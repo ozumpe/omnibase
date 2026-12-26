@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-346: every LLM prompt and answer is kept (`sis/llm_log.py`): each call is
+  appended to `runtime/llm_calls.jsonl`, credentials stripped, and uploaded to
+  the run's private S3 folder. Before, a run kept only counts, cost and verdict,
+  and a rejected candidate's code was lost.
 - OMNI-202 (L74): `sis/canary.py`, `sis/metrics.py`, `sis/paths.py` and
   `sis/loadgen.py` are FORBIDDEN, like the judges that decide with them; a
   test walks what all FORBIDDEN code imports.

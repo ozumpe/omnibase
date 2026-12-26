@@ -16,7 +16,9 @@ import shutil
 import subprocess
 import sys
 import time
+import uuid
 from collections.abc import Iterator, Mapping, MutableMapping
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -93,6 +95,19 @@ os.environ.setdefault("SIS_EPISODIC_STORE", "none")
 # Point away from any local secrets.local.yml so developer credentials on disk
 # never leak into unit tests (OMNI-281); real_env restores the shell's default.
 os.environ.setdefault("SIS_SECRETS_FILE", os.devnull + ".nonexistent")
+
+
+@pytest.fixture(autouse=True)
+def llm_calls(tmp_path_factory: pytest.TempPathFactory,
+              monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Where this test's model calls are recorded (OMNI-346): never the real
+    ``runtime/llm_calls.jsonl``, which a run uploads."""
+    from sis import llm_log
+
+    path = tmp_path_factory.getbasetemp() / f"llm_calls-{uuid.uuid4().hex}.jsonl"
+    monkeypatch.setattr(llm_log, "LLM_CALLS", path)
+    return path
+
 
 # One accepted step per feature: a cycle that passes opens its PR at once, the
 # behaviour every cycle test before OMNI-130 was written against. The

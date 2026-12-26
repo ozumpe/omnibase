@@ -533,7 +533,8 @@ def run(contract: str, *, fetch: Callable[[str], str], client: llm.LLMClient | N
     if contract not in SCHEMAS:
         raise TextRefused(f"{contract}: no text schema")
     bounds = kwargs.pop("bounds", None) or Bounds.from_config()
-    client = client or llm.get_llm_client(role="researcher")
+    # Copyright / no-stored-text rule: never store raw third-party documents in llm_calls.jsonl.
+    client = client or llm.get_llm_client(role="researcher", record_prompt=False)
     store = store if store is not None else episodic.get_episodic_store()
     if isinstance(store, episodic.NullEpisodicStore):
         raise TextRefused("the episodic store is off (none): spend could not be held under "

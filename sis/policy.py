@@ -151,6 +151,9 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # The LLM boundary (OMNI-275, OMNI-278): fail-closed billing on lost calls,
     # API-key handling, outbound HTTP transport, and reviewer client wiring.
     "sis/llm.py",
+    # What is stripped from the record of every prompt and answer (OMNI-346):
+    # a loop able to edit it could write a credential into the uploaded log.
+    "sis/llm_log.py",
     # The door to the public landing page (OMNI-229): what of the engine's
     # records anyone on the web may read. A loop able to edit it could publish
     # its exam's numbers or a licensed value.
