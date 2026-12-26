@@ -452,13 +452,15 @@ SCHEMA: tuple[Key, ...] = (
     # but the same key turns it off, and that removes a check.
     Key("canary", "backend", ConfigTier.STRICT, Kind.OPT_STR, None,
         "SIS_CANARY",
-        "'serve' judges the canary against real Ray Serve traffic; unset uses "
-        "the legacy in-memory recording.",
+        "Experimental, frozen until omnitrack Phase E (OMNI-209). 'serve' judges "
+        "the canary against real Ray Serve traffic; unset uses the legacy "
+        "in-memory recording.",
         choices=("serve", "legacy")),
     # Strict: on, it serves every merge into develop as green and judges it
     # before it replaces blue; off removes that check.
     Key("canary", "develop_blue_green", ConfigTier.STRICT, Kind.BOOL, False,
         "SIS_DEVELOP_BLUE_GREEN",
+        "Experimental, frozen until omnitrack Phase E (OMNI-209). "
         "In --loop mode, serve the head of develop as blue in a sandbox worker, "
         "deploy each observed merge as green and judge it on shadow traffic from "
         "the contract's oracle: a pass switches blue and green, a failure retires "

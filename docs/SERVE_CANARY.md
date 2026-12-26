@@ -1,5 +1,12 @@
 # Ray Serve canary
 
+**Status: experimental, frozen until omnitrack Phase E** (OMNI-209, decided
+2026-12-26). Nothing uses it yet: omnitrack contracts are Class 2 and answer
+once a week. The code stays and its tests keep running in CI, but it gets no new
+features, and its open bugs wait under the Jira label `parked`; a red test is
+still fixed. Phase E (E3 in [`OMNITRACK_VISION.md`](OMNITRACK_VISION.md)), which
+swaps a running model that keeps its state, picks it up again.
+
 The online half of the gauntlet: a candidate that passed every offline gate is
 served beside the merged version and judged on live requests before a human
 merges it. Opt-in (`main.py --canary serve`, `SIS_CANARY=serve`). Ticket:
@@ -15,8 +22,6 @@ History is in `CHANGELOG.md` and the tickets, not here.
   so a weighted split would have no live correctness check at all.
 - Stateless targets only. A stateful one (an LRU cache, a rate limiter) needs a
   state hand-off design first.
-- Whether to freeze the canary and park its open Lows is an open decision
-  (OMNI-209).
 
 ## Why a canary needs the contract
 
