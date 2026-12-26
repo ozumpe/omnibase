@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-348: the landing page shows every recorded run, not a hand-made export of
+  November's: each idea and what stopped it, quiet runs, and the total cost. Its
+  scoreboard separates weeks after the merge (live) from weeks before it. The
+  Pages workflow rebuilds both daily from the private run records through
+  `sis/site_export.py`, as an AWS role that can read only those files
+  (`infra/aws/site.tf`; needs one apply and the `SITE_ROLE_ARN` secret, else the
+  committed data is shown). A run for another contract also scores the page's
+  own predictor, so its scoreboard keeps moving.
 - OMNI-249 (L57): the scheduled run has only the locked-down way left. The
   runner policy was swapped and a watched run passed on 2026-12-25, so
   `infra/aws/box`, the OpenTofu download and `AWS-RunShellScript` are gone,

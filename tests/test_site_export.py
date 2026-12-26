@@ -13,16 +13,20 @@ from sis.paths import PROJECT_ROOT
 from sis.prediction_error import CALIFORNIA
 from sis.site_export import (
     LICENSED_SERIES,
+    PROBLEMS,
     ExportRefused,
+    RunFolder,
     check_public,
     cost,
+    live_record,
     page_data,
-    streak,
+    runs,
     tried,
     weeks,
 )
 
 LA_SPOT = "PET.EER_EPMRR_PF4_Y05LA_DPG.D"
+ATTEMPT = {"ts", "problem", "verdict", "kind", "why", "cost_usd", "pr", "model", "count"}
 SITE_DATA = PROJECT_ROOT / "site" / "data" / "site.json"
 
 
@@ -38,9 +42,10 @@ def _row(week: str, next_week: str, predicted: float, actual: float | None, *,
 
 
 def _page(records: list[dict[str, Any]], series: list[ScoredWeek] | None = None) -> dict[str, Any]:
-    return page_data(records=records, series=series or [], contract="ca_price_wholesale",
-                     target=CALIFORNIA, budget_usd=2.5, generated_at="2026-11-27T00:00:00+00:00",
-                     code_version="v0.9.0", repo_url="https://example.invalid/r",
+    return page_data(folders=[RunFolder("20261121-0647", records)], series=series or [],
+                     contract="ca_price_wholesale", target=CALIFORNIA, budget_usd=2.5,
+                     generated_at="2026-11-27T00:00:00+00:00",
+                     repo_url="https://example.invalid/r",
                      test_repo_url="https://example.invalid/t")
 
 
@@ -88,15 +93,26 @@ def test_a_week_the_predictor_failed_is_not_shown() -> None:
     assert [w.week for w in shown] == ["2026-11-02"]
 
 
-def test_streak_counts_the_latest_judged_weeks() -> None:
+def test_only_weeks_after_the_merge_are_live() -> None:
     series = [
-        _row("2026-10-26", "2026-11-02", 4.00, 4.60),   # no baseline yet
-        _row("2026-11-02", "2026-11-09", 4.00, 4.70),   # lost: baseline 4.60 was closer
-        _row("2026-11-09", "2026-11-16", 4.74, 4.75),   # won
-        _row("2026-11-16", "2026-11-23", 4.79, 4.80),   # won
-        _row("2026-11-23", "2026-11-30", 4.85, None),   # not judged yet
+        _row("2026-11-09T00:00:00-05:00", "2026-11-16T00:00:00-05:00", 4.74, 4.75),
+        _row("2026-11-16T00:00:00-05:00", "2026-11-23T00:00:00-05:00", 4.79, 4.80),
+        _row("2026-11-23T00:00:00-05:00", "2026-11-30T00:00:00-05:00", 4.90, 4.86),
+        _row("2026-11-30T00:00:00-05:00", "2026-12-07T00:00:00-05:00", 4.99, 4.87),
+        _row("2026-12-07T00:00:00-05:00", "2026-12-14T00:00:00-05:00", 4.85, None),
     ]
-    assert streak(weeks(series, target=CALIFORNIA)) == 2
+    shown = weeks(series, target=CALIFORNIA, merged_at="2026-11-21T06:54:08+00:00")
+    assert [w.live for w in shown] == [False, False, True, True, True]
+    # 4.90 beat 4.80 for 4.86; 4.99 lost to 4.86 for 4.87; the last is not judged.
+    assert live_record(shown) == {"judged": 2, "beat": 1, "error_usd": 0.08,
+                                  "baseline_error_usd": 0.035}
+    assert live_record(weeks(series, target=CALIFORNIA))["judged"] == 0
+
+
+def test_a_published_price_fills_a_baseline_no_row_holds() -> None:
+    series = [_row("2026-11-23T00:00:00-05:00", "2026-11-30T00:00:00-05:00", 5.21, 5.19)]
+    shown = weeks(series, target=CALIFORNIA, prices={"2026-11-23": 5.27})
+    assert shown[0].baseline == 5.27 and shown[0].beat_baseline is True
 
 
 def test_a_rejection_shows_its_gate_never_its_reason() -> None:
@@ -108,7 +124,8 @@ def test_a_rejection_shows_its_gate_never_its_reason() -> None:
     assert "0.123456" not in text and "0.130001" not in text and "mae" not in text
     assert shown[0]["verdict"] == "rejected"
     assert "baseline" in shown[0]["why"]
-    assert set(shown[0]) == {"ts", "contract", "verdict", "why", "cost_usd", "pr"}
+    assert "secret-model" not in text   # only a model this repository prices is named
+    assert set(shown[0]) == ATTEMPT
 
 
 def test_an_unknown_gate_gets_a_generic_sentence() -> None:
@@ -127,22 +144,72 @@ def test_cost_per_accepted_improvement() -> None:
 
 def test_a_contract_without_a_plain_question_is_refused() -> None:
     with pytest.raises(ExportRefused, match="no plain question"):
-        page_data(records=[], series=[], contract="sort", target=CALIFORNIA, budget_usd=1,
-                  generated_at="", code_version="", repo_url="", test_repo_url="")
+        page_data(folders=[], series=[], contract="sort", target=CALIFORNIA, budget_usd=1,
+                  generated_at="", repo_url="", test_repo_url="")
 
 
-def test_other_contracts_records_are_left_out() -> None:
-    data = _page([{"outcome": "rolled_back", "reject_gate": "benchmark", "contract": "sort",
-                   "cost_usd": 1.0, "ts": "t"}])
-    assert data["tried"] == [] and data["cost"]["spent_usd"] == 0
+def test_every_contracts_attempts_are_shown_but_an_unknown_ones_name_is_not() -> None:
+    data = _page([{"cycle_id": "a", "outcome": "rolled_back", "reject_gate": "benchmark",
+                   "contract": "sort", "cost_usd": 1.0, "ts": "t"},
+                  {"cycle_id": "b", "outcome": "rolled_back", "reject_gate": "benchmark",
+                   "contract": "unannounced_contract", "cost_usd": 0.5, "ts": "t"}])
+    assert [a["problem"] for a in data["runs"][0]["attempts"]] == [PROBLEMS["sort"],
+                                                                  "Another problem"]
+    assert "unannounced" not in json.dumps(data)
+    assert data["cost"]["spent_usd"] == 1.5 and data["totals"]["ideas"] == 2
+
+
+def _cycle(cycle: str, outcome: str = "rolled_back", **more: Any) -> dict[str, Any]:
+    return {"cycle_id": cycle, "outcome": outcome, "ts": f"2026-09-29T0{cycle}:00:00+00:00",
+            "contract": "sort", "cost_usd": 0.1, "reject_gate": "benchmark", **more}
+
+
+def test_a_cycle_a_later_folder_holds_again_counts_once() -> None:
+    # The early boxes kept their log between runs, so each folder held the last one's too.
+    shown, records = runs([
+        RunFolder("20260929-2230", [_cycle("1"), _cycle("2")]),
+        RunFolder("20260929-2218", [_cycle("1")], log="[sis] running v0.3.3 (abc)\n"),
+        RunFolder("20260929-2238", [_cycle("1"), _cycle("2")]),
+    ])
+    assert [len(run["attempts"]) for run in shown] == [1, 1]
+    assert [run["release"] for run in shown] == ["v0.3.3", None]
+    assert len(records) == 2
+
+
+def test_a_quiet_run_is_shown_and_an_empty_folder_is_not() -> None:
+    quiet = "[loop] stopped after 0 cycle(s): no further work; spent $0.0000 of $2.50\n"
+    crashed = "[loop] stopped after 0 cycle(s): interrupted (Ctrl-C); spent $0.0000 of $2.50\n"
+    carried = f"[sis] running v0.10.2 (aaa)\n{quiet}[sis] running v0.11.0 (bbb)\n{crashed}"
+    shown, _ = runs([RunFolder("20261210-2005", [], log=quiet),
+                     RunFolder("20261217-2005", [], log=crashed),
+                     RunFolder("20261218-2005", [], log=carried),
+                     RunFolder("not-a-run", [], log=quiet)])
+    assert [(run["ts"], run["quiet"]) for run in shown] == [("2026-12-10T20:05:00+00:00", True)]
+
+
+def test_no_line_of_a_log_reaches_the_page() -> None:
+    log = ("[sis] running v0.12.0 (4ac426c)\n[scheduled] key from the secret ends ...kwAA\n"
+           "[loop] stopped after 0 cycle(s): no further work; LA spot 2.345\n")
+    text = json.dumps(runs([RunFolder("20261210-2005", [], log=log)])[0])
+    assert "v0.12.0" in text
+    assert "kwAA" not in text and "2.345" not in text and "4ac426c" not in text
+
+
+def test_checks_that_repeat_become_one_row() -> None:
+    built = {"outcome": "no_gain", "reject_gate": "built", "contract": "roman"}
+    shown = tried([{**built, "ts": "1"}, {**built, "ts": "2"}, {**built, "ts": "3"},
+                   _cycle("4"), _cycle("5")])
+    assert [(a["kind"], a["count"]) for a in shown] == [("check", 3), ("reject", 1),
+                                                       ("reject", 1)]
 
 
 def test_the_committed_page_data_is_public() -> None:
     data = json.loads(SITE_DATA.read_text(encoding="utf-8"))
     check_public(data)
     assert set(data) == set(_page([]))
-    for item in data["tried"]:
-        assert set(item) == {"ts", "contract", "verdict", "why", "cost_usd", "pr"}
+    assert len(data["runs"]) >= 22
+    for item in (a for run in data["runs"] for a in run["attempts"]):
+        assert set(item) == ATTEMPT
 
 
 def test_the_page_reads_only_its_own_data_file() -> None:
@@ -151,17 +218,75 @@ def test_the_page_reads_only_its_own_data_file() -> None:
     assert "innerHTML" not in script
 
 
+def _mirror(root: pathlib.Path) -> pathlib.Path:
+    run = root / "runs" / "20261121-0647"
+    run.mkdir(parents=True)
+    (run / "episodic.jsonl").write_text(json.dumps(
+        {"cycle_id": "c", "outcome": "verified_awaiting_human_merge", "pr_id": "24",
+         "contract": "ca_price_wholesale", "cost_usd": 0.35,
+         "ts": "2026-11-21T06:50:05+00:00"}) + "\n", encoding="utf-8")
+    return root
+
+
 def test_the_export_script_writes_what_page_data_builds(tmp_path: pathlib.Path) -> None:
     import scripts.export_site_data as export
 
-    log = tmp_path / "episodic.jsonl"
-    log.write_text(json.dumps({"outcome": "verified_awaiting_human_merge", "pr_id": "24",
-                               "contract": "ca_price_wholesale", "cost_usd": 0.35,
-                               "ts": "2026-11-21T06:50:05+00:00"}) + "\n", encoding="utf-8")
     out = tmp_path / "site.json"
-    assert export.main(["--episodic", str(log), "--out", str(out)]) == 0
+    assert export.main(["--local", str(_mirror(tmp_path / "b")), "--out", str(out)]) == 0
     data = json.loads(out.read_text(encoding="utf-8"))
-    assert data["tried"][0]["pr"] == "24" and data["cost"]["accepted"] == 1
+    assert data["runs"][0]["attempts"][0]["pr"] == "24" and data["cost"]["accepted"] == 1
+
+
+def test_a_page_with_fewer_runs_than_the_last_is_refused(tmp_path: pathlib.Path) -> None:
+    import scripts.export_site_data as export
+
+    out = tmp_path / "site.json"
+    out.write_text(json.dumps({"runs": [{}, {}]}), encoding="utf-8")
+    assert export.main(["--local", str(_mirror(tmp_path / "b")), "--out", str(out)]) == 1
+    assert export.main(["--local", str(tmp_path / "empty"), "--out", str(out)]) == 1
+    assert json.loads(out.read_text(encoding="utf-8")) == {"runs": [{}, {}]}
+
+
+def test_the_export_reads_only_what_its_role_may(tmp_path: pathlib.Path) -> None:
+    import io
+    import re
+
+    import scripts.export_site_data as export
+
+    held = ["runs/20261225-2005/episodic.jsonl", "runs/20261225-2005/loop.log",
+            "runs/20261225-2005/llm_calls.jsonl", "runs/20261225-2005/run.json"]
+    asked: list[str] = []
+
+    class Client:
+        def get_paginator(self, _: str) -> Client:
+            return self
+
+        def paginate(self, **_: str) -> list[dict[str, Any]]:
+            return [{"Contents": [{"Key": key} for key in held]}]
+
+        def get_object(self, Bucket: str, Key: str) -> dict[str, Any]:
+            asked.append(Key)
+            return {"Body": io.BytesIO(b"")}
+
+    export.fetch(Client(), "bucket", tmp_path)
+    assert sorted(asked) == [held[0], held[1], export.SERIES_KEY]
+    role = (PROJECT_ROOT / "infra" / "aws" / "site.tf").read_text(encoding="utf-8")
+    granted = set(re.findall(r'artifacts\.arn\}/([^"]+)"', role))
+    assert granted == {f"runs/*/{name}" for name in export.RUN_FILES} | {export.SERIES_KEY}
+    assert set(re.findall(r'Action\s+= "(s3:[^"]+)"', role)) == {"s3:ListBucket", "s3:GetObject"}
+
+
+def test_the_runner_scores_the_contract_the_page_shows() -> None:
+    import scripts.aws_scheduled_run as runner
+    import scripts.export_site_data as export
+
+    assert f'default="{runner.SITE_CONTRACT}"' in pathlib.Path(export.__file__).read_text(
+        encoding="utf-8")
+    own = runner.trace_lines("20261231T200000Z", runner.SITE_CONTRACT)
+    other = runner.trace_lines("20261231T200000Z", "ca_price_wholesale_dist")
+    call = f"scripts/score_capture.py --contract {runner.SITE_CONTRACT}"
+    assert call not in own
+    assert other.index("\n  capture_trace\n") < other.index(call) < other.index("\n  keep_series\n")
 
 
 def _rejected_gates() -> set[str]:

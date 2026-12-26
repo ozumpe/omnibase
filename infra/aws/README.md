@@ -23,6 +23,33 @@ tofu apply
 
 State is local and gitignored, like `terraform.tfvars`.
 
+**The landing page's reader** (OMNI-348). `site.tf` makes a role that only this
+repository's `github-pages` environment can take, with no stored key. It reads
+each run's `episodic.jsonl` and `loop.log` and the scored series, nothing else.
+It is its own apply, after the scheduled run's documents (OMNI-249,
+`docs/AWS_RUN.md`) are in place and a watched run has passed. From the repository
+root, on an up-to-date `develop`, with `create_instance` as you last applied it:
+
+```bash
+tofu -chdir=infra/aws init
+tofu -chdir=infra/aws plan -var create_instance=false -out=base.tfplan
+```
+
+Expect 3 to add (GitHub's identity provider, a role and its policy), nothing
+destroyed, and neither run document replaced. If the plan says otherwise, stop.
+(If your AWS account already has a `token.actions.githubusercontent.com` OIDC
+provider, import it first with `tofu -chdir=infra/aws import
+aws_iam_openid_connect_provider.github
+arn:aws:iam::<account>:oidc-provider/token.actions.githubusercontent.com`.)
+Then apply it and tell GitHub the role's name once; until then the page shows the
+committed `site/data/site.json`:
+
+```bash
+tofu -chdir=infra/aws apply base.tfplan
+gh secret set SITE_ROLE_ARN --repo ozumpe/omnibase --body "$(tofu -chdir=infra/aws output -raw site_role_arn)"
+gh workflow run pages.yml --repo ozumpe/omnibase
+```
+
 **Who builds the box** (OMNI-169). The instance is `modules/box`. This stack
 builds it while `create_instance` is true, the default and the human runbook.
 A scheduled run (`scripts/aws_scheduled_run.py --box ephemeral`) has it built by

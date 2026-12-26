@@ -10,16 +10,22 @@ name: Landing page
 # OMNI-319: the price map refreshes itself. Every deploy, and a schedule after
 # EIA's Monday release, rewrites data/prices.json from EIA's public bulk file
 # through the same door, so the live map follows EIA with no commit and no
-# merge. The map reads only public retail series; the scoreboard (site.json)
-# needs the run's private records and is not refreshed here. A refresh that
-# fails, or finds nothing newer than 15 days, fails the job: nothing is
-# deployed and the last good page stays up.
+# merge. A refresh that fails, or finds nothing newer than 15 days, fails the
+# job: nothing is deployed and the last good page stays up.
+#
+# OMNI-348: the scoreboard and the attempts refresh themselves too. The run
+# records are private, so the job signs in to AWS as a role that may read only
+# each run's episodic.jsonl and loop.log and the scored series
+# (infra/aws/site.tf), for this environment only and with no stored key. The
+# door decides what reaches the page. Without the SITE_ROLE_ARN secret the
+# committed site.json is deployed as it is.
 on:
   push:
     branches: [develop]
     paths:
       - site/**
       - scripts/export_price_map.py
+      - scripts/export_site_data.py
       - scripts/stamp_assets.py
       - sis/site_export.py
       - .github/workflows/pages.yml
@@ -27,6 +33,9 @@ on:
     # Tuesdays and Thursdays, 15:17 UTC: EIA publishes Monday evening (Tuesday
     # after a holiday); Thursday catches a late bulk file.
     - cron: "17 15 * * 2,4"
+    # Daily, 22:17 UTC: after the weekly run (Thursday, over by about 21:15
+    # UTC), and the same day for a run started by hand.
+    - cron: "17 22 * * *"
   workflow_dispatch:
 
 permissions:
@@ -41,6 +50,8 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    env:
+      SITE_ROLE_ARN: ${{ secrets.SITE_ROLE_ARN }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -50,7 +61,25 @@ jobs:
       - name: Refresh the price map from EIA
         run: |
           poetry install --no-interaction --with real
-          poetry run python scripts/export_price_map.py --max-age-days 15
+          poetry run python scripts/export_price_map.py --max-age-days 15 \
+            --keep-bulk "$RUNNER_TEMP/PET.zip"
+      - name: Say so if the run records can't be read
+        if: env.SITE_ROLE_ARN == ''
+        run: echo "::notice::No SITE_ROLE_ARN secret, so the committed site.json is deployed. See infra/aws/README.md."
+      - name: Sign in to AWS, read only
+        if: env.SITE_ROLE_ARN != ''
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          role-to-assume: ${{ env.SITE_ROLE_ARN }}
+          aws-region: us-east-1
+          mask-aws-account-id: true
+      - name: Rebuild the scoreboard and the attempts from every run
+        if: env.SITE_ROLE_ARN != ''
+        run: |
+          account=$(poetry run python -c "import boto3; print(boto3.client('sts').get_caller_identity()['Account'])")
+          echo "::add-mask::$account"
+          poetry run python scripts/export_site_data.py \
+            --bucket "sis-first-run-artifacts-$account" --bulk "$RUNNER_TEMP/PET.zip"
       # OMNI-333: Pages caches CSS/JS for ten minutes; a content-hash stamp on
       # each reference stops new HTML pairing with an old stylesheet.
       - name: Stamp CSS and JS with their content hashes

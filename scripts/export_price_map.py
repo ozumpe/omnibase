@@ -24,6 +24,7 @@ import argparse
 import datetime
 import json
 import pathlib
+import shutil
 import sys
 import tempfile
 from typing import Any
@@ -86,6 +87,8 @@ def main(argv: list[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--bulk", type=pathlib.Path, default=None,
                         help="a downloaded PET.zip (default: download it now)")
+    parser.add_argument("--keep-bulk", type=pathlib.Path, default=None,
+                        help="also save the downloaded file here, for the next export")
     parser.add_argument("--out", type=pathlib.Path, default=DEFAULT_OUT)
     parser.add_argument("--max-age-days", type=int, default=None,
                         help="refuse a map whose newest week is older than this")
@@ -96,7 +99,10 @@ def main(argv: list[str] | None = None) -> int:
             found, attribution = readings(args.bulk, now)
         else:
             with tempfile.TemporaryDirectory(prefix="sis-map-") as scratch:
-                found, attribution = readings(fetch_eia_bulk(pathlib.Path(scratch)).path, now)
+                bulk = fetch_eia_bulk(pathlib.Path(scratch)).path
+                found, attribution = readings(bulk, now)
+                if args.keep_bulk is not None:
+                    shutil.copyfile(bulk, args.keep_bulk)
         data: dict[str, Any] = price_map(found, generated_at=now.isoformat(timespec="seconds"),
                                          attribution=attribution)
         if args.max_age_days is not None:
