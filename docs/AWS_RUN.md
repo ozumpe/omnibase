@@ -695,7 +695,9 @@ OMNI-82), then
 model error, and the loop stops at the first tick that starts nothing, so a
 week without a breach runs no cycle, and its `[loop] model-error` lines say
 why; `--trigger repeat` runs `--loop-trigger repeat` instead, for a contract
-with nothing merged yet, whose first build no error can start, OMNI-341), teed to `runtime/loop.log` between a
+with nothing merged yet, whose first build no error can start, OMNI-341;
+`--parallel 2` adds `--loop-parallel-candidates 2`, two proposals at once per
+step under the same `--budget-usd`, OMNI-354; without it a step has one), teed to `runtime/loop.log` between a
 `[scheduled] <run id> start` and `exit` line. It reads this run's part of the
 log every minute, presses Ctrl-C in the pane once when the loop holds for a PR
 (it would only wait for you) or after `--limit-minutes` (60), gives the loop 15
