@@ -66,6 +66,36 @@
           </div>
         </div>
       </div>
+
+      <div class="card" id="milestone">
+        <div class="card-head">
+          <div>
+            <span class="eyebrow mono emerald">Phase C milestone · Dec 25, 2026</span>
+            <h2>What it actually wrote: the first probabilistic forecaster</h2>
+            <p class="sub">On its first live stochastic run, OmniBase wrote a 295-line pure-Python forecasting model for California gasoline (<span class="mono">ca_price_wholesale_dist</span>) and passed every gate on all 354 held-out weeks in one step.</p>
+          </div>
+          <a class="chip mono sky link-chip" href="https://github.com/ozumpe/testrun/pull/25" target="_blank" rel="noopener">Read generated PR #25 ↗</a>
+        </div>
+        <div class="milestone-grid">
+          <div class="milestone-item">
+            <strong>Online Bayesian regression</strong>
+            <span>Fits rolling 104-week weights inside each episode with exponential decay, robust Student-t downweighting, and economic priors — no hardcoded lookup tables or memorised prices.</span>
+          </div>
+          <div class="milestone-item">
+            <strong>Leak-free lag alignment</strong>
+            <span>Measures the reporting lag of the latest wholesale spot reading and applies that same lag to every historical week in the fit, preventing look-ahead bias.</span>
+          </div>
+          <div class="milestone-item">
+            <strong>Skewed, fat-tailed uncertainty</strong>
+            <span>Pairs a GARCH-like conditional volatility scale with online spread calibration and a right-skewed Student-t (df&nbsp;=&nbsp;3) distribution matching gasoline's asymmetric price spikes.</span>
+          </div>
+          <div class="milestone-item">
+            <strong>Graded on 354 held-out weeks</strong>
+            <span>Beat persistence-plus-changes by &gt;10% on 3&times; shock-weighted CRPS, passed 50% and 90% interval calibration, supply-shock bounds, strict typing, and self-review ($0.04).</span>
+          </div>
+        </div>
+        <p class="milestone-note"><strong>Headroom left to beat:</strong> this first rule uses California retail, U.S. retail, and wholesale spot prices — it does not yet use West Coast gasoline stocks or newly discovered external sensors, leaving real room for future retrains to beat it.</p>
+      </div>
     </section>
 
     <!-- TAB 2: regional price map -->

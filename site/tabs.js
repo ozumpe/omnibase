@@ -3,7 +3,7 @@
 "use strict";
 
 (() => {
-  const VIEWS = { scoreboard: "scoreboard", map: "map", tried: "tried", cost: "tried", loop: "tried", doors: "tried" };
+  const VIEWS = { scoreboard: "scoreboard", milestone: "scoreboard", map: "map", tried: "tried", cost: "tried", loop: "tried", doors: "tried" };
   const buttons = [...document.querySelectorAll(".tabs [data-tab]")];
 
   function show(name, focus) {
