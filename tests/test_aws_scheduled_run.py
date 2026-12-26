@@ -781,12 +781,12 @@ class _FakeSSM:
         return {"InstanceInformationList": [{"PingStatus": "Online"}]}
 
     def send_command(self, **kw: Any) -> dict[str, Any]:
-        commands = kw["Parameters"]["commands"]
-        self.sent.append(commands)
-        joined = "\n".join(commands)
-        if "tmux new-session" in joined:
+        assert kw["DocumentName"] == "sis-first-run-box-step"
+        [step] = kw["Parameters"]["Step"]
+        self.sent.append(step)
+        if step == "start":
             self._out = self.start_out
-        elif "awk" in joined:
+        elif step == "tail":
             self._out = self.logs.pop(0) if len(self.logs) > 1 else self.logs[0]
         else:
             self._out = ""
@@ -811,7 +811,7 @@ def test_a_run_that_holds_is_stopped_and_the_box_is_stopped() -> None:
     assert out.interrupted and out.instance_stopped and out.error is None
     assert out.state.phase is sr.Phase.EXITED and out.state.synced
     assert ec2.calls == ["start", "stop"]
-    assert any("C-c" in " ".join(c) for c in ssm.sent)
+    assert "interrupt" in ssm.sent
 
 
 def test_a_box_that_is_already_running_is_never_touched() -> None:
@@ -842,7 +842,7 @@ class _FlakySSM(_FakeSSM):
         self.failures = failures
 
     def get_command_invocation(self, **kw: Any) -> dict[str, Any]:
-        polling = "awk" in "\n".join(self.sent[-1])
+        polling = self.sent[-1] == "tail"
         if polling and self.failures:
             self.failures -= 1
             raise ConnectionError("Could not connect to the endpoint URL")
@@ -882,7 +882,7 @@ def test_sigterm_stops_the_loop_waits_for_its_sync_and_stops_the_box() -> None:
     ticks = iter(range(0, 10**6, 60))
     out = sr.run_once(box, _cfg(), clock=lambda: float(next(ticks)), say=lambda m: None)
     assert out.error and "SIGTERM" in out.error
-    assert out.interrupted and any("C-c" in " ".join(c) for c in ssm.sent)
+    assert out.interrupted and "interrupt" in ssm.sent
     assert out.state.synced and out.instance_stopped and ec2.calls == ["start", "stop"]
 
 
@@ -902,60 +902,6 @@ def test_the_sigterm_handler_raises_once_then_ignores_the_rest() -> None:
 def test_the_report_says_when_the_box_was_not_stopped() -> None:
     out = sr.Outcome(started=True, instance_stopped=False)
     assert "instance stopped: NO, take it down by hand" in sr.report(_cfg(), out)
-
-
-# --- an ephemeral box: built with tofu, destroyed after (OMNI-169) -------------
-
-def test_box_vars_check_every_value_that_reaches_tofu() -> None:
-    assert sr.BoxVars(run_id=RUN).args() == ["-var=region=us-east-1",
-                                             "-var=name_prefix=sis-first-run",
-                                             f"-var=run_id={RUN}"]
-    v = sr.BoxVars(run_id=RUN, repo_ref="develop", allow_branch_ref=True)
-    assert "-var=repo_ref=develop" in v.args() and "-var=allow_branch_ref=true" in v.args()
-    assert "-var=repo_ref=v0.3.8" in sr.BoxVars(run_id=RUN, repo_ref="v0.3.8").args()
-    for bad in [{"repo_ref": "develop"},  # a branch, not said out loud (OMNI-63)
-                {"repo_ref": "v1 -var=x=y", "allow_branch_ref": True},
-                {"repo_ref": "../x", "allow_branch_ref": True},
-                {"region": "us-east-1 -x"}, {"name_prefix": "A b"}, {"run_id": "now"}]:
-        with pytest.raises(ValueError):
-            sr.BoxVars(**{"run_id": RUN, **bad})
-
-
-def test_tofu_keeps_its_state_in_the_bucket_and_never_asks() -> None:
-    cmds = sr.tofu_commands(sr.BoxVars(run_id=RUN), "sis-first-run-artifacts-123456789012")
-    assert "-backend-config=bucket=sis-first-run-artifacts-123456789012" in cmds["init"]
-    assert f"-backend-config=key={sr.STATE_KEY}" in cmds["init"]
-    for step in ("apply", "destroy"):
-        assert "-auto-approve" in cmds[step] and "-input=false" in cmds[step]
-    with pytest.raises(ValueError):
-        sr.tofu_commands(sr.BoxVars(run_id=RUN), "Bad Bucket")
-
-
-def _zip_with_tofu(tmp_path: pathlib.Path) -> bytes:
-    import zipfile
-
-    z = tmp_path / "t.zip"
-    with zipfile.ZipFile(z, "w") as zf:
-        zf.writestr("tofu", "#!/bin/sh\necho tofu\n")
-    return z.read_bytes()
-
-
-def test_tofu_is_installed_only_with_the_pinned_checksum(tmp_path: pathlib.Path,
-                                                          monkeypatch: pytest.MonkeyPatch) -> None:
-    import hashlib
-
-    data = _zip_with_tofu(tmp_path)
-    arch = sr.tofu_arch()
-    with pytest.raises(RuntimeError, match="is not the pinned"):
-        sr.install_tofu(tmp_path / "cache", fetch=lambda url: data)
-    assert not (tmp_path / "cache" / f"tofu-{sr.TOFU_VERSION}-{arch}" / "tofu").exists()
-    monkeypatch.setitem(sr.TOFU_SHA256, arch, hashlib.sha256(data).hexdigest())
-    urls: list[str] = []
-    path = sr.install_tofu(tmp_path / "cache", fetch=lambda url: urls.append(url) or data)
-    assert path.read_text().startswith("#!/bin/sh") and path.stat().st_mode & 0o100
-    assert urls == [f"https://github.com/opentofu/opentofu/releases/download/"
-                    f"v{sr.TOFU_VERSION}/tofu_{sr.TOFU_VERSION}_linux_{arch}.zip"]
-    assert sr.install_tofu(tmp_path / "cache", fetch=lambda url: b"never") == path  # cached
 
 
 _BOOTSTRAP = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "aws_bootstrap.sh"
@@ -1011,17 +957,8 @@ def test_the_bootstrap_is_valid_shell() -> None:
     assert result.returncode == 0, result.stderr
 
 
-def test_the_bootstrap_check_is_valid_shell_and_reads_three_states(tmp_path: pathlib.Path) -> None:
-    path = tmp_path / "boot.sh"
-    path.write_text("\n".join(sr.bootstrap_commands()) + "\n")
-    assert subprocess.run(["bash", "-n", str(path)], check=False).returncode == 0
-    assert sr.boot_state("SIS_BOOT done\n") == "done"
-    assert sr.boot_state("SIS_BOOT failed\nE: apt") == "failed"
-    assert sr.boot_state("") == "running"
-
-
 class _EphemeralEC2:
-    """No box until tofu applies; the box is gone again once tofu destroys."""
+    """No box until one is launched, and none once it is terminated."""
 
     def __init__(self, exists: bool = False) -> None:
         self.exists = exists
@@ -1031,125 +968,26 @@ class _EphemeralEC2:
         return {"Reservations": [{"Instances": inst}]}
 
 
-class _BootSSM(_FakeSSM):
-    def __init__(self, logs: list[str], boot: str = "SIS_BOOT done") -> None:
-        super().__init__(logs)
-        self.boot = boot
-
-    def send_command(self, **kw: Any) -> dict[str, Any]:
-        out = super().send_command(**kw)
-        if "cloud-init status" in "\n".join(kw["Parameters"]["commands"]):
-            self._out = self.boot
-        return out
-
-
-class _FakeTofu:
-    def __init__(self, ec2: _EphemeralEC2, *, fail: tuple[str, ...] = ()) -> None:
-        self.ec2, self.fail, self.calls = ec2, fail, []
-
-    def apply(self) -> None:
-        self.calls.append("apply")
-        self.ec2.exists = True
-        if "apply" in self.fail:
-            raise RuntimeError("tofu apply failed (1)")
-
-    def destroy(self) -> None:
-        self.calls.append("destroy")
-        if "destroy" in self.fail:
-            raise RuntimeError("tofu destroy failed (1)")
-        self.ec2.exists = False
-
-
-def _ephemeral(ec2: _EphemeralEC2, ssm: _FakeSSM, tofu: _FakeTofu, **kw: Any) -> Any:
-    box = sr.Box(ec2, ssm, sleep=lambda s: None)
-    ticks = iter(range(0, 10**6, 60))
-    return sr.run_once(box, _cfg(), clock=lambda: float(next(ticks)), say=lambda m: None,
-                       lifecycle=sr.EphemeralBox(tofu), **kw)  # type: ignore[arg-type]
-
-
 _DONE = [_log("[loop] stopped after 2 cycle(s): x", "[sis] artifacts synced to s3://b/r",
               f"[scheduled] {RUN} exit 0")]
 
 
-def test_an_ephemeral_run_builds_its_box_and_destroys_it() -> None:
-    ec2 = _EphemeralEC2()
-    tofu = _FakeTofu(ec2)
-    out = _ephemeral(ec2, _BootSSM(list(_DONE)), tofu)
-    assert tofu.calls == ["apply", "destroy"] and not ec2.exists
-    assert out.started and out.instance_stopped and out.error is None
-    assert out.state.phase is sr.Phase.EXITED and "instance destroyed: yes" in sr.report(_cfg(),
-                                                                                        out)
-
-
-def test_an_existing_box_is_never_adopted_and_tofu_never_runs() -> None:
-    ec2 = _EphemeralEC2(exists=True)
-    tofu = _FakeTofu(ec2)
-    with pytest.raises(sr.Refused, match="never adopts"):
-        _ephemeral(ec2, _BootSSM(list(_DONE)), tofu)
-    assert tofu.calls == [] and ec2.exists
-
-
-@pytest.mark.parametrize(("fail", "boot"), [(("apply",), "SIS_BOOT done"),
-                                            ((), "SIS_BOOT failed\nE: apt")])
-def test_a_box_that_fails_to_come_up_is_still_destroyed(fail: tuple[str, ...], boot: str) -> None:
-    ec2 = _EphemeralEC2()
-    tofu = _FakeTofu(ec2, fail=fail)
-    out = _ephemeral(ec2, _BootSSM(list(_DONE), boot=boot), tofu)
-    assert not out.started and out.error
-    assert tofu.calls[-1] == "destroy" and not ec2.exists and out.instance_stopped
-
-
-def test_a_destroy_that_fails_twice_is_reported_loudly() -> None:
-    ec2 = _EphemeralEC2()
-    tofu = _FakeTofu(ec2, fail=("destroy",))
-    out = _ephemeral(ec2, _BootSSM(list(_DONE)), tofu)
-    assert tofu.calls == ["apply", "destroy", "destroy"] and ec2.exists
-    assert not out.instance_stopped and "destroy failed twice" in (out.error or "")
-    assert "instance destroyed: NO, take it down by hand" in sr.report(_cfg(), out)
-
-
-class _Done:
-    def __init__(self, code: int) -> None:
-        self.returncode, self.stdout, self.stderr = code, "Apply complete!", ""
-
-
-def test_tofu_runs_the_box_stack_in_its_own_data_dir(tmp_path: pathlib.Path) -> None:
-    seen: list[tuple[list[str], dict[str, str]]] = []
-
-    def run(argv: list[str], **kw: Any) -> _Done:
-        seen.append((argv, kw["env"]))
-        return _Done(0)
-
-    tofu = sr.Tofu(pathlib.Path("/bin/tofu"), sr.BoxVars(run_id=RUN), "b-artifacts-1",
-                   data_dir=tmp_path, run=run, say=lambda m: None)
-    tofu.apply()
-    tofu.destroy()
-    steps = [argv[2] for argv, _ in seen]
-    assert steps == ["init", "apply", "destroy"]   # init once
-    assert all(argv[1] == f"-chdir={sr.BOX_STACK}" for argv, _ in seen)
-    assert seen[0][1]["TF_DATA_DIR"] == str(tmp_path) and seen[0][1]["TF_INPUT"] == "0"
-    with pytest.raises(RuntimeError, match="tofu init failed"):
-        sr.Tofu(pathlib.Path("/bin/tofu"), sr.BoxVars(run_id=RUN), "b-artifacts-1",
-                data_dir=tmp_path, run=lambda argv, **kw: _Done(1), say=lambda m: None).apply()
-
-
-# --- the two stacks build one box (OMNI-169) ------------------------------------
+# --- the base stack ----------------------------------------------------------------
 
 _INFRA = _PATH.parent.parent / "infra" / "aws"
 
 
-def test_both_stacks_build_the_box_from_one_module() -> None:
+def test_the_base_stack_builds_a_humans_box_from_the_module() -> None:
     base = (_INFRA / "main.tf").read_text()
-    box = (_INFRA / "box" / "main.tf").read_text()
-    assert 'source = "./modules/box"' in base and 'source = "../modules/box"' in box
-    assert 'resource "aws_instance"' not in base + box
+    assert 'source = "./modules/box"' in base
+    assert 'resource "aws_instance"' not in base
     assert "from = aws_instance.sis" in base   # the human's existing state moves, not replaces
     assert "default     = true" in (_INFRA / "variables.tf").read_text().split(
         'variable "create_instance"')[1]
 
 
 def test_the_box_writes_only_where_a_run_writes() -> None:
-    # OMNI-246: never the private fixtures (specs/) or the box stack's state (tofu/).
+    # OMNI-246: never the private fixtures (specs/).
     import re
 
     base = (_INFRA / "main.tf").read_text()
@@ -1160,12 +998,6 @@ def test_the_box_writes_only_where_a_run_writes() -> None:
     assert sr.TRACE_KEY.startswith("traces/") and sr.SERIES_KEY.startswith("series/")
     read = base.split('Sid      = "ReadArtifacts"')[1].split("Sid")[0]
     assert "PutObject" not in read
-
-
-def test_the_box_stack_keeps_locked_state_in_s3() -> None:
-    versions = (_INFRA / "box" / "versions.tf").read_text()
-    assert 'backend "s3"' in versions and "use_lockfile = true" in versions
-    assert (_INFRA / "box" / ".terraform.lock.hcl").exists()
 
 
 def test_the_runner_policy_reaches_the_box_only_through_the_two_documents() -> None:
@@ -1470,7 +1302,7 @@ class _ClientError(Exception):
 
 @pytest.mark.parametrize(("code", "ready"), [
     (None, True), ("InvalidDocument", False), ("AccessDeniedException", False)])
-def test_the_policy_decides_which_way_a_run_goes(code: str | None, ready: bool) -> None:
+def test_a_run_needs_both_documents(code: str | None, ready: bool) -> None:
     class SSM:
         def describe_document(self, Name: str) -> None:  # noqa: N803 - boto3's
             if code is not None and Name.endswith("-box-step"):
@@ -1545,7 +1377,7 @@ class _DocSSM:
 
 
 def _launched(ec2: _DocEC2, ssm: _DocSSM) -> Any:
-    box = sr.Box(ec2, ssm, sleep=lambda s: None, documents=True)
+    box = sr.Box(ec2, ssm, sleep=lambda s: None)
     ticks = iter(range(0, 10**6, 60))
     return sr.run_once(box, _cfg(), clock=lambda: float(next(ticks)), say=lambda m: None,
                        lifecycle=sr.LaunchedBox(RUN, "v1.2.3"))
@@ -1558,6 +1390,74 @@ def test_a_whole_run_goes_through_the_documents() -> None:
     assert out.error is None and out.state.phase is sr.Phase.EXITED
     assert ssm.sent == ["boot", "start", "tail"]
     assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+def test_an_existing_box_is_never_adopted() -> None:
+    ec2 = _DocEC2()
+    ec2.exists = True
+    ssm = _DocSSM(ec2)
+    with pytest.raises(sr.Refused, match="never adopts"):
+        _launched(ec2, ssm)
+    assert ssm.sent == [] and ec2.ended == [] and ec2.exists
+
+
+def test_a_box_whose_bootstrap_fails_is_still_taken_down() -> None:
+    class SSM(_DocSSM):
+        def get_command_invocation(self, **_: Any) -> dict[str, Any]:
+            return {"Status": "Success", "StandardOutputContent": "SIS_BOOT failed\nE: apt"}
+
+    ec2 = _DocEC2()
+    out = _launched(ec2, SSM(ec2))
+    assert not out.started and "E: apt" in out.error
+    assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+def test_a_box_that_cannot_be_terminated_is_reported_loudly() -> None:
+    class EC2(_DocEC2):
+        def terminate_instances(self, InstanceIds: list[str]) -> None:  # noqa: N803 - boto3's
+            self.ended += InstanceIds
+            raise RuntimeError("denied")
+
+    ec2 = EC2()
+    out = _launched(ec2, _DocSSM(ec2))
+    assert ec2.ended == ["i-new", "i-new"] and not out.instance_stopped
+    assert "failed twice: denied" in out.error
+    assert "instance destroyed: NO, take it down by hand" in sr.report(_cfg(), out)
+
+
+def test_without_the_documents_a_run_is_refused(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    # There is no other way to drive a box any more.
+    class SSM:
+        def describe_document(self, **_: Any) -> None:
+            raise _ClientError("AccessDeniedException")
+
+    monkeypatch.setattr(sr, "_clients", lambda region: (None, SSM()))
+    assert sr.main(["run", "--contract", "roman", "--box", "ephemeral"]) == 3
+    assert "attach the runner policy" in capsys.readouterr().err
+    assert "AWS-RunShellScript" not in _PATH.read_text(encoding="utf-8")
+
+
+def test_dry_run_validates_ephemeral_repo_ref_without_calling_aws(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def boom(region: str) -> Any:
+        raise AssertionError(f"dry-run called AWS for {region}")
+
+    monkeypatch.setattr(sr, "_clients", boom)
+    assert sr.main(["run", "--contract", "roman", "--box", "ephemeral",
+                    "--repo-ref", "develop", "--dry-run"]) == 3
+    assert "release tag" in capsys.readouterr().err
+    assert sr.main(["run", "--contract", "roman", "--box", "ephemeral",
+                    "--repo-ref", "v1.2.3", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert f"{sr.launch_document(sr.DEFAULT_NAME)} RepoRef=v1.2.3" in out
+    assert f"{sr.step_document(sr.DEFAULT_NAME)} Step=start" in out
+
+
+def test_the_states_of_a_first_boot() -> None:
+    assert sr.boot_state("SIS_BOOT done\n") == "done"
+    assert sr.boot_state("SIS_BOOT failed\nE: apt") == "failed"
+    assert sr.boot_state("") == "running"
 
 
 def test_a_launch_that_fails_leaves_no_box() -> None:
@@ -1622,7 +1522,7 @@ def test_a_launch_never_seen_to_end_is_not_reported_destroyed() -> None:
 def test_a_start_whose_answer_was_lost_is_looked_for_by_tag(lands: int | None) -> None:
     ec2 = _DocEC2()
     ssm = _LateSSM(ec2, start=TimeoutError("read timed out"), lands=lands)
-    box = sr.Box(ec2, ssm, sleep=lambda s: ssm.tick(), documents=True)
+    box = sr.Box(ec2, ssm, sleep=lambda s: ssm.tick())
     out = sr.run_once(box, _cfg(), say=lambda m: None, lifecycle=sr.LaunchedBox(RUN, "v1.2.3"))
     assert "read timed out" in out.error
     assert ec2.ended == (["i-new"] if lands else [])
@@ -1765,7 +1665,7 @@ class _BotocoreSSM(_FakeSSM):
         self.polls = 0
 
     def get_command_invocation(self, **kw: Any) -> dict[str, Any]:
-        if "awk" in "\n".join(self.sent[-1]):
+        if self.sent[-1] == "tail":
             self.polls += 1
             if self.polls == 2:
                 try:
@@ -1805,23 +1705,6 @@ def test_sigterm_during_the_check_is_a_refusal_that_changes_nothing(
     with pytest.raises(sr.Refused, match="before the run started"):
         _run(ec2, _FakeSSM([""]), lifecycle=_Life())
     assert ec2.calls == []
-
-
-def test_tofu_is_never_killed_mid_step_by_sigterm(sigterm_trapped: Any,
-                                                  tmp_path: pathlib.Path) -> None:
-    finished: list[str] = []
-
-    def run(argv: list[str], **kw: Any) -> _Done:
-        if argv[2] == "apply":
-            _sigterm_self()        # tofu holds the state lock here
-        finished.append(argv[2])
-        return _Done(0)
-
-    tofu = sr.Tofu(pathlib.Path("/bin/tofu"), sr.BoxVars(run_id=RUN), "b-artifacts-1",
-                   data_dir=tmp_path, run=run, say=lambda m: None)
-    with pytest.raises(sr.Terminated):
-        tofu.apply()
-    assert finished == ["init", "apply"]   # apply ran to its end, then the run stops
 
 
 def test_sigterm_during_the_tear_down_does_not_cut_it_short(sigterm_trapped: Any) -> None:
@@ -1885,27 +1768,11 @@ def test_a_held_sigterm_is_spent_when_its_deferral_ends(sigterm_trapped: Any) ->
 
 
 def test_a_sigterm_held_through_a_failed_step_is_spent_too(sigterm_trapped: Any) -> None:
-    with pytest.raises(RuntimeError, match="tofu failed"):
+    with pytest.raises(RuntimeError, match="step failed"):
         with sr.sigterm_deferred():
             _sigterm_self()
-            raise RuntimeError("tofu failed")
+            raise RuntimeError("step failed")
     assert not sr._term_pending
-
-
-def test_tofu_runs_in_its_own_session(tmp_path: pathlib.Path) -> None:
-    # A SIGTERM sent to this process's group (timeout(1), a terminal) must not
-    # reach tofu directly while Python holds the signal off.
-    sessions: list[object] = []
-
-    def run(argv: list[str], **kw: Any) -> _Done:
-        sessions.append(kw.get("start_new_session"))
-        return _Done(0)
-
-    tofu = sr.Tofu(pathlib.Path("/bin/tofu"), sr.BoxVars(run_id=RUN), "b-artifacts-1",
-                   data_dir=tmp_path, run=run, say=lambda m: None)
-    tofu.apply()
-    tofu.destroy()
-    assert sessions == [True, True, True]
 
 
 # --- other LLM providers (OMNI-293) -----------------------------------------------

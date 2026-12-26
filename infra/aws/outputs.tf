@@ -1,5 +1,5 @@
 output "instance_id" {
-  description = "null with create_instance = false; the scheduled run's box is infra/aws/box"
+  description = "null with create_instance = false; the launch-box document builds the scheduled run's box"
   value       = one(module.box[*].instance_id)
 }
 

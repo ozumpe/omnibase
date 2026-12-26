@@ -1,8 +1,6 @@
-# The run box itself (OMNI-29), shared by the base stack (infra/aws, with
-# create_instance = true, the human runbook) and the box-only stack
-# (infra/aws/box, which a scheduled run applies and destroys, OMNI-169).
-# Everything it needs from the base is passed in by name or id, so the two
-# stacks cannot drift apart.
+# The run box itself (OMNI-29), built by the base stack (infra/aws) with
+# create_instance = true, the human runbook. A scheduled run's box comes from
+# the launch-box document instead, with the same user data (run_documents.tf).
 
 terraform {
   required_providers {
@@ -63,7 +61,7 @@ resource "aws_instance" "sis" {
   # (docs/AWS_RUN.md, step 5d); open PRs are re-read from GitHub (OMNI-136).
   user_data_replace_on_change = true
 
-  tags = merge(var.extra_tags, { Name = var.name_prefix })
+  tags = { Name = var.name_prefix }
 
   lifecycle {
     # OMNI-63: a release tag unless someone says otherwise, out loud. A

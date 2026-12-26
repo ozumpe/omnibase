@@ -37,6 +37,10 @@ tofu -chdir=infra/aws plan -var create_instance=false -out=base.tfplan
 
 Expect 3 to add (GitHub's identity provider, a role and its policy), nothing
 destroyed, and neither run document replaced. If the plan says otherwise, stop.
+(If your AWS account already has a `token.actions.githubusercontent.com` OIDC
+provider, import it first with `tofu -chdir=infra/aws import
+aws_iam_openid_connect_provider.github
+arn:aws:iam::<account>:oidc-provider/token.actions.githubusercontent.com`.)
 Then apply it and tell GitHub the role's name once; until then the page shows the
 committed `site/data/site.json`:
 
@@ -46,8 +50,7 @@ gh secret set SITE_ROLE_ARN --repo ozumpe/omnibase --body "$(tofu -chdir=infra/a
 gh workflow run pages.yml --repo ozumpe/omnibase
 ```
 
-**Two stacks, one box** (OMNI-169). `box/` is the old way to build it, with `tofu`
-and its state in the bucket; it goes once the runner policy is swapped. The instance is `modules/box`. This stack
+**Who builds the box** (OMNI-169). The instance is `modules/box`. This stack
 builds it while `create_instance` is true, the default and the human runbook.
 A scheduled run (`scripts/aws_scheduled_run.py --box ephemeral`) has it built by
 this stack's `launch-box` document and drives it through `box-step`

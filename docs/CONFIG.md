@@ -329,23 +329,22 @@ human-approved (`sis/contract_author.py`). Paths are repo-relative.
 
 ## 5. Terraform variables
 
-Set in `terraform.tfvars` beside each stack (gitignored) or with `-var`. The base
-stack's state lives on one machine only; see `docs/AWS_RUN.md`.
+Set in `terraform.tfvars` beside the stack (gitignored) or with `-var`. The stack's
+state lives on one machine only; see `docs/AWS_RUN.md`.
 
-| Variable | Stack | Default | Meaning |
-|---|---|---|---|
-| region | base, box | us-east-1 | AWS region. |
-| name_prefix | base, box | sis-first-run | Prefix of every resource name. |
-| instance_type | base, box | m7i.xlarge | Box size. 4 vCPU leaves room beside the sandbox. |
-| root_volume_gb | base, box | 40 | Root disk. |
-| repo_url | base, box | this repo | Cloned at boot. |
-| repo_ref | base, box | latest release tag | Tag checked out on the box. |
-| allow_branch_ref | base, box | false | Allow a branch as `repo_ref`. |
-| secret_name | base | sis/first-run/credentials | Secrets Manager secret the engine reads. Its value is put in by hand. |
-| monthly_budget_usd | base | 25 | AWS budget alarm. Lags hours; the LLM brake is `brakes.budget_usd`. |
-| alert_email | base | required | Where the budget alarm and the loop's pages go. |
-| create_instance | base | true | false: base only, for scheduled runs. |
-| run_id | box | empty | Tag naming the scheduled run that made the box. |
+| Variable | Default | Meaning |
+|---|---|---|
+| region | us-east-1 | AWS region. |
+| name_prefix | sis-first-run | Prefix of every resource name. |
+| instance_type | m7i.xlarge | Box size. 4 vCPU leaves room beside the sandbox. |
+| root_volume_gb | 40 | Root disk. |
+| repo_url | this repo | Cloned at boot. |
+| repo_ref | latest release tag | Tag checked out on the box. |
+| allow_branch_ref | false | Allow a branch as `repo_ref`. |
+| secret_name | sis/first-run/credentials | Secrets Manager secret the engine reads. Its value is put in by hand. |
+| monthly_budget_usd | 25 | AWS budget alarm. Lags hours; the LLM brake is `brakes.budget_usd`. |
+| alert_email | required | Where the budget alarm and the loop's pages go. |
+| create_instance | true | false: base only, for scheduled runs. |
 
 Script flags (`scripts/aws_scheduled_run.py`, `scripts/build_fixture.py`, ...)
 are documented by each script's `--help`. `main.py` adds only `--loop` and

@@ -21,6 +21,11 @@ release renames that heading to the new tag.
   (`infra/aws/site.tf`; needs one apply and the `SITE_ROLE_ARN` secret, else the
   committed data is shown). A run for another contract also scores the page's
   own predictor, so its scoreboard keeps moving.
+- OMNI-249 (L57): the scheduled run has only the locked-down way left. The
+  runner policy was swapped and a watched run passed on 2026-12-25, so
+  `infra/aws/box`, the OpenTofu download and `AWS-RunShellScript` are gone,
+  with `--allow-branch-ref`, `--bucket` and `--tofu`. A run whose keys can't
+  see the two documents is refused.
 - OMNI-346: every LLM prompt and answer is kept (`sis/llm_log.py`): each call is
   appended to `runtime/llm_calls.jsonl`, credentials stripped, and uploaded to
   the run's private S3 folder. Before, a run kept only counts, cost and verdict,
