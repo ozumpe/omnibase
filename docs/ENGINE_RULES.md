@@ -864,7 +864,10 @@ touch the code a rule is about. History (what changed when) belongs in
   (FORBIDDEN) and its review, saves, then sends it; the spend cap may refuse
   it. The retry's verdict decides the cycle. A retry cut off too opens the
   breaker with a reason that names both limits, since no cycle at them will
-  do better. A save that fails, before or after, opens the breaker and
+  do better. A proposal that met `proposer.workbench_spend_usd` instead is not
+  retried (OMNI-365): a larger output limit makes each turn dearer, so it would
+  meet that limit sooner. The cycle fails with a reason naming that key, and so
+  does the breaker when it was the retry that met it. A save that fails, before or after, opens the breaker and
   pages, and a reservation no outcome replaced (found at boot, or still
   outstanding at the next reservation) counts as spent and as a failure. A failed save used to warn and go on, so a restart forgot the
   spend since the last save. **An older snapshot never replaces a newer one**

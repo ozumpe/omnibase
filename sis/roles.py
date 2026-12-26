@@ -1057,11 +1057,12 @@ class SWE(Role):
         ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, reason))
         ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=reason))
         # "cut_off" tells the driver it may retry once at a larger limit
-        # (OMNI-219); the limit this call had is in its usage.
+        # (OMNI-219), unless it was the spend limit that was met (OMNI-365);
+        # the output limit this call had is in its usage.
         return {"passed": False, **verdict_mod.carried(reason, "proposer"), "pr_id": None,
                 "cost_usd": proposal.cost_usd, "candidate_sha": None,
                 "contract": paid["contract"], "model": proposal.model,
-                **({"cut_off": True} if cut_off else {})}
+                **({"cut_off": True, "cut_off_limit": proposal.limit} if cut_off else {})}
 
     def _judge(
         self, story_id: str, start: _Start, candidate: str, paid: dict[str, Any],

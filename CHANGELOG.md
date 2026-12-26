@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-365 (L103): a proposal that stopped at the workbench's spend limit is no
+  longer retried at a larger output limit, which only made it dearer. The
+  cycle's reason, and the breaker's when a retry stops there, name
+  `proposer.workbench_spend_usd` instead of the output limits. An answer cut off
+  at its output limit is still retried once.
 - OMNI-212 (OMNI-351 to 354): a step of a feature contract can ask for several
   proposals at the same time (`loop.parallel_candidates`, at most 4; the AWS
   run's `--parallel`). They are judged one at a time in the order they arrive,
