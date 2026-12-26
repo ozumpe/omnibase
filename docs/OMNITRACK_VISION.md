@@ -62,7 +62,7 @@ scalar for hundreds of components and nothing converges against it.
 | **Know the model is wrong** | ✅ prediction error and skill against climatology, the scored error series, `--loop-trigger model-error` (Phase B) | per-actor thresholds stay case by case (D9) |
 | **Model non-deterministic reaction** | ❌ | every gate compares values, not distributions |
 | **Hold live state across a swap** | ❌ | canary works *because* the target is stateless |
-| **Many targets in parallel** | ❌ | one contract per cycle; `Workspace.cloud` is a single slot (`DevOps` already holds one `ServeCloud` per contract) |
+| **Many targets in parallel** | ❌ | one contract per cycle and one loop per box; each contract has its own deploy slot (OMNI-357) |
 | **Catch emergent misbehaviour** | ❌ | every actor can pass locally while the system oscillates |
 
 Six gaps, five new components — the sixth ("know the model is wrong") is wiring, not a
@@ -213,9 +213,9 @@ built twice.
 
 ### E4 — Per-actor slots
 Registry entries, a deploy slot per modelled actor, an episodic partition per actor, and a
-budget share. The registry is built (OMNI-356, `sis/modelled_actors.py`). Mechanically the
-smallest of the five; `Workspace.cloud` becoming a map rather than a single slot is most of it. **The CEO brake stays global** — N loops each
-honouring their own cap is N times the budget.
+budget share. The registry (OMNI-356, `sis/modelled_actors.py`) and the slots (OMNI-357, one
+per contract) are built. Mechanically the smallest of the five. **The CEO brake stays
+global** — N loops each honouring their own cap is N times the budget.
 
 ### E5 — Emergence gate
 Per-actor contracts cannot see oscillation, deadlock, or cascade. A second, slower

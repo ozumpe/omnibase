@@ -73,7 +73,7 @@ def run_org_cycle(contract_name: str | None = None, canary_backend: str | None =
     # second PR with the same change, as testrun #11/#12 did on 2026-09-27.
     running = contract_name or org.running_contract()
     per_contract = bool(config.get("loop.hold_per_contract"))
-    if (held := loop.holding_canary(ray.get(handles["SelfModel"].deployment.remote()),
+    if (held := loop.holding_canary(ray.get(handles["SelfModel"].deployments.remote()),
                                     running, per_contract=per_contract)):
         print(f"[main] no cycle started: {held} still awaits a human merge or close. "
               "Merge or close it, then run again.")

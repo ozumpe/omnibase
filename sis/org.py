@@ -820,12 +820,8 @@ def _restore_one(handles: Mapping[str, Any], store: episodic.EpisodicStore,
         return (f"[sis] {label} from the last run is not held: this run is for "
                 f"{running} (loop.hold_per_contract, OMNI-142)")
     try:
-        adopting = handles["DevOps"].adopt_pending
-        outcome = ray.get(
-            adopting.remote(pr_id, str(record["version"]), contract,
-                            running=running, per_contract=True)
-            if per_contract else
-            adopting.remote(pr_id, str(record["version"]), contract))
+        outcome = ray.get(handles["DevOps"].adopt_pending.remote(
+            pr_id, str(record["version"]), contract))
     except Exception as exc:  # noqa: BLE001 - an outage keeps the hold; it never releases it
         return (f"[sis] HOLDING for {label} from the last run: could not check it on "
                 f"{repo} ({exc}). No cycle starts until it can be checked.")

@@ -1208,13 +1208,18 @@ in `CHANGELOG.md`):
   strict). On, a PR holds only runs of its own contract (`feature.holds`),
   read from its title; one whose title names no registered contract still
   holds every run. A process runs one contract (`contracts.default`, or
-  `main.py`'s contract) and one loop runs per box, so the green slot stays
-  single, but the episodic state remembers one pending PR per contract
-  (OMNI-282): a run of B neither adopts nor restores A's PR, and A's record,
-  merged or closed meanwhile, is still there for A's next run. A green canary
-  that a surviving detached cluster still holds for A's PR does not hold a run
-  of B (`loop.holding_canary`); B's canary then takes green as a fresh process
-  would. Off, every open `feature/` PR holds every run, as above.
+  `main.py`'s contract), and the episodic state remembers one pending PR per
+  contract (OMNI-282): a run of B neither adopts nor restores A's PR, and A's
+  record, merged or closed meanwhile, is still there for A's next run. Off,
+  every open `feature/` PR holds every run, as above.
+- **One deploy slot per contract** (OMNI-357): blue, green, the live version
+  and the pending PR are kept by contract in the `SelfModel`, and
+  `Workspace.clouds` has one adapter per contract. A merge, a close or a
+  restore touches only the slot its PR is in (`SelfModel.slot_of`), whatever
+  `loop.hold_per_contract` says; that setting only decides which slots hold a
+  run (`loop.holding_deployments`). A PR whose contract cannot be told has a
+  slot of its own, which holds every run. `sis.admin status` and the operator
+  console show one line per modelled actor.
 - **It closes a PR it did not verify** (OMNI-70): a cycle that ends
   `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
   PR with a comment giving the outcome (`org.close_unverified_pr`,

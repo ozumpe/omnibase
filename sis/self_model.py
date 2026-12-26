@@ -18,11 +18,13 @@ from __future__ import annotations
 
 import datetime
 import platform
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
 import ray
 
+from sis import modelled_actors
 from sis.contract import Contract
 
 SELF_MODEL_NAME = "SelfModel"
@@ -45,6 +47,29 @@ class ProvenanceEvent:
     detail: dict[str, Any] = field(default_factory=dict)
 
 
+# The slot of a PR whose contract cannot be told. It holds every contract.
+UNKNOWN_CONTRACT = ""
+
+
+@dataclass
+class DeploySlot:
+    """What is deployed for one contract: blue, green, and the PR green waits on."""
+
+    blue: str | None = None
+    green: str | None = None
+    live_version: str | None = None
+    # The PR whose merge would release the current canary. Tracked here
+    # rather than parsed back out of the green version string: the version
+    # is f"{branch}@{pr_id}" and a branch name may itself contain "@", so
+    # recovering the id by splitting is guesswork. The merge watcher needs
+    # an exact id, and the SelfModel already knows what is deployed.
+    pending_pr: str | None = None
+
+    @property
+    def held(self) -> bool:
+        return self.green is not None or self.pending_pr is not None
+
+
 @ray.remote
 class SelfModel:
     """Live model of the running system and its substrate."""
@@ -52,16 +77,14 @@ class SelfModel:
     def __init__(self) -> None:
         self._registry: dict[str, ActorInfo] = {}
         self._provenance: list[ProvenanceEvent] = []
-        self._slots: dict[str, str | None] = {"blue": None, "green": None}  # slot → version
-        self._live_version: str | None = None
+        # contract name → its slot, the one held longest first among those held
+        # (OMNI-357). UNKNOWN_CONTRACT keys what no contract could be told for.
+        self._deploys: dict[str, DeploySlot] = {}
+        self._last_live = UNKNOWN_CONTRACT  # the contract promoted last
+        # Slots of the develop platform (OMNI-133), which serves one contract.
+        self._platform_slots: dict[str, str | None] = {}
         self._contracts: dict[str, Contract] = {}  # target_path → contract
         self._pr_contracts: dict[str, str] = {}  # pr_id → contract name
-        # The PR whose merge would release the current canary. Tracked here
-        # rather than parsed back out of the green version string: the version
-        # is f"{branch}@{pr_id}" and a branch name may itself contain "@", so
-        # recovering the id by splitting is guesswork. The merge watcher needs
-        # an exact id, and this is already the actor that knows what is deployed.
-        self._pending_pr: str | None = None
         # The feature each contract is building (OMNI-130): its branch, the
         # steps committed so far, and what each attempt taught. In memory; a
         # restart rebuilds it from the branch's commits (OMNI-135).
@@ -91,16 +114,48 @@ class SelfModel:
         return [asdict(info) for info in self._registry.values()]
 
     # --- deployment state ---
-    def set_slot(self, slot: str, version: str | None) -> None:
-        self._slots[slot] = version
+    # One slot per contract (OMNI-357): each write names the contract it is
+    # about and touches no other's. Without one it is the unknown contract's.
+    def slot_of(self, pr_id: str | None, version: str | None = None) -> str:
+        """The contract whose slot *pr_id* is in; *version* finds it when no PR is named.
 
-    def set_live_version(self, version: str) -> None:
-        self._live_version = version
-        self._slots["blue"] = version
+        The slot that waits on the PR, else the contract recorded for it, else
+        :data:`UNKNOWN_CONTRACT`. By version: the green that is it, else the
+        only one there is.
+        """
+        if pr_id is not None:
+            waiting = (k for k, d in self._deploys.items() if d.pending_pr == pr_id)
+            return next(waiting, self._pr_contracts.get(pr_id, UNKNOWN_CONTRACT))
+        held = [k for k, d in self._deploys.items() if d.held]
+        exact = [k for k in held if self._deploys[k].green == version]
+        return exact[0] if exact else held[0] if len(held) == 1 else UNKNOWN_CONTRACT
 
-    def set_pending_pr(self, pr_id: str | None) -> None:
-        """Record (or clear) the PR whose merge would release the canary."""
-        self._pending_pr = pr_id
+    def _deploy(self, contract: str) -> DeploySlot:
+        return self._deploys.setdefault(contract, DeploySlot())
+
+    def _hold(self, contract: str, green: str | None, pending_pr: str | None) -> None:
+        slot = self._deploy(contract)
+        if not slot.held:  # newly held: last in line, so the oldest hold stays first
+            self._deploys[contract] = self._deploys.pop(contract)
+        slot.green, slot.pending_pr = green, pending_pr
+
+    def set_slot(self, slot: str, version: str | None,
+                 contract: str = UNKNOWN_CONTRACT) -> None:
+        if slot == "green":
+            self._hold(contract, version, self._deploy(contract).pending_pr)
+        elif slot == "blue":
+            self._deploy(contract).blue = version
+        else:
+            self._platform_slots[slot] = version
+
+    def set_live_version(self, version: str, contract: str = UNKNOWN_CONTRACT) -> None:
+        slot = self._deploy(contract)
+        slot.live_version = slot.blue = version
+        self._last_live = contract
+
+    def set_pending_pr(self, pr_id: str | None, contract: str = UNKNOWN_CONTRACT) -> None:
+        """Record (or clear) the PR whose merge would release *contract*'s canary."""
+        self._hold(contract, self._deploy(contract).green, pr_id)
 
     def feature(self, contract_name: str) -> dict[str, Any] | None:
         return self._features.get(contract_name)
@@ -126,13 +181,28 @@ class SelfModel:
         else:
             self._plans[contract_name] = plan
 
-    def deployment(self) -> dict[str, Any]:
+    def deployment(self, contract: str | None = None) -> dict[str, Any]:
+        """What is deployed for *contract*.
+
+        None is the engine as a whole, in the same shape: the canary held
+        longest and what was promoted last. With one contract that is its slot.
+        """
+        if contract is None:
+            held = next((d for d in self._deploys.values() if d.held), DeploySlot())
+            live = self._deploys.get(self._last_live, DeploySlot())
+        else:
+            held = live = self._deploys.get(contract, DeploySlot())
         # The pending PR's contract, so a run of another contract is not held
         # by it on a surviving detached cluster (OMNI-282).
-        pending_contract = (self._pr_contracts.get(self._pending_pr)
-                            if self._pending_pr else None)
-        return {"slots": dict(self._slots), "live_version": self._live_version,
-                "pending_pr": self._pending_pr, "pending_contract": pending_contract}
+        pending_contract = self._pr_contracts.get(held.pending_pr) if held.pending_pr else None
+        platform_slots = self._platform_slots if contract is None else {}
+        return {"slots": {"blue": live.blue, "green": held.green, **platform_slots},
+                "live_version": live.live_version,
+                "pending_pr": held.pending_pr, "pending_contract": pending_contract}
+
+    def deployments(self) -> dict[str, dict[str, Any]]:
+        """:meth:`deployment` of each contract that has one, the longest held first."""
+        return {name: self.deployment(name) for name in self._deploys}
 
     # --- contract registry ---
     # The SelfModel already knows what is deployed where; knowing what each
@@ -198,9 +268,44 @@ class SelfModel:
         return {
             "registry": self.registry(),
             "deployment": self.deployment(),
+            "deployments": self.deployments(),
             "provenance": self.provenance(),
             "substrate": self.substrate(),
         }
+
+
+def deployment_lines(
+    deployments: Mapping[str, Mapping[str, Any]],
+    actors: Sequence[modelled_actors.ModelledActor] | None = None,
+) -> list[str]:
+    """One line per modelled actor: what is live and which PR waits. Pure (OMNI-357).
+
+    A contract no actor declares gets a line of its own once something was
+    deployed for it, and so does a PR whose contract is unknown.
+    """
+    declared = modelled_actors.MODELLED_ACTORS if actors is None else actors
+    owned = {c for actor in declared for c in actor.contracts}
+    rows = [(actor.name, actor.contracts) for actor in declared]
+    rows += [(name or "unknown contract (holds every contract)", (name,))
+             for name in deployments if name not in owned and _in_use(deployments[name])]
+    return [f"{label}: " + ("; ".join(
+        _deployment_text(name if len(names) > 1 else "", deployments[name])
+        for name in names if name in deployments and _in_use(deployments[name]))
+        or "nothing promoted, no PR waiting") for label, names in rows]
+
+
+def _in_use(deployment: Mapping[str, Any]) -> bool:
+    return bool(deployment.get("live_version") or deployment.get("pending_pr")
+                or (deployment.get("slots") or {}).get("green"))
+
+
+def _deployment_text(name: str, deployment: Mapping[str, Any]) -> str:
+    live, pending = deployment.get("live_version"), deployment.get("pending_pr")
+    green = (deployment.get("slots") or {}).get("green")
+    parts = [f"live {live}" if live else "nothing promoted",
+             f"PR {pending} waits for a merge or close" if pending
+             else f"canary {green} waits, with no PR" if green else "no PR waiting"]
+    return (f"{name} " if name else "") + ", ".join(parts)
 
 
 def _now() -> str:

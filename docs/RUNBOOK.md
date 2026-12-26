@@ -407,7 +407,8 @@ poetry run python -m sis.admin resume --reason "spike explained: one retried cal
 poetry run python -m sis.admin reset-breaker --reason "state file repaired; spend checked"
 ```
 
-`pause` refuses new cycles without tripping anything (the loop idles, and picks
+`status` also prints one line per modelled actor (what is live, which PR waits)
+and each contract's holdout budget. `pause` refuses new cycles without tripping anything (the loop idles, and picks
 up on `resume`); `reset-breaker` clears the trip and failure streak but **not**
 the accumulated spend (the hard cap can't be bypassed by a reset). After an
 unreadable-state boot, repair or move the state file aside *before* resetting,

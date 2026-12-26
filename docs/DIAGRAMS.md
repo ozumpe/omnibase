@@ -386,7 +386,7 @@ stateDiagram-v2
     end note
 ```
 
-**Deploy slots** (`SelfModel._slots`). Blue is live, green is the canary. The
+**Deploy slots** (`SelfModel.deployments()`, one pair per contract). Blue is live, green is the canary. The
 loop can put a candidate in green; only a human can make it blue.
 
 ```mermaid
@@ -401,7 +401,8 @@ stateDiagram-v2
     note right of GreenDeployed
         While green is occupied,
         loop.serve() holds the next
-        cycle: one canary in flight.
+        cycle (every contract's, or its
+        own: loop.hold_per_contract).
     end note
 
     note right of Promoted
