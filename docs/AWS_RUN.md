@@ -393,8 +393,9 @@ What to expect, Class 2 (`roman`, OMNI-147):
   scratch.
 
 **d. The dataset keeps itself** (OMNI-140). The loop uploads
-the episodic log, its state, the operator audit and the console log
-(`runtime/loop.log`, from step c) to
+the episodic log, its state, the operator audit, the console log
+(`runtime/loop.log`, from step c) and every prompt and answer
+(`llm_calls.jsonl`, OMNI-346) to
 `s3://<bucket>/runs/<start time>/` after every cycle
 (`loop.artifact_sync_every`), and once more when it stops for any reason:
 converged, breaker, `--loop-max-cycles`, nothing to do (`loop.stop_when_idle`), Ctrl-C, or a crash. It ends with
@@ -402,8 +403,8 @@ converged, breaker, `--loop-max-cycles`, nothing to do (`loop.stop_when_idle`), 
 process or a replaced box loses at most the cycle in flight. A slow or failing
 bucket prints `[sis] WARNING: artifacts not synced …` and the loop carries on.
 
-A run's folder holds the box's files whole: the log, the audit and
-`loop.log` are appended to by every process on the box, and the spend in
+A run's folder holds the box's files whole: the log, the audit,
+`loop.log` and `llm_calls.jsonl` are appended to by every process on the box, and the spend in
 `episodic_state.json` carries over by design. So a folder also holds every
 earlier run's records, and read as one run it double-counts. Its `run.json`
 (OMNI-144) says which part is this run's: `files.<name>.from_byte` is where
@@ -430,7 +431,7 @@ its own:
 ```bash
 aws s3 sync runtime/ "s3://$ARTIFACTS_BUCKET/runs/$(date +%Y%m%d-%H%M)/" \
   --exclude "*" --include "episodic*" --include "operator_audit*" \
-  --include "loop*.log"
+  --include "loop*.log" --include "llm_calls*.jsonl"
 ```
 
 After a `--loop` that was killed, sync into the loop's own folder, never a
@@ -443,7 +444,7 @@ Its `run.json` stays as of the loop's last sync.
 run="$(grep -o 's3://[^ ]*/runs/[0-9-]*/' runtime/loop.log | tail -n 1)"
 aws s3 sync runtime/ "$run" \
   --exclude "*" --include "episodic*" --include "operator_audit*" \
-  --include "loop*.log"
+  --include "loop*.log" --include "llm_calls*.jsonl"
 ```
 
 **e. Capture the sensor, when a run calls for it** (OMNI-35). A scheduled run
@@ -1019,7 +1020,7 @@ aims at the loop's own folder.
 ```bash
 aws s3 sync ~/omnibase/runtime/ "s3://$ARTIFACTS_BUCKET/runs/$(date +%Y%m%d-%H%M)/" \
   --exclude "*" --include "episodic*" --include "operator_audit*" \
-  --include "loop*.log"
+  --include "loop*.log" --include "llm_calls*.jsonl"
 ```
 
 `operator_audit.jsonl` rides along because it records which config key a human
