@@ -96,6 +96,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-202] **L74** — `sis/canary.py` and `sis/metrics.py` were STRICT, though the FORBIDDEN `develop` judge takes its verdict from them, so a human approving an engine change could loosen it unawares; both are FORBIDDEN, with `sis/paths.py` (where the exam's files are) and `sis/loadgen.py` (which drives Serve canary inputs), and a test walks what every FORBIDDEN module imports
 - [OMNI-338] **L101** — the loop's validations drew their seed from the process's `random`, and `backtest.sample_seeds` promised fresh seeds without a test pinning it; `gauntlet.validation_seed` now draws each from `secrets`, every `Result` carries it, and the episodic log records it as `gauntlet_seed`
 - [OMNI-337] **L100** — `reset_serve_apps` in `tests/conftest.py` ignored failures to list or delete Serve applications, so a stale application could leak into the next module on the shared cluster; setup now fails with the application's name and the cause, and checks the cluster is empty before reuse
 - [OMNI-336] **L99** — `sis/scoring.py`'s `crps` subtracted adjacent samples before multiplying by the interval weight, overflowing to infinity on finite spans with a representable score (e.g. `[-1e308, 1e308]` at `1e308`); weighted spans now fall back to `weight * high - weight * low` only on overflow, preserving precision for nearby large values
@@ -438,6 +439,7 @@ None open.
 [OMNI-188]: https://olafzumpe.atlassian.net/browse/OMNI-188
 [OMNI-200]: https://olafzumpe.atlassian.net/browse/OMNI-200
 [OMNI-201]: https://olafzumpe.atlassian.net/browse/OMNI-201
+[OMNI-202]: https://olafzumpe.atlassian.net/browse/OMNI-202
 [OMNI-203]: https://olafzumpe.atlassian.net/browse/OMNI-203
 [OMNI-218]: https://olafzumpe.atlassian.net/browse/OMNI-218
 [OMNI-219]: https://olafzumpe.atlassian.net/browse/OMNI-219

@@ -621,6 +621,10 @@ class CTO(Role):
 class SWE(Role):
     """Implementation: proposes a validated change on a feature branch + PR."""
 
+    # What already_built last judged, for the step of the same cycle:
+    # (contract, source sha, result). Taken once (OMNI-216).
+    _standing: tuple[str, str, gauntlet.Result] | None = None
+
     def __init__(self) -> None:
         super().__init__("SWE", "SWE", parent="CTO")
 
@@ -647,15 +651,27 @@ class SWE(Role):
         attempt it needs no plan. None while a feature is in progress or
         planned, or for a Class-1 contract.
         """
+        self._standing = None
         spec = self._contract(contract_name)
         if (not isinstance(spec, contract.FeatureContract)
                 or ray.get(self._sm.feature.remote(spec.name)) is not None
                 or ray.get(self._sm.plan.remote(spec.name)) is not None):
             return None
         source, _ = self._base_source(spec)
-        if not source or not gauntlet.validate(source, contract=spec).passed:
+        if not source:
+            return None
+        standing = gauntlet.validate(source, contract=spec)
+        if not standing.passed:
+            self._standing = (spec.name, _sha(source), standing)
             return None
         return _built(spec, source)
+
+    def _judge_standing(self, spec: contract.Contract, source: str) -> gauntlet.Result:
+        """The merged module's result: this cycle's own, else judged now."""
+        kept, self._standing = self._standing, None
+        if kept is not None and kept[:2] == (spec.name, _sha(source)):
+            return kept[2]
+        return gauntlet.validate(source, contract=spec)
 
     def implement(
         self, story_id: str, contract_name: str | None = None,
@@ -697,6 +713,7 @@ class SWE(Role):
         # futility strike and acts on no firing (OMNI-254).
         result.setdefault("proposed", bool(paid.get("proposed")))
         result.setdefault("gauntlet_seed", paid.get("gauntlet_seed"))
+        result.setdefault("worst_miss", paid.get("worst_miss"))
         # A revision of a retrain is a retrain though the driver did not say
         # so (OMNI-295): QA must judge it against the merged model too.
         result.setdefault("retrain", bool(paid.get("retrain")))
@@ -811,14 +828,20 @@ class SWE(Role):
             # A feature already built: judged again, since its spec may have
             # changed. Passing, there is nothing to build, which is the target
             # converging (OMNI-138); failing, its reason starts the rebuild.
-            standing = gauntlet.validate(current_source, contract=spec)
-            if standing.passed and retrain:
+            standing = self._judge_standing(spec, current_source)
+            # Unconfirmed is not failed (OMNI-216): the merged model stands
+            # until another one beats it, as in a retrain.
+            unsure = verdict_mod.failure_of(standing).gate == "backtest_inconclusive" \
+                if not standing.passed else False
+            if (standing.passed and retrain) or unsure:
                 # The model-error trigger asks for a lower error, not a build
                 # (OMNI-237): the next step starts from the merged module.
+                why = ("its held-out result is inconclusive" if unsure else
+                       "passes its gates, but its live error breached")
                 feature = {**feature_mod.with_note(
                     feature_mod.new_feature(feature_mod.feature_branch(story_id), story_id),
-                    "retrain: the merged module passes its gates, but its live error "
-                    "breached; propose one with a lower error on held-out history"),
+                    f"retrain: the merged module stands ({why}); "
+                    "propose one with a lower error on held-out history"),
                     "retrain": True}
             elif standing.passed:
                 # Usually caught before planning (already_built); a plan made
@@ -832,6 +855,9 @@ class SWE(Role):
                 feature = feature_mod.with_note(
                     feature_mod.new_feature(feature_mod.feature_branch(story_id), story_id),
                     f"the current module fails: {standing.reason}")
+                if retrain:
+                    # Kept for a revision's cycle, which need not say so again.
+                    feature = {**feature, "retrain": True}
         baseline_sha = _sha(judged_against)
         if not revising and (feature is None or not feature["steps"]):
             # A step from the base: what earlier runs rejected against this
@@ -925,6 +951,7 @@ class SWE(Role):
                 incumbent_source=replaces)
             # The fresh seed it ran with, for the private episodic log (OMNI-338).
             paid["gauntlet_seed"] = report.seed
+            paid["worst_miss"] = report.worst_miss  # likewise (OMNI-216)
 
         if not report.passed:
             judged = verdict_mod.failure_of(report)

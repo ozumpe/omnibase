@@ -52,6 +52,7 @@ QUESTIONS: Mapping[str, str] = {
 # gate's own reason is never shown.
 _GATE_SENTENCES: Mapping[str, str] = {
     "ast": "The code did not parse.",
+    "embedded_data": "It carried a table of numbers instead of a model.",
     "noop": "It changed nothing that matters.",
     "mypy": "It failed the type check.",
     "interface": "It did not keep the contract's interface.",
@@ -59,6 +60,7 @@ _GATE_SENTENCES: Mapping[str, str] = {
     "pytest": "It failed the contract's acceptance tests.",
     "invariant": "It broke a rule every answer must keep.",
     "backtest": "It did not beat the baseline on history it had never seen.",
+    "backtest_inconclusive": "Its history could not tell whether it beat the baseline.",
     "pretest": "It did not beat the merged model on training weeks it was not shown.",
     "correctness": "Its answers differed from the reference.",
     "benchmark": "It was not measurably faster.",

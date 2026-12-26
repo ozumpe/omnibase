@@ -136,8 +136,15 @@ touch the code a rule is about. History (what changed when) belongs in
   shared lock, so a read never sees half a capture (OMNI-159). Each capture
   must be fetched after the last, or it is refused: two at one instant, or a
   clock stepped back, would leave revisions a replay cannot order (OMNI-160).
-  It cannot
-  catch a forgery consistent with itself; the human promotion into `specs/`
+  Captures are hash-chained (OMNI-192): a capture line carries the sha256 of
+  the rest of itself, of its own value lines and of the capture line before it, so a line that
+  is edited, deleted or reordered fails the read, which names the capture
+  where the chain breaks. The first chained capture is marked as the genesis
+  and seals everything captured before chains existed; after it, a capture
+  without a chain is refused. It cannot
+  catch a forgery consistent with itself (the newest captures cut off, or
+  everything from some block on written again with new hashes; a signature or
+  an outside anchor could, OMNI-191); the human promotion into `specs/`
   is the guard there. No trace is written under `specs/` (checked by inode,
   so `SPECS/` on a Mac is caught too). EIA's terms were
   checked by Olaf on 2026-10-13 (public domain, an acknowledgment dated by
@@ -407,14 +414,36 @@ touch the code a rule is about. History (what changed when) belongs in
     may name a baseline in its oracle (persistence) and a margin, and the
     candidate's mean absolute error over the held-out episodes must be at least
     that far below the baseline's. A per-episode tolerance cannot separate the
-    two, because both miss a jump week alike. The baseline runs in the harness
+    two, because both miss a jump week alike.
+    **Accuracy is judged over all held-out episodes together, safety one strike
+    at a time** (OMNI-216). A forecast may be wrong sometimes, so with a
+    `TailBudget` no single episode is a veto: at most `share` of them (rounded
+    down, but at least one) may miss by more than `beyond`, and the episode's comparator is not
+    asked. With `confidence`, `scoring.paired_comparison`'s interval must
+    confirm the margin: accept, reject, or `backtest_inconclusive` (the mean
+    clears the margin, the interval cannot confirm it), a neutral outcome
+    like the Class 1 benchmark's: no bug, no breaker count, not convergence,
+    but one holdout judgement, and it neither finishes a feature nor settles
+    an adopted column. What is certainly wrong (the tail, the margin, a better
+    merged model) is said before "inconclusive". One strike stay: the
+    interface, types, determinism, plausible output on generated states,
+    tampering, and a held-out answer that raised or is not a plain finite
+    number. The worst miss is kept as `worst_miss` in the private episodic log
+    and decides nothing; no reason, prompt, ticket or page says it (M31). The
+    pretest gate's eight weeks use the means alone. A stochastic contract
+    always uses the interval and has no tail budget: CRPS, calibration and
+    shock weighting judge its distribution. The baseline runs in the harness
     on its own copy of the arguments, and a rejection shows neither error (M31).
     Nor anything the candidate wrote on a held-out episode: its exception's
     message and class name are replaced by a fixed sentence (OMNI-236, H14).
     **A retrain must also beat the model it would replace** (OMNI-237): on a
     model-error cycle the SWE passes the merged module to `validate` as
     `incumbent_source`, and the candidate's held-out error must be strictly
-    below the incumbent's on the same episodes. The incumbent runs in a sandbox
+    below the incumbent's on the same episodes, confirmed at the skill's
+    `confidence` when it has one (else `backtest_inconclusive`, OMNI-216). A
+    merged model that is itself inconclusive stands: a cycle on it is a
+    retrain, whoever asked. An inconclusive retrain is tried again like a
+    rejected one, within the run's cycles, spend and holdout budget. The incumbent runs in a sandbox
     worker of its own, never in the harness; a worker that will not start, or
     an episode it answers with no number (raised, timed out, not a number), is
     scored as the baseline's answer, so a broken incumbent is never the
@@ -422,10 +451,30 @@ touch the code a rule is about. History (what changed when) belongs in
     runs on a retrain, so a tie loses (OMNI-253), and QA's re-run of the
     gauntlet passes it too. Its first user is `ca_price_wholesale` (OMNI-163): next week's California
     price from the LA spot price, stocks and the season, judged on every week
-    from 2020 (each within 15%, and a mean absolute error at least 10% below
-    persistence's). Its fixture is private, so the contract is registered only
+    from 2020 (a mean absolute error at least 10% below persistence's, confirmed
+    at 95%, and at most 1% of the weeks off by more than 10%). Its fixture is private, so the contract is registered only
     once `specs/ca_price_wholesale/private.json` is promoted; a malformed one
     makes only this contract unavailable, with the reason (OMNI-176).
+  - **A forecast may not remember its exam** (`sis/memorised.py`, OMNI-226).
+    The held-out weeks are history a language model may have read. (1) The
+    `embedded_data` gate, right after syntax, refuses a module judged on
+    held-out history whose literals could hold more than
+    `proposer.embedded_numbers_max` numbers (100; the largest stub has 41),
+    digits in strings and unbroken text included; one of more than 6 digits
+    counts once per 6, and the prompt says so. It looks at the module only
+    and never compares it with the fixture, which would say which numbers were
+    right. A static count can be evaded, so (2) does not depend on it.
+    (2) `proposer.training_cutoffs` holds each model's training cutoff
+    (for Gemini, which publishes none on its API pages, the month of its last update).
+    Under `proposer.memorised_weeks: warn` (default) the verdict uses every
+    held-out week and each cycle prints how many are after the cutoff; under
+    `refuse` only those weeks are judged, and a cycle with fewer than
+    `brakes.holdout_rotation_min_weeks`, or a model without a cutoff, is
+    refused before spend, and at startup by `main.py`. For `claude-opus-5-6` (October 2026) none of
+    `ca_price_wholesale`'s 354 weeks is after it, so `refuse` waits for a
+    rotation. (3) No sandboxed program can open a connection: docker's
+    `--network none`, tested in the gates' worker, a gate command and the
+    workbench without the Python-level guard.
   - **A stochastic contract changes only the backtest's comparator** (OMNI-313,
     Phase C 2). With `determinism: stochastic` the gate batches `sampled_runs`
     calls (a contract field, default 32) per episode in the candidate's worker,
@@ -674,7 +723,10 @@ touch the code a rule is about. History (what changed when) belongs in
     what its refusals mean (`sis/verdict.py`, OMNI-208), its output
     canonicaliser (`sis/canonical.py`), the hot-deploy sandbox
     worker (`sis/sandbox_worker.py`, `sis/sandbox_worker_main.py`), what `develop`'s
-    blue serves (`sis/develop_platform.py`, OMNI-133), the agent's own review
+    blue serves (`sis/develop_platform.py`, OMNI-133), what those judges decide
+    with (`sis/canary.py`, `sis/metrics.py`, `sis/paths.py`, `sis/loadgen.py`, OMNI-202; a
+    test fails when FORBIDDEN code imports a module that is not, unless the
+    import is on its list with a reason), the agent's own review
     (`sis/review.py`, OMNI-131), who may merge a verified feature into
     `develop` (`sis/promotion.py`, OMNI-132), the contract layer (`sis/contract.py`, `sis/backtest.py`, `sis/invariant.py`,
     `sis/slo.py`, `sis/clock.py`), the ports with the `Sensor` and the shape
@@ -687,7 +739,8 @@ touch the code a rule is about. History (what changed when) belongs in
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
     OMNI-35), how a sensor column gets into a fixture, which one, and the
     screen on training weeks (`sis/fixture_columns.py`, `sis/adoption.py`,
-    `sis/pretest.py`, OMNI-325), which scenario generator drives a twin (`sis/scenarios.py`,
+    `sis/pretest.py`, OMNI-325), what a candidate may remember of its exam and
+    which weeks count then (`sis/memorised.py`, OMNI-226), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
     error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
     rules a stochastic forecast is judged by (`sis/scoring.py`, OMNI-312), how judgements of a

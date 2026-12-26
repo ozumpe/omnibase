@@ -93,6 +93,9 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 | `proposer.llm_model` | unset | `SIS_LLM_MODEL` | strict | Model id; unset uses the provider's default. |
 | `proposer.output_limit` | `16000` | `SIS_PROPOSER_OUTPUT_LIMIT` | strict | Output token limit of one proposal, thinking included. An answer cut off at it is not judged. Above 0. |
 | `proposer.retry_output_limit` | `32000` | `SIS_PROPOSER_RETRY_OUTPUT_LIMIT` | forbidden | Output limit of the one retry a proposal cut off at output_limit gets. Cut off again, the run stops. Above 0. |
+| `proposer.embedded_numbers_max` | `100` | `SIS_EMBEDDED_NUMBERS_MAX` | forbidden | Numbers a module judged on held-out history may carry in its literals, text included. More is a table of remembered values, refused before it runs. A number of more than 6 digits counts once per 6. Above 0. |
+| `proposer.memorised_weeks` | `warn` | `SIS_MEMORISED_WEEKS` | forbidden | Held-out weeks from before the proposing model's training cutoff: 'warn' judges on all weeks and says how many are after it; 'refuse' judges only on those, and refuses a cycle with fewer than brakes.holdout_rotation_min_weeks. One of `warn`, `refuse`. |
+| `proposer.training_cutoffs` | `claude-opus-5-6=2026-10-31`, `claude-opus-5-5=2026-06-30`, `claude-opus-5=2026-05-31`, `claude-opus-4-8=2026-01-31`, `claude-sonnet-5-5=2026-06-30`, `claude-sonnet-5=2026-01-31`, `claude-haiku-5-5=2026-06-30`, `claude-fable-5-1=2026-06-30`, `claude-fable-5=2026-01-31`, `claude-sonnet-4-6=2026-01-31`, `claude-haiku-4-5=2025-07-31`, `gemini-4-carbon=2026-11-30`, `gemini-4-neon=2026-11-30`, `gemini-4-hydrogen=2026-11-30`, `gemini-3.1-pro-preview=2026-02-28`, `gemini-3.8-flash=2026-09-30`, `gemini-3-flash-preview=2025-12-31` | `SIS_TRAINING_CUTOFFS` | forbidden | Training cutoff per model, one model=YYYY-MM-DD each: the last day the model may have read about. Vendors name a month; its last day is used. |
 | `proposer.workbench_runs` | `8` | `SIS_WORKBENCH_RUNS` | forbidden | Programs the proposer may run on the training split before it submits, one per turn. 0 turns the workbench off (one-shot proposals). |
 | `proposer.workbench_run_seconds` | `60.0` | `SIS_WORKBENCH_RUN_SECONDS` | forbidden | Wall time of one workbench run; a run past it is stopped. Above 0. |
 | `proposer.workbench_output_chars` | `6000` | `SIS_WORKBENCH_OUTPUT_CHARS` | forbidden | Characters of one run's output the proposer is shown; the rest is cut. Above 0. |
@@ -290,10 +293,14 @@ human-approved (`sis/contract_author.py`). Paths are repo-relative.
 | Backtest | name, fixture, expect | required | Episode name, input JSON, expected-output JSON. |
 | Backtest | split | holdout | `train` may inform a proposal, `holdout` only judges. |
 | Backtest | compare | within_tolerance | Comparator name, or a scoring rule. |
-| Backtest | tolerance | 0.05 | Allowed difference. |
+| Backtest | tolerance | 0.05 | Allowed difference. Not asked of held-out episodes under a `TailBudget`. |
 | Backtest | fixture_sha256, expect_sha256 | unset | Pins a private fixture's bytes. |
 | BacktestSkill | baseline | required | Baseline predictor. |
 | BacktestSkill | margin | required | 0.10: mean error at least 10% below the baseline's. |
+| BacktestSkill | confidence | unset | 0.95: a paired interval must confirm the margin, else the verdict is inconclusive. Unset: the means decide. |
+| BacktestSkill | tail | unset | How many held-out answers may be far off (`TailBudget`). |
+| TailBudget | beyond | required | 0.10: a miss of more than 10% of the recorded value is far off. |
+| TailBudget | share | required | 0.01: at most 1% of the held-out episodes, rounded down. |
 | ShockWeighting | context | required | Oracle function saying whether a known input explains a week's move. |
 | ShockWeighting | weight | required | Weight of an explained shock week; others weigh 1. |
 | ShockWeighting | quantile | 0.9 | Move size, as a training-split quantile, that counts as a shock. |

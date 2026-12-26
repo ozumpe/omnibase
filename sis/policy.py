@@ -61,6 +61,13 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     "sis/sandbox_worker.py",
     "sis/sandbox_worker_main.py",
     "sis/develop_platform.py",
+    # What those two judge with (OMNI-202, L74): the canary's verdict and its
+    # percentiles, and where the exam's files are. A judge is only as strong
+    # as the weakest module its verdict comes from.
+    "sis/canary.py",
+    "sis/metrics.py",
+    "sis/paths.py",
+    "sis/loadgen.py",         # the live traffic a Serve canary is judged on
     # The agent's own review of a finished feature (OMNI-131): a loop able to
     # edit its reviewer could approve itself, or drop the rules it applies.
     "sis/review.py",
@@ -120,6 +127,8 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # The training split's validation tail: what the proposer may not see,
     # and the screen before a holdout judgement (OMNI-325).
     "sis/pretest.py",
+    # What a candidate may remember of the exam, and which weeks count (OMNI-226).
+    "sis/memorised.py",
     # Which discovered data sources a human approved, and the check that a
     # source's licence still reads as approved (OMNI-323). A loop able to edit
     # it could approve its own inputs. The approved list itself is

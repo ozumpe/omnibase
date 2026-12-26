@@ -17,6 +17,31 @@ release renames that heading to the new tag.
   appended to `runtime/llm_calls.jsonl`, credentials stripped, and uploaded to
   the run's private S3 folder. Before, a run kept only counts, cost and verdict,
   and a rejected candidate's code was lost.
+- OMNI-202 (L74): `sis/canary.py`, `sis/metrics.py`, `sis/paths.py` and
+  `sis/loadgen.py` are FORBIDDEN, like the judges that decide with them; a
+  test walks what all FORBIDDEN code imports.
+- OMNI-192: captures in the sensor trace are hash-chained. A past value that
+  is edited, deleted or reordered fails the read, naming the capture where the
+  chain breaks. An existing trace still reads; its next capture starts the
+  chain and seals what came before. After that, never capture into it with an
+  older release.
+- OMNI-216: a forecast is judged over all held-out weeks together. For
+  `ca_price_wholesale` a paired 95% interval must confirm the 10% margin over
+  persistence, else the verdict is `backtest_inconclusive` (neutral, but it
+  uses a holdout judgement), and a tail budget (at most 1% of weeks off by
+  more than 10%) replaces the 15% tolerance on every week. The same
+  inconclusive verdict applies to `ca_price_wholesale_dist`, which used to call
+  it a rejection. A retrain must beat the merged model at the same
+  confidence, an inconclusive one is tried again, and a merged model that is
+  itself inconclusive is only replaced by one that beats it. The worst miss is
+  recorded as `worst_miss` in the private episodic log only.
+- OMNI-226: a new `embedded_data` gate refuses a forecast that carries more
+  than 100 numbers in its literals (`proposer.embedded_numbers_max`). Each
+  cycle says how many held-out weeks are after the proposing model's training
+  cutoff (`proposer.training_cutoffs`); `proposer.memorised_weeks=refuse`
+  judges on those alone. For Claude Opus 5.6 that is 0 of 354 today, so the
+  default is `warn`. Docker tests check that neither a gate nor the workbench
+  can open a connection.
 
 ## v0.12.0 — 2026-12-25
 
