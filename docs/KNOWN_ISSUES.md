@@ -97,6 +97,7 @@ None open.
 ## Resolved (Low)
 
 - [OMNI-202] **L74** — `sis/canary.py` and `sis/metrics.py` were STRICT, though the FORBIDDEN `develop` judge takes its verdict from them, so a human approving an engine change could loosen it unawares; both are FORBIDDEN, with `sis/paths.py` (where the exam's files are) and `sis/loadgen.py` (which drives Serve canary inputs), and a test walks what every FORBIDDEN module imports
+- [OMNI-347] **L102** — the `[cycle]` line and the episodic log set a workbench proposal's output tokens, summed over every turn, against the limit of one call (`out 25155/16000 tokens`), a false overrun; both now give the number of turns and the last turn's tokens with its own limit
 - [OMNI-338] **L101** — the loop's validations drew their seed from the process's `random`, and `backtest.sample_seeds` promised fresh seeds without a test pinning it; `gauntlet.validation_seed` now draws each from `secrets`, every `Result` carries it, and the episodic log records it as `gauntlet_seed`
 - [OMNI-337] **L100** — `reset_serve_apps` in `tests/conftest.py` ignored failures to list or delete Serve applications, so a stale application could leak into the next module on the shared cluster; setup now fails with the application's name and the cause, and checks the cluster is empty before reuse
 - [OMNI-336] **L99** — `sis/scoring.py`'s `crps` subtracted adjacent samples before multiplying by the interval weight, overflowing to infinity on finite spans with a representable score (e.g. `[-1e308, 1e308]` at `1e308`); weighted spans now fall back to `weight * high - weight * low` only on overflow, preserving precision for nearby large values
@@ -503,3 +504,4 @@ None open.
 [OMNI-337]: https://olafzumpe.atlassian.net/browse/OMNI-337
 [OMNI-338]: https://olafzumpe.atlassian.net/browse/OMNI-338
 [OMNI-344]: https://olafzumpe.atlassian.net/browse/OMNI-344
+[OMNI-347]: https://olafzumpe.atlassian.net/browse/OMNI-347

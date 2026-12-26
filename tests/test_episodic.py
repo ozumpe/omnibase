@@ -242,6 +242,21 @@ def test_an_event_records_the_calls_token_counts() -> None:
     assert none.output_tokens is None and none.stop_reason is None
 
 
+def test_an_event_records_the_last_turn_beside_the_total(tmp_path) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-347 (L102): the total of a workbench proposal sat next to one call's limit.
+    usage = {"output_tokens": 25155, "output_limit": 16000, "turns": 5,
+             "last_output_tokens": 7100, "last_output_limit": 8000}
+    event = event_from_cycle_result({"status": "rolled_back", "usage": usage})
+    assert (event.output_tokens, event.output_limit) == (25155, 16000)
+    assert (event.turns, event.last_output_tokens, event.last_output_limit) == (5, 7100, 8000)
+    store = JsonlEpisodicStore(tmp_path / "ep.jsonl")
+    store.append(event)
+    assert [e.turns for e in store.events()] == [5]
+    one_call = event_from_cycle_result({"status": "rolled_back",
+                                        "usage": {"output_tokens": 7570, "output_limit": 8000}})
+    assert one_call.turns is None and one_call.last_output_tokens is None
+
+
 def test_a_rejection_records_the_baseline_it_was_judged_against(tmp_path) -> None:  # type: ignore[no-untyped-def]
     # OMNI-189: with candidate_sha, what a later run on a new box matches on.
     event = event_from_cycle_result({"status": "rolled_back", "candidate_sha": "c1",

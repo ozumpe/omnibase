@@ -17,6 +17,10 @@ release renames that heading to the new tag.
   appended to `runtime/llm_calls.jsonl`, credentials stripped, and uploaded to
   the run's private S3 folder. Before, a run kept only counts, cost and verdict,
   and a rejected candidate's code was lost.
+- OMNI-347 (L102): the `[cycle]` line no longer compares a workbench
+  proposal's output tokens over all turns with the limit of one call
+  (`out 25155/16000 tokens`). It prints the total, the number of turns and the
+  last turn against its own limit, and the episodic log records all three.
 - OMNI-202 (L74): `sis/canary.py`, `sis/metrics.py`, `sis/paths.py` and
   `sis/loadgen.py` are FORBIDDEN, like the judges that decide with them; a
   test walks what all FORBIDDEN code imports.
