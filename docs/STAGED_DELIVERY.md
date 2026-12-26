@@ -81,7 +81,7 @@ features' step counts are not used yet.
 | OMNI-48: move Serve green onto the worker | Built 2026-10-27; non-stub Serve refusal remains until a human lifts it |
 | OMNI-131: agent review | Built 2026-11-03: no feature PR without an approving review (below) |
 | OMNI-132: optional AI approval | Built 2026-12-10 behind `policy.feature_promotion`, `human` by default; develop only, never `main` |
-| OMNI-133: develop blue/green | Built 2026-11-03, off by default (`canary.develop_blue_green`); Class-1 contracts, `--loop` only |
+| OMNI-133: develop blue/green | Built 2026-11-03, off by default (`canary.develop_blue_green`); Class-1 contracts, `--loop` only; experimental, frozen until Phase E (OMNI-209) |
 | OMNI-134: dynamic feature size | Built 2026-12-10, off by default (`loop.feature_dynamic_size`) |
 | OMNI-142: holds per contract | Built 2026-12-10, off by default (`loop.hold_per_contract`) |
 
@@ -219,6 +219,9 @@ a second round; the rules are what is guaranteed. The reviewer uses
 the proposer's provider, and the proposer's model when the provider is the same.
 
 ## Develop blue/green (OMNI-133)
+
+**Experimental, frozen until omnitrack Phase E** (OMNI-209), together with the
+[Serve canary](SERVE_CANARY.md): the code and its tests stay, new work waits.
 
 `develop` is a running platform, not just a branch. With
 `canary.develop_blue_green` on, `main.py --loop` starts a

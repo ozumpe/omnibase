@@ -114,8 +114,8 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 
 | Key | Default | Env var | Tier | Meaning |
 |---|---|---|---|---|
-| `canary.backend` | unset | `SIS_CANARY` | strict | 'serve' judges the canary against real Ray Serve traffic; unset uses the legacy in-memory recording. One of `serve`, `legacy`. |
-| `canary.develop_blue_green` | `false` | `SIS_DEVELOP_BLUE_GREEN` | strict | In --loop mode, serve the head of develop as blue in a sandbox worker, deploy each observed merge as green and judge it on shadow traffic from the contract's oracle: a pass switches blue and green, a failure retires green, pages a human and opens a revert PR (OMNI-133). Class-1 contracts only. |
+| `canary.backend` | unset | `SIS_CANARY` | strict | Experimental, frozen until omnitrack Phase E (OMNI-209). 'serve' judges the canary against real Ray Serve traffic; unset uses the legacy in-memory recording. One of `serve`, `legacy`. |
+| `canary.develop_blue_green` | `false` | `SIS_DEVELOP_BLUE_GREEN` | strict | Experimental, frozen until omnitrack Phase E (OMNI-209). In --loop mode, serve the head of develop as blue in a sandbox worker, deploy each observed merge as green and judge it on shadow traffic from the contract's oracle: a pass switches blue and green, a failure retires green, pages a human and opens a revert PR (OMNI-133). Class-1 contracts only. |
 
 ### loop
 

@@ -13,6 +13,9 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-209: the Serve canary (`canary.backend=serve`) and develop blue/green
+  (`canary.develop_blue_green`) are marked experimental and frozen until
+  omnitrack Phase E. No code is removed and their tests keep running.
 - OMNI-348: the landing page shows every recorded run, not a hand-made export of
   November's: each idea and what stopped it, quiet runs, and the total cost. Its
   scoreboard separates weeks after the merge (live) from weeks before it. The

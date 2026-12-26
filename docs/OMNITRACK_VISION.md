@@ -206,8 +206,10 @@ comparison rather than single-output comparison.
 This is also where the **atomic actor swap** scoped out of
 [`SERVE_CANARY.md`](SERVE_CANARY.md) (and sketched in `DESIGN.md` §4: spin up the new
 version, shadow-run, swap the named-actor handle) comes home: E3 either *is* that design
-or must subsume it. Neither has a design doc yet — whoever schedules either piece first
-writes the one document, so drain/handoff machinery isn't built twice.
+or must subsume it. The Serve canary and develop blue/green are frozen as experimental
+until this phase (OMNI-209). Neither the swap nor E3 has a design doc yet — whoever
+schedules either piece first writes the one document, so drain/handoff machinery isn't
+built twice.
 
 ### E4 — Per-actor slots
 Registry entries, a deploy slot per modelled actor, an episodic partition per actor, and a
