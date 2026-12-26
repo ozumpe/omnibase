@@ -1217,7 +1217,8 @@ def test_the_options_say_everything_the_run_was_asked_for(
     cfgs = [_cfg(), _cfg(max_cycles=3, budget_usd=1.25, breaker_threshold=5,
                          proposer_provider="gemini", proposer_model="gemini-3-pro",
                          reviewer_provider="openai", reviewer_model="org/m:1",
-                         discovery=True, discovery_minutes=45, trigger="repeat")]
+                         discovery=True, discovery_minutes=45, trigger="repeat",
+                         parallel=2)]
     # Every setting but the id and the secret's name must survive the trip.
     default = _cfg()
     assert {f.name for f in dataclasses.fields(default)
@@ -1967,6 +1968,23 @@ def test_a_first_build_runs_without_the_model_error_trigger() -> None:
     assert "--loop-trigger model-error --loop-stop-when-idle true" in watched
     with pytest.raises(ValueError, match="trigger"):
         _cfg(trigger="always")
+
+
+def test_a_run_may_ask_for_several_candidates_at_once(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # OMNI-354. One is the default, and nothing about such a run changes: a
+    # release from before the flag would refuse it.
+    assert "parallel" not in sr.runner_script(_cfg())
+    assert "--parallel" not in sr.box_options(_cfg())
+    two = _cfg(parallel=2)
+    assert "--loop-parallel-candidates 2 2>&1" in sr.runner_script(two)
+    assert "--parallel=2" in sr.box_options(two)
+    for wrong in (0, 5):
+        with pytest.raises(ValueError, match="parallel"):
+            _cfg(parallel=wrong)
+    assert sr.main(["run", "--contract", "roman", "--parallel", "2", "--dry-run"]) == 0
+    assert "--loop-parallel-candidates 2" in capsys.readouterr().out
 
 
 def test_the_trigger_flag_reaches_the_box(capsys: pytest.CaptureFixture[str]) -> None:

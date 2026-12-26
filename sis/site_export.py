@@ -100,7 +100,7 @@ _GATE_SENTENCES: Mapping[str, str] = {
     "built": "Nothing left to improve: the merged version already passes every gate.",
 }
 # Each outcome's verdict, and its kind: pass | merge | close | reject |
-# neutral | check (no code was proposed) | error. The page colours and counts by kind.
+# neutral | check (no code was judged) | error. The page colours and counts by kind.
 _OUTCOMES: Mapping[str, tuple[str, str]] = {
     "verified_awaiting_human_merge": ("passed every gate", "pass"),
     "feature_step": ("step passed", "pass"),
@@ -113,6 +113,7 @@ _OUTCOMES: Mapping[str, tuple[str, str]] = {
     "no_gain": ("no improvement", "neutral"),
     "inconclusive": ("inconclusive", "neutral"),
     "error": ("failed to run", "error"),
+    "not_judged": ("not judged", "check"),
 }
 # The sentence of an outcome that no gate explains.
 _OUTCOME_SENTENCES: Mapping[str, str] = {
@@ -123,6 +124,8 @@ _OUTCOME_SENTENCES: Mapping[str, str] = {
     "agent_merged": ("Its own review approved it and every gate passed, so the agent "
                      "merged it into develop."),
     "human_declined": "A human read the pull request and closed it without merging.",
+    "not_judged": ("Several candidates were written at the same time, and the step ended "
+                   "before this one's turn."),
 }
 # An idea is a cycle that proposed code: everything but merges, checks and failures.
 _IDEA_KINDS = frozenset({"pass", "reject", "neutral"})

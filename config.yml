@@ -274,6 +274,12 @@ loop:
   # idles and polls every interval.
   # env: SIS_LOOP_STOP_WHEN_IDLE   flag: --loop-stop-when-idle
   soft_stop_when_idle: false
+  # How many candidates one step of a feature contract proposes at the same time
+  # (OMNI-212). They are judged one at a time, in the order they arrive, and the first
+  # to pass every gate gets the one PR. Fewer when the budget or the held-out judgements
+  # left do not cover that many. 1: one candidate per step.
+  # env: SIS_LOOP_PARALLEL_CANDIDATES   flag: --loop-parallel-candidates
+  forbidden_parallel_candidates: 1
   # What starts a cycle in --loop mode: 'repeat' runs the contract's canned proposal
   # every interval; 'model-error' runs one only when the predictor's scored error series
   # is in sustained breach of model_error.* (OMNI-197). The brakes, spend cap and

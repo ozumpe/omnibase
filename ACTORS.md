@@ -135,7 +135,9 @@ Ray form.**
   branches** in Git; opens PRs; moves a story to "Ready for Review" only after a
   clean commit/test. **Never commits to main.**
 - **Ray:** currently one named, detached SWE actor, created by bootstrap.
-  Per-task workers and SWE leads remain planned.
+  With `loop.parallel_candidates` above 1 a step also starts that many
+  short-lived `Proposer` actors, which only ask for a proposal; the SWE judges
+  them one at a time. Per-task workers and SWE leads remain planned.
 
 ### QA — verification
 - **Mandate:** verify that what was built matches the Jira stories and Confluence

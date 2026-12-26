@@ -524,6 +524,16 @@ SCHEMA: tuple[Key, ...] = (
         "model-error trigger, ends instead of polling for a breach that may be "
         "weeks away (OMNI-242). Off: the loop idles and polls every interval."),
 
+    # Forbidden, unlike the pacing above: it multiplies what a step may spend
+    # and how many held-out judgements it may use (OMNI-353).
+    Key("loop", "parallel_candidates", ConfigTier.FORBIDDEN, Kind.INT, 1,
+        "SIS_LOOP_PARALLEL_CANDIDATES",
+        "How many candidates one step of a feature contract proposes at the same "
+        "time (OMNI-212). They are judged one at a time, in the order they arrive, "
+        "and the first to pass every gate gets the one PR. Fewer when the budget or "
+        "the held-out judgements left do not cover that many. 1: one candidate per "
+        "step.", positive=True, maximum=4),
+
     # What starts a cycle in --loop mode (OMNI-197). Strict, unlike the pacing
     # above: the model-error trigger decides when LLM budget is spent.
     Key("loop", "trigger", ConfigTier.STRICT, Kind.STR, "repeat",
@@ -1177,6 +1187,7 @@ class LoopConfig:
     converged_after: int
     artifact_sync_every: int
     stop_when_idle: bool
+    parallel_candidates: int
     trigger: str
 
 

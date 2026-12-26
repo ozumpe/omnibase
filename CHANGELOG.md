@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-212 (OMNI-351 to 354): a step of a feature contract can ask for several
+  proposals at the same time (`loop.parallel_candidates`, at most 4; the AWS
+  run's `--parallel`). They are judged one at a time in the order they arrive,
+  the first to pass gets the one PR, and the rest stop and are recorded as
+  `not_judged`. Each has its own reservation under the same spend cap. Off by
+  default: with 1, a step works as before.
 - OMNI-209: the Serve canary (`canary.backend=serve`) and develop blue/green
   (`canary.develop_blue_green`) are marked experimental and frozen until
   omnitrack Phase E. No code is removed and their tests keep running.

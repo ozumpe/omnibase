@@ -133,6 +133,8 @@ class RunConfig:
     discovery_minutes: int = DEFAULT_DISCOVERY_MINUTES
     # What starts a cycle (TRIGGERS).
     trigger: str = "model-error"
+    # Candidates one step proposes at the same time (OMNI-354).
+    parallel: int = 1
 
     @property
     def providers(self) -> tuple[str, ...]:
@@ -157,6 +159,8 @@ class RunConfig:
             raise ValueError("discovery_minutes must be between 5 and 120")
         if self.trigger not in TRIGGERS:
             raise ValueError(f"trigger {self.trigger!r} is not one of {', '.join(TRIGGERS)}")
+        if not 1 <= self.parallel <= 4:
+            raise ValueError("parallel must be between 1 and 4")
         if not 1 <= self.max_cycles <= 100:
             raise ValueError("max_cycles must be between 1 and 100")
         if not 0 < self.budget_usd <= 10:
@@ -634,6 +638,8 @@ def runner_script(cfg: RunConfig) -> str:
         # The loop builds until a step passes every gate (its PR then holds
         # the run), the breaker trips or the max cycles run out.
         flags += " --loop-trigger repeat"
+    if cfg.parallel > 1:
+        flags += f" --loop-parallel-candidates {cfg.parallel}"
     start, end = start_marker(cfg.run_id), exit_marker(cfg.run_id)
     fetch = (private_fixture_lines(cfg.contract, end) + history_lines(end)
              + trace_lines(cfg.run_id, cfg.contract))
@@ -798,6 +804,7 @@ def box_options(cfg: RunConfig) -> str:
         ("--reviewer-provider", cfg.reviewer_provider, None),
         ("--reviewer-model", cfg.reviewer_model, None),
         ("--trigger", cfg.trigger, "model-error"),
+        ("--parallel", cfg.parallel, 1),
         ("--discovery-minutes", cfg.discovery_minutes, DEFAULT_DISCOVERY_MINUTES)]
     given += [(flag, value) for flag, value, default in optional if value != default]
     flags = [f"{flag}={value}" for flag, value in given]
@@ -1467,6 +1474,9 @@ def add_run_options(run: argparse.ArgumentParser) -> None:
                      help="what starts a cycle on the box: model-error (a merged model's "
                           "sustained error, OMNI-242) or repeat (build a contract that has "
                           "nothing merged yet)")
+    run.add_argument("--parallel", type=int, default=1,
+                     help="candidates one step proposes at the same time, 1 to 4 (OMNI-212); "
+                          "fewer when the budget or the held-out judgements left are short")
     run.add_argument("--discovery-minutes", type=int, default=DEFAULT_DISCOVERY_MINUTES,
                      help="with --discovery: its whole time after the loop (5 to 120)")
 
@@ -1479,7 +1489,8 @@ def run_config(args: argparse.Namespace, run_id: str) -> RunConfig:
                      proposer_model=args.proposer_model,
                      reviewer_provider=args.reviewer_provider,
                      reviewer_model=args.reviewer_model, discovery=args.discovery,
-                     discovery_minutes=args.discovery_minutes, trigger=args.trigger)
+                     discovery_minutes=args.discovery_minutes, trigger=args.trigger,
+                     parallel=args.parallel)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

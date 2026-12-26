@@ -60,7 +60,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, canary, metrics, load generator and paths, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, pretest, memorised, scenarios, prediction error, scoring, holdout budget, futility stop, brakes, workbench, contract author, site export, `specs/`, cost, LLM boundary and log, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pins, and the policy itself.
+  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, canary, metrics, load generator and paths, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, pretest, memorised, scenarios, prediction error, scoring, holdout budget, futility stop, brakes, parallel plan, workbench, contract author, site export, `specs/`, cost, LLM boundary and log, config, settings, adapters, Serve's replica code, `Dockerfile.gauntlet` and its pins, and the policy itself.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.
@@ -69,7 +69,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **Brakes:** hard spend cap, cost per accepted improvement, circuit breaker.
   - Their logic is FORBIDDEN (`sis/brakes.py`); the CEO actor holding their state is STRICT; only a human sets `brakes.*`.
   - State fails closed; spend is reserved before it is spent; an older snapshot never replaces a newer one; an exception in a cycle is a charged outcome.
-  - One loop per box (`runtime/loop.lock`). A trip pages a human through SNS.
+  - One loop per box (`runtime/loop.lock`). A step may propose several candidates at once, judged one at a time (`loop.parallel_candidates`, off by default, OMNI-212). A trip pages a human through SNS.
   - N retrains in a row without a cut in error stop retraining and page "likely missing input" (`sis/futility.py`) until a new input or `sis.admin reset-futility`.
 - **Secrets** live in `secrets.local.yml` (gitignored) or AWS Secrets Manager. Never commit tokens.
 

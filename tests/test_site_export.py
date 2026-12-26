@@ -203,6 +203,14 @@ def test_checks_that_repeat_become_one_row() -> None:
                                                        ("reject", 1)]
 
 
+def test_a_candidate_never_judged_is_shown_with_what_it_cost() -> None:
+    # Review of PR 348: hidden, its cost was in the run's total but in no row.
+    rows = tried([
+        {"outcome": "verified_awaiting_human_merge", "ts": "2027-01-01", "cost_usd": 0.7},
+        {"outcome": "not_judged", "ts": "2027-01-01", "cost_usd": 0.4}])
+    assert [(r["kind"], r["cost_usd"]) for r in rows] == [("pass", 0.7), ("check", 0.4)]
+
+
 def test_the_committed_page_data_is_public() -> None:
     data = json.loads(SITE_DATA.read_text(encoding="utf-8"))
     check_public(data)

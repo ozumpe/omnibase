@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import logging
+import math
 import sys
 import traceback
 from collections.abc import Mapping
@@ -34,6 +35,7 @@ from sis import (
     holdout,
     llm,
     memorised,
+    parallel,
     promotion,
     review,
     verdict,
@@ -43,6 +45,7 @@ from sis import feature as feature_mod
 from sis.brakes import ceo_config_from_env, ensure_brake_persistence, unreadable_brake_state
 from sis.contract import REGISTERED_CONTRACTS, FeatureContract, default_contract
 from sis.ports import Severity
+from sis.proposer import Proposal
 from sis.roles import (
     CEO,
     CTO,
@@ -51,6 +54,7 @@ from sis.roles import (
     SWE,
     Designer,
     DevOps,
+    Proposer,
 )
 from sis.self_model import get_self_model
 from sis.settings import cached_settings, space_keys
@@ -198,6 +202,34 @@ def reserved_usd(spec: Any, estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float
         return one_shot
     return max(one_shot, workbench_estimate_usd(
         float(config.get("proposer.workbench_spend_usd")), reviewer))
+
+
+def parallel_slots(spec: Any, wanted: int, *, available_usd: float,
+                   judgements_left: int | None,
+                   estimate_usd: float = DEFAULT_ESTIMATE_USD) -> parallel.Slots | None:
+    """The proposals one step on *spec* asks for at once, or None for one (OMNI-353).
+
+    Reads the configuration for what a proposal and the review may cost. A
+    workbench proposal can do with less than ``proposer.workbench_spend_usd``,
+    down to half of it; a one-shot proposal's worst case is fixed by its output
+    limit. Only a feature contract: a speed contract is timed against the
+    source it starts from, one step on another.
+    """
+    if wanted < 2 or not isinstance(spec, FeatureContract):
+        return None
+    try:
+        reviewer = llm.configured_model(role="reviewer")
+        review_usd = workbench_estimate_usd(0.0, reviewer)
+    except (cost.UnpricedModel, ValueError):
+        return None  # run_cycle refuses it before any spend (L25)
+    backend, runs = str(config.get("proposer.backend")), int(config.get("proposer.workbench_runs"))
+    if workbench.applies(spec, backend, runs):
+        proposal_usd = float(config.get("proposer.workbench_spend_usd"))
+        least_usd = proposal_usd / 2
+    else:
+        proposal_usd = least_usd = proposal_estimate_usd(estimate_usd) - review_usd
+    return parallel.plan(wanted, available_usd=available_usd, judgements_left=judgements_left,
+                         proposal_usd=proposal_usd, least_usd=least_usd, review_usd=review_usd)
 
 
 def planned_estimate_usd(handles: dict[str, Any], contract_name: str | None = None,
@@ -1028,6 +1060,8 @@ def cycle_summary(result: Mapping[str, Any]) -> str:
     held = result.get("holdout")
     if isinstance(held, Mapping) and status != holdout.HOLDOUT_SPENT:
         money.append(f"holdout {held.get('remaining')} of {held.get('limit')} left")
+    if result.get("candidates"):
+        money.append(parallel.describe(result["candidates"]))
     return f"[cycle] {status}: {detail}" + (f" ({'; '.join(money)})" if money else "")
 
 
@@ -1226,7 +1260,7 @@ def run_cycle(
     if (standing := memorised.standing(named_spec, rule)) is not None:
         print(f"[sis] {standing}", file=sys.stderr)
     uses_workbench = workbench.applies(named_spec, backend, runs)
-    estimate_usd = reserved_usd(named_spec, estimate_usd)
+    asked_usd, estimate_usd = estimate_usd, reserved_usd(named_spec, estimate_usd)
     ceo, pm, cto, designer, swe, qa, devops = (
         handles["CEO"], handles["PM"], handles["CTO"],
         handles["Designer"], handles["SWE"], handles["QA"], handles["DevOps"],
@@ -1247,8 +1281,20 @@ def run_cycle(
     # "precharged" is the part of cost_usd the CEO has already counted: the
     # cut-off call before a retry (OMNI-219). "reserved" is what the CEO holds
     # for the call in flight, charged if the SWE's process dies during it.
+    # When the step works on several candidates (OMNI-353), "slots" gives the
+    # reservations an outcome replaces for what it cost, and "open" holds those
+    # not replaced yet. None: an outcome replaces them all.
     seen: dict[str, Any] = {"cost_usd": 0.0, "charged": False, "precharged": 0.0,
-                            "reserved": estimate_usd}
+                            "reserved": estimate_usd, "slots": None, "open": {}}
+
+    def _slots() -> dict[str, Any]:
+        return {} if seen["slots"] is None else {"slots": seen["slots"](_unreported())}
+
+    def _replaced(named: Mapping[str, Any]) -> None:
+        """The CEO has the outcome: what it replaced is no longer open."""
+        for name in named.get("slots", list(seen["open"])):
+            seen["open"].pop(name, None)
+        seen["charged"] = True
 
     def _unreported() -> float:
         """What the cycle cost that the CEO has not counted yet."""
@@ -1257,14 +1303,17 @@ def run_cycle(
     def _outcome(*, success: bool, gate: str | None = None,
                  halt: str | None = None) -> str | None:
         """Tell the CEO how the cycle ended and what it cost. Once per cycle."""
+        named = _slots()
         trip: str | None = ray.get(ceo.report_outcome.remote(
-            success=success, cost_usd=_unreported(), reject_gate=gate, halt=halt))
-        seen["charged"] = True
+            success=success, cost_usd=_unreported(), reject_gate=gate, halt=halt, **named))
+        _replaced(named)
         return trip
 
     def _neutral() -> str | None:
-        trip: str | None = ray.get(ceo.record_neutral.remote(cost_usd=_unreported()))
-        seen["charged"] = True
+        named = _slots()
+        trip: str | None = ray.get(ceo.record_neutral.remote(
+            cost_usd=_unreported(), **named))
+        _replaced(named)
         return trip
 
     def _file_bug(summary: str) -> str | None:
@@ -1319,6 +1368,9 @@ def run_cycle(
         # What the cycle cost and where spend stands, on every result — the
         # console line (cycle_summary, OMNI-123) reports both for every exit.
         res.setdefault("cost_usd", cost)
+        # Which candidate of which step, when it worked on several (OMNI-353).
+        res.setdefault("step_id", seen.get("step_id"))
+        res.setdefault("slot", seen.get("slot"))
         res.setdefault("economics", ray.get(ceo.economics.remote()))
         # A PR this cycle opened and did not verify is closed (OMNI-70).
         if (closed := close_unverified_pr(ws, res)) is not None:
@@ -1329,8 +1381,10 @@ def run_cycle(
             event = episodic.event_from_cycle_result(
                 res, cost_usd=cost, proposer=proposer, model=res["model"])
             if budget is not None and event.holdout_digest == budget.digest:
-                # Reported with the outcome: where the budget stands after it.
-                res.setdefault("holdout", budget.after(event).as_dict())
+                # Reported with the outcome: where the budget stands after it,
+                # which is where the step's next candidate finds it.
+                held["budget"] = standing = budget.after(event)
+                res.setdefault("holdout", standing.as_dict())
             store.append(event)
         except Exception:  # noqa: BLE001
             pass
@@ -1413,7 +1467,32 @@ def run_cycle(
                      f"holdout budget spent: {budget.contract}", holdout.refusal(budget))
                 return _record({"status": holdout.HOLDOUT_SPENT,
                                 "holdout": budget.as_dict()})
-        if not ray.get(ceo.approve_budget.remote(estimate_usd)):
+        # Several candidates at once (OMNI-353), when asked for and affordable.
+        # A feature with a committed step is finished or revised: one candidate.
+        slots: parallel.Slots | None = None
+        if ((wanted := int(config.get("loop.parallel_candidates"))) > 1
+                and isinstance(named_spec, FeatureContract)
+                and not (ray.get(sm.feature.remote(named_spec.name)) or {}).get("steps")):
+            state = ray.get(ceo.state_snapshot.remote())
+            slots = parallel_slots(
+                named_spec, wanted, estimate_usd=asked_usd,
+                available_usd=(float(ray.get(ceo.economics.remote())["budget_usd"])
+                               - float(state["spent_usd"]) - float(state["reserved_usd"])),
+                judgements_left=budget.remaining if budget is not None else None)
+            if slots is None or slots.width < wanted:
+                print(f"[sis] {wanted} candidates at once asked for, "
+                      f"{slots.width if slots else 1} fit what is left of the spend cap and "
+                      "the holdout budget", file=sys.stderr)
+        if slots is not None:
+            approved = ray.get(ceo.reserve_slots.remote(slots.reservations()))
+            if not approved and ray.get(ceo.breaker_open.remote()):
+                # Settling a step that never reported opened it.
+                why = ray.get(ceo.state_snapshot.remote())["trip_reason"]
+                return _record({"status": "circuit_breaker_open",
+                                "breaker_bug_id": _breaker_alarm(why)})
+        else:
+            approved = ray.get(ceo.approve_budget.remote(estimate_usd))
+        if not approved:
             econ = ray.get(ceo.economics.remote())
             page(ws, store, Severity.CRITICAL, "spend cap reached: cycle refused",
                  f"A cycle estimated at ${estimate_usd:.2f} would exceed the budget: "
@@ -1423,7 +1502,8 @@ def run_cycle(
         # Reserved and saved before anything is spent (OMNI-157, H12): if this
         # process dies, or a later save fails, a restart still counts the cycle.
         # If the reservation cannot be saved, nothing is spent at all.
-        ray.get(ceo.reserve.remote(estimate_usd))
+        if slots is None:
+            ray.get(ceo.reserve.remote(estimate_usd))
         if (unsaved := _persist_brakes()) is not None:
             bug_id = _stop_unpersisted(unsaved)
             return _record({"status": "circuit_breaker_open", "breaker_bug_id": bug_id,
@@ -1468,6 +1548,17 @@ def run_cycle(
         # What earlier runs rejected, from this box's log and the logs fetched
         # from earlier boxes: a new box must not pay to judge it again (OMNI-189).
         earlier = _earlier_rejections(store)
+        if slots is not None:
+            asked = ray.get(swe.question.remote(story_id, contract_name, earlier=earlier,
+                                                retrain=retrain))
+            if asked is not None and "ask" in asked:
+                return _several(slots, asked["ask"], plan, earlier)
+            if asked is not None:
+                _implemented(asked["done"])
+                return _conclude(asked["done"], plan)
+            # One candidate after all (a branch left by an earlier run holds a
+            # step already): what is reserved covers it, and its outcome
+            # replaces all of it.
         pending = swe.implement.remote(story_id, contract_name, earlier=earlier,
                                       retrain=retrain)
         # From here the SWE may pay for a proposal. Its step reports the cost
@@ -1476,14 +1567,8 @@ def run_cycle(
         seen["implementing"] = True
         impl = ray.get(pending)
         seen["implementing"] = False
-        cost_usd = float(impl.get("cost_usd", 0.0))
-        known_contract["name"] = impl.get("contract", contract_name)
-        called["model"] = impl.get("model")
-        called["usage"] = impl.get("usage")
-        called["gauntlet_seed"] = impl.get("gauntlet_seed")
-        called["worst_miss"] = impl.get("worst_miss")
-        seen.update(cost_usd=cost_usd, pr_id=impl.get("pr_id"),
-                    candidate_sha=impl.get("candidate_sha"), proposed=bool(impl.get("proposed")))
+        _implemented(impl)
+        cost_usd = float(seen["cost_usd"])
 
         # A proposal cut off at its output limit is retried once, at a larger
         # one (OMNI-219, Olaf's option B). The cut-off call is charged and the
@@ -1547,7 +1632,140 @@ def run_cycle(
                     # neutral statuses are read from; its usage shows the larger limit.
                     if impl.get("cut_off"):
                         halt = cut_off_twice(first_limit, retry_limit)
+        return _conclude(impl, plan, halt)
 
+    def _implemented(impl: Mapping[str, Any]) -> None:
+        """Take over what the SWE's step reports: its cost, model and candidate."""
+        known_contract["name"] = impl.get("contract", contract_name)
+        called["model"] = impl.get("model")
+        called["usage"] = impl.get("usage")
+        called["gauntlet_seed"] = impl.get("gauntlet_seed")
+        called["worst_miss"] = impl.get("worst_miss")
+        seen.update(cost_usd=float(impl.get("cost_usd", 0.0)), pr_id=impl.get("pr_id"),
+                    candidate_sha=impl.get("candidate_sha"), proposed=bool(impl.get("proposed")))
+
+    def _several(slots: parallel.Slots, ask: Mapping[str, Any], plan: Mapping[str, Any],
+                 earlier: list[dict[str, Any]]) -> dict[str, Any]:
+        """One step with several proposals at once, judged one at a time (OMNI-353).
+
+        Every proposal is made by a process of its own. They are judged here in
+        the order they arrive, so no two gates ever overlap, and the step ends
+        at the first that passes: the others stop before their next model call
+        and are recorded as not judged, at what they cost. The returned result
+        is the one that stands for the step, with every candidate listed.
+
+        An error of the step itself, not of a candidate, leaves here as one
+        outcome of its own: it is charged what is still reserved, since what
+        the proposals still running spent is unknown, and carries nothing of
+        the candidate reported last.
+        """
+        step_id = episodic.EpisodicEvent.new_cycle_id()
+        story_id = str(plan["feature_story_id"])
+        seen.update(step_id=step_id, open=slots.reservations())
+        proposers: Any = Proposer  # Ray's decorator adds .options()
+        workers: dict[int, Any] = {}
+        results: list[dict[str, Any]] = []
+
+        def _take(number: int, ref: Any) -> Proposal:
+            """The proposal of *number*; one whose process died costs its reservation."""
+            try:
+                made: Proposal = ray.get(ref)
+            except ray.exceptions.RayError as exc:
+                made = Proposal(None, slots.proposal_usd, failure="error",
+                                reason=episodic.error_reason(exc, "the proposer's process ended"))
+            seen.update(slot=number, charged=False,
+                        slots=lambda cost: slots.replaced_by(
+                            number, cost_usd=cost, proposal_usd=made.cost_usd),
+                        cost_usd=made.cost_usd, precharged=0.0,
+                        # What a judge that dies is charged: a review may have run.
+                        reserved=made.cost_usd + slots.review_usd,
+                        pr_id=None, canary_version=None, candidate_sha=made.sha,
+                        proposed=made.answered)
+            called.update(model=made.model, usage=made.usage, gauntlet_seed=None,
+                          worst_miss=None)
+            return made
+
+        def _keep(result: dict[str, Any]) -> None:
+            results.append(result)
+            print(f"[sis] candidate {seen['slot']} of {slots.width}: {cycle_summary(result)}",
+                  flush=True)
+
+        try:
+            print(f"[sis] step {step_id}: {slots.width} proposals at once, at most "
+                  f"${slots.proposal_usd:.2f} each", flush=True)
+            for n in range(1, slots.width + 1):
+                workers[n] = proposers.options(max_concurrency=2).remote()
+            pending = {worker.propose.remote(ask, number=n, spend_usd=slots.proposal_usd): n
+                       for n, worker in workers.items()}
+            if named_spec is not None and named_spec.slo is not None:
+                # Its gate measures time, so nothing else may run beside it.
+                ray.wait(list(pending), num_returns=len(pending))
+            stops: list[str | None] = []   # the limit each cut-off proposal met
+            while pending:
+                (ref,), _ = ray.wait(list(pending), num_returns=1)
+                number = pending.pop(ref)
+                made = _take(number, ref)
+                if made.failure == "cut_off":
+                    stops.append(made.limit)
+                try:
+                    judging = swe.implement.remote(
+                        story_id, contract_name, earlier=earlier, retrain=retrain,
+                        proposal=made, rivals=[workers[n] for n in pending.values()])
+                    seen["implementing"] = True
+                    impl = ray.get(judging)
+                    seen["implementing"] = False
+                    _implemented(impl)
+                    result = _conclude(impl, plan, (
+                        parallel.all_cut_off(
+                            slots, stops, (made.usage or {}).get("output_limit"))
+                        if len(stops) == slots.width else None))
+                except Exception as exc:  # noqa: BLE001 - an outcome, as for one candidate
+                    result = _failed(exc)
+                    seen["implementing"] = False
+                result["not_proposed"] = made.candidate is None
+                _keep(result)
+                spent_out = held["budget"] is not None and held["budget"].exhausted
+                if parallel.ends_step(result) or seen.get("unpersisted") or spent_out:
+                    break
+            for number in pending.values():
+                workers[number].stop.remote()
+            for ref, number in pending.items():
+                made = _take(number, ref)
+                trip = _neutral()
+                _keep(_record({"status": episodic.NOT_JUDGED,
+                               "spec_id": str(plan["spec_id"]), "story_id": story_id,
+                               "candidate_sha": made.sha,
+                               "breaker_bug_id": _breaker_alarm(trip)}, made.cost_usd))
+            # The step is over and settled: only now are the brakes evaluated.
+            trip = ray.get(ceo.record_neutral.remote(slots=[parallel.REVIEW, parallel.STEP]))
+        except Exception:
+            left = math.fsum(seen["open"].values())
+            seen.update(slot=None, slots=None, charged=False, implementing=False,
+                        cost_usd=left, precharged=0.0, pr_id=None, canary_version=None,
+                        candidate_sha=None, proposed=any(r.get("proposed") for r in results))
+            called.update(model=None, usage=None, gauntlet_seed=None, worst_miss=None)
+            raise
+        finally:
+            for worker in workers.values():
+                ray.kill(worker)
+        final = results[parallel.stands_for(results)]
+        if (alarm := _breaker_alarm(trip)) is not None:
+            final["breaker_bug_id"] = alarm
+        if not seen.get("unpersisted") and (unsaved := _persist_brakes()) is not None:
+            final["breaker_bug_id"] = _stop_unpersisted(unsaved)
+            final["brakes_unpersisted"] = str(unsaved)
+        final["proposed"] = any(r.get("proposed") for r in results)
+        final["economics"] = ray.get(ceo.economics.remote())
+        final["holdout"] = held["budget"].as_dict() if held["budget"] is not None else None
+        final["candidates"] = [{"slot": r["slot"], "status": r["status"],
+                                "cost_usd": r["cost_usd"]} for r in results]
+        return final
+
+    def _conclude(impl: dict[str, Any], plan: Mapping[str, Any],
+                  halt: str | None = None) -> dict[str, Any]:
+        """Verify what the SWE's step produced, and record how it ended."""
+        spec_id, story_id = str(plan["spec_id"]), str(plan["feature_story_id"])
+        cost_usd = float(seen["cost_usd"])
         # A "no change" outcome — the candidate is identical to the current baseline
         # — is not a failure: the loop correctly found nothing to improve. Record
         # the spend, but don't file a bug or count it against the circuit breaker

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import hashlib
+import math
 import pathlib
 import sys
 import uuid
@@ -35,7 +36,6 @@ from sis import (
     policy,
     promotion,
     proposer,
-    workbench,
 )
 from sis import feature as feature_mod
 from sis import review as review_mod
@@ -224,8 +224,10 @@ class CEO(Role):
         self._paused: str | None = None
         # What the cycle in flight may spend, reserved before it spends anything
         # and persisted with the rest (OMNI-157, H12). Its outcome replaces it
-        # with what it really cost.
-        self._reserved = 0.0
+        # with what it really cost. A step that works on several candidates
+        # holds one entry for each and one for the review (OMNI-351); the saved
+        # ``reserved_usd`` is their sum, so a restart counts them all.
+        self._held: dict[str, float] = {}
         # Counts every change to the state below, in the order this actor made
         # them (its methods run one at a time). The store never replaces a
         # saved state with an older one of the same lineage (OMNI-158, H13):
@@ -250,8 +252,21 @@ class CEO(Role):
             self._paused = state.get("paused")
             self._version = int(state.get("version", 0))
             self._lineage = str(state.get("lineage") or self._lineage)
-            self._reserved = float(state.get("reserved_usd", 0.0))
+            reserved = float(state.get("reserved_usd", 0.0))
+            if reserved or state.get("unsettled"):
+                self._held = {"saved": reserved}
             self._settle_unknown_outcome()
+
+    @property
+    def _reserved(self) -> float:
+        return math.fsum(self._held.values())
+
+    def _release(self, slots: Sequence[str] | None) -> None:
+        """Drop the reservations named, or all of them: an outcome replaces them."""
+        if slots is None:
+            self._held = {}
+        else:
+            self._held = {k: v for k, v in self._held.items() if k not in slots}
 
     def _settle_unknown_outcome(self) -> None:
         """Count a reservation whose cycle never reported an outcome (OMNI-157).
@@ -262,10 +277,17 @@ class CEO(Role):
         spent up to what was reserved, and, its result unknown too, as a
         failure. Either can trip a brake, as a reported outcome would.
         """
+        if not self._held:
+            return
         if not self._reserved:
+            # Every outcome of a step was reported, but not its end, where its
+            # brakes are evaluated (OMNI-353): nothing to charge, only that.
+            self._release(None)
+            self._version += 1
+            self._evaluate_brakes()
             return
         self._spent += self._reserved
-        self._reserved = 0.0
+        self._release(None)
         self._consecutive_failures = brakes.streak_after(
             self._consecutive_failures, success=False, reject_gate=None,
             slo_failure_weight=self._slo_failure_weight)
@@ -293,8 +315,27 @@ class CEO(Role):
         the reservation as spent rather than forgetting the cycle. One still
         outstanding is a cycle that never reported: it is settled first."""
         self._settle_unknown_outcome()
-        self._reserved = float(estimate_usd)
+        self._held = {"cycle": float(estimate_usd)}
         self._version += 1
+
+    def reserve_slots(self, slots: Mapping[str, float]) -> bool:
+        """Reserve every entry of *slots* for one step, or none of them (OMNI-351).
+
+        The check against the hard cap and the reservation are one call, so
+        nothing can be approved between them. Each outcome then names the
+        entries it replaces; the brakes are evaluated once none is left. False
+        when the breaker is open, or opens on settling a step that never
+        reported, or when the sum does not fit the cap.
+        """
+        total = math.fsum(slots.values())
+        if not self.approve_budget(total):
+            return False
+        self._settle_unknown_outcome()
+        if self._tripped:
+            return False
+        self._held = {name: float(usd) for name, usd in slots.items()}
+        self._version += 1
+        return True
 
     def reserve_retry(self, spent_usd: float, estimate_usd: float) -> bool:
         """Charge what the cycle has spent so far and reserve its one retry.
@@ -316,7 +357,7 @@ class CEO(Role):
                                          budget=self._budget, retry=True))
             return False
         self._spent += spent_usd
-        self._reserved = float(estimate_usd)
+        self._held = {"cycle": float(estimate_usd)}
         self._version += 1
         ray.get(self._ws.emit.remote("budget.approved", estimate=estimate_usd,
                                      spent=self._spent, budget=self._budget, retry=True))
@@ -329,7 +370,7 @@ class CEO(Role):
 
         Used when the brake state cannot be persisted (OMNI-157, H12): a loop
         that cannot record its spend must not go on spending."""
-        self._reserved = 0.0
+        self._release(None)
         self._version += 1
         if self._tripped:
             return None
@@ -340,7 +381,7 @@ class CEO(Role):
 
     def report_outcome(
         self, *, success: bool, cost_usd: float = 0.0, reject_gate: str | None = None,
-        halt: str | None = None,
+        halt: str | None = None, slots: Sequence[str] | None = None,
     ) -> str | None:
         """Record real spend + outcome, then evaluate all three brakes.
 
@@ -356,9 +397,12 @@ class CEO(Role):
         *halt* opens the breaker after the outcome is counted, with that
         reason rather than a brake's: a proposal cut off again on its retry
         (OMNI-219) needs a person to raise the limit, and the page says so.
+
+        *slots* names the reservations this outcome replaces, for one candidate
+        of several (OMNI-351); None replaces them all.
         """
         self._spent += cost_usd
-        self._reserved = 0.0   # what the cycle really cost replaces its reservation
+        self._release(slots)   # what it really cost replaces its reservation
         self._version += 1
         self._consecutive_failures = brakes.streak_after(
             self._consecutive_failures, success=success, reject_gate=reject_gate,
@@ -372,7 +416,8 @@ class CEO(Role):
             return halt
         return self._evaluate_brakes()
 
-    def record_neutral(self, *, cost_usd: float = 0.0) -> str | None:
+    def record_neutral(self, *, cost_usd: float = 0.0,
+                       slots: Sequence[str] | None = None) -> str | None:
         """Record a neutral cycle — nothing to improve (a no-op), or a benchmark
         that saw the candidate as faster but could not prove it (OMNI-41).
 
@@ -381,15 +426,23 @@ class CEO(Role):
         never trip the consecutive-failure breaker. Spend is still recorded, so
         the hard spend cap and the cost-per-accepted SLO still apply: many
         paid-for no-op cycles that accept nothing are exactly what the SLO
-        catches. Returns the brake reason on a fresh trip, else None.
+        catches. Returns the brake reason on a fresh trip, else None. *slots*
+        as for :meth:`report_outcome`.
         """
         self._spent += cost_usd
-        self._reserved = 0.0
+        self._release(slots)
         self._version += 1
         return self._evaluate_brakes()
 
     def _evaluate_brakes(self) -> str | None:
-        """Evaluate all three brakes against current state; trip once."""
+        """Evaluate all three brakes against current state; trip once.
+
+        Not while another candidate of the same step is still reserved
+        (OMNI-351): its proposal is already paid for, and the reservation
+        bounds what the step can cost.
+        """
+        if self._held:
+            return None
         reason = brakes.evaluate_brakes(
             spent=self._spent,
             budget=self._budget,
@@ -434,6 +487,9 @@ class CEO(Role):
             "trip_reason": self._trip_reason,
             "paused": self._paused,
             "reserved_usd": self._reserved,
+            # A step with every outcome reported but not its end: its brakes
+            # are still to be evaluated (OMNI-353).
+            **({"unsettled": True} if self._held and not self._reserved else {}),
             "version": self._version,
             "lineage": self._lineage,
         }
@@ -617,6 +673,58 @@ class CTO(Role):
 # --------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class _Start:
+    """What one step starts from, before anything is proposed (OMNI-352)."""
+
+    spec: contract.Contract
+    sizing: feature_mod.Sizing
+    feature: dict[str, Any] | None
+    plan: dict[str, Any]
+    current_source: str
+    judged_against: str      # the source the candidate is compared with
+    baseline: float          # its latency; 0.0 for a feature, which has none
+    revising: bool           # answering a review's findings
+    retrain: bool            # must also beat the merged model
+
+    @property
+    def building(self) -> bool:
+        return isinstance(self.spec, contract.FeatureContract)
+
+    @property
+    def baseline_sha(self) -> str:
+        return _sha(self.judged_against)
+
+    @property
+    def question(self) -> dict[str, Any]:
+        """The arguments of :func:`sis.proposer.attempt`."""
+        return {"current_source": self.current_source, "baseline_latency": self.baseline,
+                "contract": self.spec,
+                "history": tuple(self.feature["attempts"]) if self.feature else (),
+                "findings": (feature_mod.review_state(self.feature)["findings"]
+                             if self.revising else ())}
+
+
+@ray.remote
+class Proposer:
+    """One of several proposals made at the same time for one step (OMNI-353).
+
+    A process of its own, because :mod:`sis.proposer` keeps its running cost in
+    the module and a second proposal in it would mix with the first. Created
+    with ``max_concurrency=2``, so :meth:`stop` is heard while :meth:`propose`
+    runs. It
+    only asks the model and runs the workbench: no gate, no artifact.
+    """
+
+    def propose(self, question: Mapping[str, Any], *, number: int,
+                spend_usd: float | None) -> proposer.Proposal:
+        return proposer.attempt(**question, number=number, spend_usd=spend_usd)
+
+    def stop(self) -> None:
+        """No further model call: another candidate of the step passed first."""
+        proposer.stop()
+
+
 @ray.remote
 class SWE(Role):
     """Implementation: proposes a validated change on a feature branch + PR."""
@@ -678,8 +786,14 @@ class SWE(Role):
         output_limit: int | None = None,
         earlier: Sequence[Mapping[str, Any]] = (),
         retrain: bool = False,
+        proposal: proposer.Proposal | None = None,
+        rivals: Sequence[Any] = (),
     ) -> dict[str, Any]:
         """One step of the story: propose, judge, commit, and open the PR when due.
+
+        *proposal* is one a :class:`Proposer` made already (OMNI-353), judged
+        here instead of asking for one. *rivals* are the step's other proposers,
+        told to stop as soon as this candidate passes the gauntlet.
 
         *output_limit* overrides ``proposer.output_limit`` for this step's
         proposal: the driver's one retry of a cut-off proposal (OMNI-219).
@@ -700,14 +814,15 @@ class SWE(Role):
         before any proposal still raises; the driver records that one too.
         """
         paid: dict[str, Any] = {}
-        proposer.reset_last_usage()  # a step that asks for no proposal reports none
         try:
             result = self._implement(story_id, contract_name, paid, output_limit, earlier,
-                                     retrain)
+                                     retrain, proposal, rivals)
         except Exception as exc:  # noqa: BLE001 - reported with its cost, never lost
             if not paid:
                 raise
-            result = self._failed_after_proposal(story_id, exc, paid)
+            result = self._failed_after_proposal(
+                story_id, episodic.error_reason(exc, "in the SWE's step, after the proposal"),
+                paid)
         # A proposal that came back, cut off or whole: an error before one
         # (a 429, a 5xx, a dropped connection) retrained nothing, so it is no
         # futility strike and acts on no firing (OMNI-254).
@@ -717,22 +832,14 @@ class SWE(Role):
         # A revision of a retrain is a retrain though the driver did not say
         # so (OMNI-295): QA must judge it against the merged model too.
         result.setdefault("retrain", bool(paid.get("retrain")))
-        if (usage := proposer.last_usage()) is not None:
+        if (usage := paid.get("usage")) is not None:
             result["usage"] = usage  # token counts only, never text (OMNI-220)
         return result
 
     def _failed_after_proposal(
-        self, story_id: str, exc: Exception, paid: dict[str, Any],
+        self, story_id: str, reason: str, paid: dict[str, Any],
     ) -> dict[str, Any]:
-        """The failed result for an error that came after the proposal was asked for.
-
-        An error the proposer itself raised (a rejected key, a rate limit, a
-        5xx) is named as the proposer's: no proposal came back, so the steps
-        after one are the wrong place to look (OMNI-175).
-        """
-        where = ("in the proposer, while asking for the proposal" if paid.get("proposing")
-                 else "in the SWE's step, after the proposal")
-        reason = episodic.error_reason(exc, where)
+        """The failed result for an error that came once a proposal was asked for."""
         # Each of these may be what is failing, so none may stop the cost
         # from getting back.
         with contextlib.suppress(Exception):
@@ -744,30 +851,48 @@ class SWE(Role):
                 ray.get(self._sm.set_feature.remote(paid["contract"], paid["feature"]))
         with contextlib.suppress(Exception):
             ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=reason))
-        # propose() clears its last cost before it calls anything, so while it
-        # runs that is this step's cost: nothing if the call itself failed.
-        # After it, the step keeps its own tally, the review's included
-        # (OMNI-131), so a step that asked for no proposal is not charged an
-        # earlier one's.
-        cost = (proposer.last_cost_usd() if paid.get("proposing")
-                else float(paid.get("cost", 0.0)))
+        # The step's own tally, the review's cost included (OMNI-131): a step
+        # that asked for no proposal is not charged an earlier one's.
         return {"passed": False, **verdict_mod.carried(reason, "error"), "pr_id": None,
-                "cost_usd": cost,
+                "cost_usd": float(paid.get("cost", 0.0)),
                 "candidate_sha": paid.get("candidate_sha"),
-                "contract": paid["contract"], "model": proposer.last_model()}
+                "contract": paid["contract"], "model": paid.get("model")}
 
-    def _implement(
-        self, story_id: str, contract_name: str | None, paid: dict[str, Any],
-        output_limit: int | None = None, earlier: Sequence[Mapping[str, Any]] = (),
-        retrain: bool = False,
-    ) -> dict[str, Any]:
-        # What this target is judged by — reference, inputs, margin. Resolved
-        # FIRST, before any artifact is touched: a bad contract name is a
-        # configuration error, and failing after moving the story to
-        # In Progress would leave it stranded there with nothing working on it.
+    def question(
+        self, story_id: str, contract_name: str | None = None,
+        earlier: Sequence[Mapping[str, Any]] = (), retrain: bool = False,
+    ) -> dict[str, Any] | None:
+        """What several proposers may be asked at once for this step (OMNI-353).
+
+        ``{"ask": ...}``, the arguments for each :class:`Proposer`; or
+        ``{"done": result}`` when the step turned out to have nothing to build;
+        or None when the step takes one candidate: a speed contract, or a
+        feature with a committed step, which is finished or revised.
+        """
         spec = self._contract(contract_name)
+        feature = ray.get(self._sm.feature.remote(spec.name))
+        if not isinstance(spec, contract.FeatureContract) or (feature and feature["steps"]):
+            return None
+        start = self._prepare(story_id, spec, {}, earlier, retrain)
+        if isinstance(start, dict):
+            return {"done": start}
+        if start.feature is not None:
+            # Kept, so judging each candidate does not judge the merged module again.
+            ray.get(self._sm.set_feature.remote(spec.name, start.feature))
+        return {"ask": start.question}
 
-        ray.get(self._ws.transition.remote(story_id, IssueStatus.IN_PROGRESS, "SWE picked up"))
+    def _prepare(
+        self, story_id: str, spec: contract.Contract, paid: dict[str, Any],
+        earlier: Sequence[Mapping[str, Any]], retrain: bool, *, announce: bool = True,
+    ) -> _Start | dict[str, Any]:
+        """Where the step starts, or its result when nothing needs proposing.
+
+        *announce* is off for a candidate of a step already picked up by
+        :meth:`question`, which said so on the story (OMNI-353).
+        """
+        if announce:
+            ray.get(self._ws.transition.remote(
+                story_id, IssueStatus.IN_PROGRESS, "SWE picked up"))
 
         # Start from the target as merged on the base branch, so a cycle that
         # follows a merged optimisation builds on it instead of re-proposing
@@ -810,7 +935,7 @@ class SWE(Role):
                 # OMNI-135), and a full one's PR failed to open (OMNI-55).
                 # Finished now, without paying for another proposal; the
                 # review's spend is reported even if what follows raises.
-                paid.update(contract=spec.name, cost=0.0,
+                paid.update(contract=spec.name, cost=float(paid.get("cost", 0.0)),
                             retrain=bool(building and (retrain or feature.get("retrain"))))
                 return self._finish_feature(
                     story_id, spec, feature, head, _sha(head),
@@ -823,7 +948,8 @@ class SWE(Role):
         # revises: it must keep the feature's gain over the base, but need
         # not beat the head a review sent back (OMNI-131).
         judged_against = self._base_source(spec)[0] if revising else current_source
-        ray.get(self._ws.emit.remote("target.source", story_id=story_id, origin=origin))
+        if announce:
+            ray.get(self._ws.emit.remote("target.source", story_id=story_id, origin=origin))
         if building and feature is None and current_source:
             # A feature already built: judged again, since its spec may have
             # changed. Passing, there is nothing to build, which is the target
@@ -871,61 +997,87 @@ class SWE(Role):
         # sandboxed, not in-process
         baseline = (gauntlet.measure_baseline(judged_against, contract=spec)
                     if isinstance(spec, contract.OptimizationContract) else 0.0)
+        return _Start(spec=spec, sizing=sizing, feature=feature, plan=plan,
+                      current_source=current_source, judged_against=judged_against,
+                      baseline=baseline, revising=revising,
+                      retrain=bool(building and (retrain or bool(
+                          feature and feature.get("retrain")))))
+
+    def _implement(
+        self, story_id: str, contract_name: str | None, paid: dict[str, Any],
+        output_limit: int | None = None, earlier: Sequence[Mapping[str, Any]] = (),
+        retrain: bool = False, proposal: proposer.Proposal | None = None,
+        rivals: Sequence[Any] = (),
+    ) -> dict[str, Any]:
+        # What this target is judged by — reference, inputs, margin. Resolved
+        # FIRST, before any artifact is touched: a bad contract name is a
+        # configuration error, and failing after moving the story to
+        # In Progress would leave it stranded there with nothing working on it.
+        spec = self._contract(contract_name)
+        if proposal is not None:
+            # Paid for already, by another process: reported whatever follows.
+            paid.update(contract=spec.name, cost=proposal.cost_usd, model=proposal.model,
+                        usage=proposal.usage, proposed=proposal.answered)
+        start = self._prepare(story_id, spec, paid, earlier, retrain,
+                              announce=proposal is None)
+        if isinstance(start, dict):
+            return start
         # From here on an error is reported with what the proposal cost (M16).
         paid["contract"] = spec.name
-        paid["retrain"] = bool(building and (retrain or bool(feature and feature.get("retrain"))))
-        paid["proposing"] = True
-        try:
-            candidate = proposer.propose(
-                current_source, baseline, contract=spec,
-                history=feature["attempts"] if feature else (),
-                findings=(feature_mod.review_state(feature)["findings"]
-                          if revising else ()),
-                output_limit=output_limit)
-        except workbench.WorkbenchRefused as exc:
-            if output_limit is None:
-                raise
-            # A cut-off retry's larger output limit exceeded workbench_spend_usd
-            # before any turn was sent (OMNI-292): a proposer refusal at $0,
-            # not an engine crash after a paid call.
-            paid.update(proposing=False, proposed=False, cost=0.0)
-            reason = f"proposer: not retried at {output_limit}: {exc}"
-            ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, reason))
-            ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=reason))
-            return {"passed": False, **verdict_mod.carried(reason, "proposer"), "pr_id": None,
-                    "cost_usd": 0.0, "candidate_sha": None,
-                    "contract": spec.name, "model": proposer.last_model()}
-        except proposer.ProposalCutOff as exc:
-            # The proposer answered: what fails from here on is the step's.
-            paid.update(proposing=False, proposed=True, cost=proposer.last_cost_usd())
-            # Nothing to judge, and not the candidate's doing: a failed cycle
-            # the log names as the proposer's, its spend kept (L33, OMNI-78).
-            reason = f"proposer: {exc}"
-            ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, reason))
-            ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=reason))
-            # "cut_off" tells the driver it may retry once at a larger limit
-            # (OMNI-219); the limit this call had is in its usage.
-            return {"passed": False, **verdict_mod.carried(reason, "proposer"), "pr_id": None,
-                    "cost_usd": proposer.last_cost_usd(), "candidate_sha": None,
-                    "contract": spec.name, "model": proposer.last_model(),
-                    "cut_off": True}
-        paid.update(proposing=False, proposed=True, cost=proposer.last_cost_usd())
-        # The model this cycle called, None for the stub: what the episodic log
-        # records, rather than whatever is configured (L53, OMNI-150).
-        model = proposer.last_model()
+        paid["retrain"] = start.retrain
+        if proposal is None:
+            proposal = proposer.attempt(**start.question, output_limit=output_limit)
+        paid.update(cost=proposal.cost_usd, model=proposal.model, usage=proposal.usage,
+                    proposed=proposal.answered)
+        if proposal.candidate is None:
+            return self._not_proposed(story_id, proposal, output_limit, paid)
+        candidate = proposal.candidate
+        paid["candidate_sha"] = _sha(candidate)
+        report, judged_before = self._judge(story_id, start, candidate, paid)
+        if not report.passed:
+            return self._reject(story_id, start, candidate, report, judged_before, paid)
+        for rival in rivals:
+            rival.stop.remote()
+        return self._publish(story_id, start, candidate, report, paid)
+
+    def _not_proposed(
+        self, story_id: str, proposal: proposer.Proposal, output_limit: int | None,
+        paid: dict[str, Any],
+    ) -> dict[str, Any]:
+        """The failed result of a proposal with nothing in it to judge."""
+        if proposal.failure not in ("cut_off", "refused"):
+            return self._failed_after_proposal(story_id, proposal.reason, paid)
+        # Not the candidate's doing: a failed cycle the log names as the
+        # proposer's, its spend kept (L33, OMNI-78). Refused: a cut-off retry's
+        # larger limit exceeded workbench_spend_usd before any turn was sent
+        # (OMNI-292).
+        cut_off = proposal.failure == "cut_off"
+        reason = (f"proposer: {proposal.reason}" if cut_off else
+                  f"proposer: not retried at {output_limit}: {proposal.reason}")
+        ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, reason))
+        ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=reason))
+        # "cut_off" tells the driver it may retry once at a larger limit
+        # (OMNI-219); the limit this call had is in its usage.
+        return {"passed": False, **verdict_mod.carried(reason, "proposer"), "pr_id": None,
+                "cost_usd": proposal.cost_usd, "candidate_sha": None,
+                "contract": paid["contract"], "model": proposal.model,
+                **({"cut_off": True} if cut_off else {})}
+
+    def _judge(
+        self, story_id: str, start: _Start, candidate: str, paid: dict[str, Any],
+    ) -> tuple[gauntlet.Result, verdict_mod.Verdict | None]:
+        """The gauntlet's result for *candidate*, and the earlier verdict it repeats."""
+        spec, feature, judged_against = start.spec, start.feature, start.judged_against
         candidate_sha = _sha(candidate)
-        cost_usd = proposer.last_cost_usd()  # 0.0 for the stub; real $ for Claude
-        paid.update(candidate_sha=candidate_sha, cost=cost_usd)
         # The same code against the same baseline was judged already: its verdict
         # stands, without a second run (OMNI-127, L46). The proposal was paid for.
-        judged_before = feature_mod.rejected_before(feature, candidate_sha, baseline_sha)
-        if revising and candidate_sha == _sha(current_source):
+        judged_before = feature_mod.rejected_before(feature, candidate_sha, start.baseline_sha)
+        if start.revising and candidate_sha == _sha(start.current_source):
             # The head the review sent back, unchanged: nothing was revised.
             unchanged = verdict_mod.Verdict.of(
                 "noop", "no change: the revision is identical to the head the review sent back")
             report = gauntlet.Result(passed=False, reason=unchanged.detail, verdict=unchanged)
-        elif (building and (retrain or bool(feature and feature.get("retrain")))
-              and judged_against and _same_code(candidate, judged_against)):
+        elif start.retrain and judged_against and _same_code(candidate, judged_against):
             # The merged module, proposed back: no retrain, and no held-out
             # judgement spent on it (OMNI-237). Up to trailing whitespace, and
             # in a revision too, where the head is not the merged module
@@ -944,54 +1096,69 @@ class SWE(Role):
             # merged target), not the stale local file — see KNOWN_ISSUES.md H1.
             # A retrain must also beat the merged model it would replace, on
             # the same held-out weeks (OMNI-237, Olaf's choice 2026-12-02).
-            replaces = (judged_against or None) if building and (
-                retrain or bool(feature and feature.get("retrain"))) else None
+            replaces = (judged_against or None) if start.retrain else None
             report = gauntlet.validate(
-                candidate, baseline, baseline_source=judged_against or None, contract=spec,
+                candidate, start.baseline, baseline_source=judged_against or None, contract=spec,
                 incumbent_source=replaces)
             # The fresh seed it ran with, for the private episodic log (OMNI-338).
             paid["gauntlet_seed"] = report.seed
             paid["worst_miss"] = report.worst_miss  # likewise (OMNI-216)
+        return report, judged_before
 
-        if not report.passed:
-            judged = verdict_mod.failure_of(report)
-            ray.get(self._ws.transition.remote(
-                story_id, IssueStatus.TBD, f"Gauntlet failed: {report.reason}"))
-            ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=report.reason))
-            started = feature
-            if feature is None:
-                # The reasons a feature's attempts failed are what its next
-                # prompt needs most, and it has no branch until one passes. For
-                # a Class-1 target too: the second AWS run resubmitted identical
-                # code at the base, where nothing was remembered (OMNI-127).
-                feature = feature_mod.new_feature(
-                    feature_mod.feature_branch(story_id), story_id)
-            feature = (feature_mod.with_note(
-                           feature, f"resubmitted, rejected again: {judged_before.detail}")
-                       if judged_before is not None else
-                       feature_mod.with_rejection(feature, candidate_sha, baseline_sha, judged))
-            if (feature["steps"] and not revising
-                    and feature_mod.ends_feature(judged)):
-                # The head cannot be beaten: the feature is finished, and
-                # its PR carries the head, not this rejected candidate (OMNI-291).
-                # Not while a review's changes are open: that head was sent back.
-                return self._finish_feature(
-                    story_id, spec, feature, current_source, _sha(current_source),
-                    f"no further gain ({report.reason})", paid, model=model)
-            ray.get(self._sm.set_feature.remote(spec.name, feature))
-            return {"passed": False, "reason": report.reason, verdict_mod.KEY: judged.to_dict(),
-                    "pr_id": None, "cost_usd": cost_usd, "candidate_sha": candidate_sha,
-                    "contract": spec.name, "model": model,
-                    # What it was judged against, for a later run on another box
-                    # (OMNI-189). Not a revision's: its verdict answered a review.
-                    "baseline_sha": None if revising else baseline_sha,
-                    # Not judged again (OMNI-127), as a field: the holdout
-                    # budget must not read it from the reason, which carries
-                    # the candidate's own text (OMNI-236).
-                    "resubmitted": judged_before is not None,
-                    # Nothing beats the base: the target has converged (OMNI-138).
-                    "no_gain": feature_mod.finds_no_gain(started, judged)}
+    def _reject(
+        self, story_id: str, start: _Start, candidate: str, report: gauntlet.Result,
+        judged_before: verdict_mod.Verdict | None, paid: dict[str, Any],
+    ) -> dict[str, Any]:
+        """The result of a candidate the gauntlet turned down, remembered for the next."""
+        spec, feature, revising = start.spec, start.feature, start.revising
+        model, cost_usd = paid["model"], paid["cost"]
+        candidate_sha, baseline_sha = _sha(candidate), start.baseline_sha
+        judged = verdict_mod.failure_of(report)
+        ray.get(self._ws.transition.remote(
+            story_id, IssueStatus.TBD, f"Gauntlet failed: {report.reason}"))
+        ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=report.reason))
+        started = feature
+        if feature is None:
+            # The reasons a feature's attempts failed are what its next
+            # prompt needs most, and it has no branch until one passes. For
+            # a Class-1 target too: the second AWS run resubmitted identical
+            # code at the base, where nothing was remembered (OMNI-127).
+            feature = feature_mod.new_feature(
+                feature_mod.feature_branch(story_id), story_id)
+        feature = (feature_mod.with_note(
+                       feature, f"resubmitted, rejected again: {judged_before.detail}")
+                   if judged_before is not None else
+                   feature_mod.with_rejection(feature, candidate_sha, baseline_sha, judged))
+        if (feature["steps"] and not revising
+                and feature_mod.ends_feature(judged)):
+            # The head cannot be beaten: the feature is finished, and
+            # its PR carries the head, not this rejected candidate (OMNI-291).
+            # Not while a review's changes are open: that head was sent back.
+            return self._finish_feature(
+                story_id, spec, feature, start.current_source, _sha(start.current_source),
+                f"no further gain ({report.reason})", paid, model=model)
+        ray.get(self._sm.set_feature.remote(spec.name, feature))
+        return {"passed": False, "reason": report.reason, verdict_mod.KEY: judged.to_dict(),
+                "pr_id": None, "cost_usd": cost_usd, "candidate_sha": candidate_sha,
+                "contract": spec.name, "model": model,
+                # What it was judged against, for a later run on another box
+                # (OMNI-189). Not a revision's: its verdict answered a review.
+                "baseline_sha": None if revising else baseline_sha,
+                # Not judged again (OMNI-127), as a field: the holdout
+                # budget must not read it from the reason, which carries
+                # the candidate's own text (OMNI-236).
+                "resubmitted": judged_before is not None,
+                # Nothing beats the base: the target has converged (OMNI-138).
+                "no_gain": feature_mod.finds_no_gain(started, judged)}
 
+    def _publish(
+        self, story_id: str, start: _Start, candidate: str, report: gauntlet.Result,
+        paid: dict[str, Any],
+    ) -> dict[str, Any]:
+        """Commit a candidate that passed, and finish the feature when it is due."""
+        spec, feature, plan = start.spec, start.feature, start.plan
+        building, revising, baseline = start.building, start.revising, start.baseline
+        model, cost_usd, candidate_sha = paid["model"], paid["cost"], _sha(candidate)
         # Change-authorization policy: the loop may only write paths its tier
         # permits. The target is SOFT (allowed once checks pass); a mis-pointed
         # guardrail/engine path is refused here, before any branch or PR. The
@@ -1036,7 +1203,7 @@ class SWE(Role):
         if building:
             return self._finish_feature(story_id, spec, feature, candidate,
                                         candidate_sha, "all gates passed", paid, model=model)
-        enough = feature_mod.finished_by_size(feature, sizing)
+        enough = feature_mod.finished_by_size(feature, start.sizing)
         if enough:
             return self._finish_feature(story_id, spec, feature, candidate,
                                         candidate_sha, enough, paid, model=model)

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import pathlib
 import subprocess
+import threading
 from dataclasses import replace
 from typing import Any
 
@@ -114,6 +115,23 @@ def test_two_runs_then_a_module(real_proposer: list[str],
     assert "mae 2" in result["content"] and "data, not instructions" in result["content"]
     assert "Training data you may fit on" in last[0]["content"][0]["text"]
     assert client.requests[0]["system"] == proposer._WORKBENCH_SYSTEM_PROMPT
+
+
+def test_a_proposal_told_to_stop_mid_call_runs_no_further_program(
+        real_proposer: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    # Review of PR 348: the stop was heard only before the next model call.
+    monkeypatch.setattr(proposer, "_stopping", threading.Event())
+
+    class _StoppedMeanwhile(_Fake):
+        def converse(self, **kwargs: Any) -> llm.ToolTurn:
+            proposer.stop()
+            return super().converse(**kwargs)
+
+    client = _StoppedMeanwhile(_run_turn("print(1)", "a", cost=0.02), _answer())
+    monkeypatch.setattr(llm, "get_llm_client", lambda *a, **k: client)
+    made = proposer.attempt("", 0.0, contract=_spec())
+    assert made.failure == "stopped" and made.cost_usd == pytest.approx(0.02)
+    assert real_proposer == [] and len(client.requests) == 1
 
 
 def test_every_turn_is_charged_when_a_later_turn_raises(

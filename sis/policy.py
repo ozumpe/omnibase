@@ -148,6 +148,9 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # that holds the state (sis/roles.py) stays STRICT; the thresholds are
     # forbidden_ keys in config.yml, which only a human edits.
     "sis/brakes.py",
+    # How a parallel step divides its spend and when it stops judging
+    # (OMNI-353): a loop able to edit it could give itself more of both.
+    "sis/parallel.py",
     # The LLM boundary (OMNI-275, OMNI-278): fail-closed billing on lost calls,
     # API-key handling, outbound HTTP transport, and reviewer client wiring.
     "sis/llm.py",
