@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-348: the landing page shows every recorded run, not a hand-made export of
+  November's: each idea and what stopped it, quiet runs, and the total cost. Its
+  scoreboard separates weeks after the merge (live) from weeks before it. The
+  Pages workflow rebuilds both daily from the private run records through
+  `sis/site_export.py`, as an AWS role that can read only those files
+  (`infra/aws/site.tf`; needs one apply and the `SITE_ROLE_ARN` secret, else the
+  committed data is shown). A run for another contract also scores the page's
+  own predictor, so its scoreboard keeps moving.
 - OMNI-346: every LLM prompt and answer is kept (`sis/llm_log.py`): each call is
   appended to `runtime/llm_calls.jsonl`, credentials stripped, and uploaded to
   the run's private S3 folder. Before, a run kept only counts, cost and verdict,

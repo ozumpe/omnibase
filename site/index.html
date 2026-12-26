@@ -30,12 +30,12 @@
   </header>
 
   <main>
-    <section class="kpis" aria-label="This week at a glance">
-      <div class="kpi"><div class="kpi-head"><span>Its forecast</span><span class="chip mono emerald">Next week</span></div><p class="kpi-value mono" data-field="predicted">–</p><p class="kpi-note">California retail regular, $/gal</p></div>
-      <div class="kpi"><div class="kpi-head"><span>Baseline</span><span class="chip mono slate">Persistence</span></div><p class="kpi-value mono" data-field="baseline">–</p><p class="kpi-note">Same as this week</p></div>
-      <div class="kpi"><div class="kpi-head"><span>What actually happened</span><span class="chip mono sky">EIA</span></div><p class="kpi-value mono" data-field="actual">–</p><p class="kpi-note">Weekly retail survey</p></div>
-      <div class="kpi"><div class="kpi-head"><span>Beat the baseline</span><span class="chip mono indigo">Streak</span></div><p class="kpi-value mono accent" data-field="streak">–</p><p class="kpi-note">Weeks in a row</p></div>
-      <div class="kpi"><div class="kpi-head"><span>Spent</span><span class="chip mono amber">Capped</span></div><p class="kpi-value mono" data-field="spent">–</p><p class="kpi-note">of a <span data-field="budget">–</span> weekly budget</p></div>
+    <section class="kpis" aria-label="The record so far">
+      <div class="kpi"><div class="kpi-head"><span>Live weeks won</span><span class="chip mono emerald">Since merge</span></div><p class="kpi-value mono accent" data-field="live_won">–</p><p class="kpi-note">Closer than the baseline</p></div>
+      <div class="kpi"><div class="kpi-head"><span>Its average miss</span><span class="chip mono sky">Live</span></div><p class="kpi-value mono" data-field="live_error">–</p><p class="kpi-note">Baseline: <span data-field="live_baseline_error">–</span> a gallon</p></div>
+      <div class="kpi"><div class="kpi-head"><span>Ideas tried</span><span class="chip mono indigo">All runs</span></div><p class="kpi-value mono" data-field="ideas">–</p><p class="kpi-note"><span data-field="stopped">–</span> stopped by its gates</p></div>
+      <div class="kpi"><div class="kpi-head"><span>Pull requests</span><span class="chip mono slate">Earned</span></div><p class="kpi-value mono" data-field="accepted">–</p><p class="kpi-note">Passed every gate</p></div>
+      <div class="kpi"><div class="kpi-head"><span>Total spent</span><span class="chip mono amber">Capped</span></div><p class="kpi-value mono" data-field="spent">–</p><p class="kpi-note"><span data-field="runs">–</span> runs, at most <span data-field="budget">–</span> each</p></div>
     </section>
 
     <!-- TAB 1: forecast and scoreboard -->
@@ -47,22 +47,26 @@
               <h2>The scoreboard</h2>
               <p class="question" data-field="question">Loading…</p>
             </div>
-            <span class="chip mono indigo">Held-out exam</span>
+            <span class="chip mono emerald">Updates weekly</span>
           </div>
-          <div id="chart" class="chart" role="img" aria-label="Forecast, baseline and actual price over the last weeks"></div>
+          <p class="body latest" id="latest"></p>
+          <div id="chart" class="chart"></div>
+          <details class="data-table"><summary>Show the numbers</summary>
+            <div class="table-wrap"><table class="feed-table"><thead><tr><th>Week of</th><th class="num">Forecast</th><th class="num">Baseline</th><th class="num">Actual</th><th>Closer</th></tr></thead><tbody id="weeks"></tbody></table></div>
+          </details>
         </div>
 
         <div class="card span-5 inspector">
           <span class="eyebrow mono sky">How it is graded</span>
           <h3>An exam it cannot see or change</h3>
-          <p class="body">Each week it reads public fuel prices, writes a new forecasting rule, and runs it through an exam it cannot see or change. If the rule beats the simple baseline, it opens a pull request. A human decides whether to merge.</p>
+          <p class="body">Each week it reads the newest fuel prices and checks its live forecasts against what happened. When they slip, or a new question comes up, it writes new code and sits an exam it cannot see or change. Code that beats the simple baseline becomes a pull request. A human decides whether to merge.</p>
           <div class="contract">
             <div class="contract-head"><span class="mono indigo-text">Exam rule</span><span class="mono sky-text">beat the baseline by <span data-field="margin">–</span></span></div>
             <p class="note" id="exam-note"></p>
           </div>
           <div class="contract">
             <div class="contract-head"><span class="mono indigo-text">What it can't do yet</span></div>
-            <p class="note">It forecasts one thing, one week ahead. The scoreboard starts filling only with weeks scored after the rule was merged, so it is short for now.</p>
+            <p class="note">It forecasts one thing, one week ahead. Nearly all the weeks before the merge were part of the exam that chose this rule, so only the live weeks after it are news, and there are few of them so far.</p>
           </div>
         </div>
       </div>
@@ -95,6 +99,7 @@
           </div>
         </div>
         <p class="milestone-note"><strong>Headroom left to beat:</strong> this first rule uses California retail, U.S. retail, and wholesale spot prices — it does not yet use West Coast gasoline stocks or newly discovered external sensors, leaving real room for future retrains to beat it.</p>
+        <p class="milestone-note"><strong>What this does not prove yet:</strong> the exam weeks end in October 2026, about when the training data of the model that wrote it does, so the model may have met some of those prices. A gate refuses code that carries a table of remembered numbers, but the real test is the weeks after a merge.</p>
       </div>
     </section>
 
@@ -149,17 +154,32 @@
       <div class="card" id="tried">
         <div class="card-head">
           <div>
-            <h2>What it tried</h2>
-            <p class="sub">Every idea, including the ones that failed. The failures are what show the exam is real. A rejection names the gate that stopped it, never the exam's numbers.</p>
+            <h2 class="big-line" id="record-line">Loading…</h2>
+            <p class="sub">Every recorded run since the first, including the ideas that failed. The failures are what show the exam is real. A rejection names the gate that stopped it, never the exam's numbers.</p>
           </div>
-          <span class="chip mono emerald">Newest first</span>
+          <span class="chip mono emerald" data-field="last_run">–</span>
         </div>
+        <div class="filters" id="filters" role="group" aria-label="Which attempts to show"></div>
+        <div class="strip-wrap">
+          <div class="strip" id="strip" role="list" aria-label="Every attempt, oldest first, grouped by run"></div>
+          <div class="tip" id="strip-tip" hidden></div>
+        </div>
+        <div class="strip-key" id="strip-key"></div>
+        <div class="reasons">
+          <h3>What stopped the rest</h3>
+          <ol id="reasons"></ol>
+        </div>
+      </div>
+
+      <div class="card" id="log">
+        <div class="card-head"><div><h2>The run log</h2><p class="sub">Newest first. A quiet run checked its live forecasts, found the error within its limit, and spent nothing.</p></div></div>
         <div class="table-wrap">
-          <table class="feed-table">
-            <thead><tr><th>When</th><th>Verdict</th><th>Why</th><th>Pull request</th><th class="num">Cost</th></tr></thead>
+          <table class="feed-table log-table">
+            <thead><tr><th>When</th><th>Working on</th><th>Verdict</th><th>Why</th><th>Pull request</th><th class="num">Cost</th></tr></thead>
             <tbody id="feed"></tbody>
           </table>
         </div>
+        <button type="button" class="more" id="more" hidden></button>
       </div>
 
       <div class="grid-12">
@@ -167,8 +187,8 @@
           <div class="card-head"><div><h2>What it cost</h2><p class="sub">A hard spend cap and a circuit breaker stop the loop before it can overspend. A trip pages a human.</p></div></div>
           <div class="mini-cards">
             <div class="mini"><span>Spent</span><b class="mono" data-field="spent">–</b></div>
-            <div class="mini"><span>Weekly budget</span><b class="mono" data-field="budget">–</b></div>
-            <div class="mini"><span>Per accepted improvement</span><b class="mono" data-field="per_accepted">–</b></div>
+            <div class="mini"><span>Budget of one run</span><b class="mono" data-field="budget">–</b></div>
+            <div class="mini"><span>Per pull request earned</span><b class="mono" data-field="per_accepted">–</b></div>
           </div>
         </div>
         <div class="card span-7" id="loop">
@@ -196,7 +216,7 @@
 
   <footer>
     <p>Open defects are listed in <a data-href="docs/KNOWN_ISSUES.md">KNOWN_ISSUES</a>.</p>
-    <p class="small">Prices: U.S. Energy Information Administration, weekly retail regular gasoline. Map shapes: U.S. Census Bureau via us-atlas (ISC). Licensed data the engine uses for modelling is never shown here. Data updated <span data-field="generated_at">–</span> from <span data-field="code_version">–</span>. Apache 2.0.</p>
+    <p class="small">Prices: U.S. Energy Information Administration, weekly retail regular gasoline. Map shapes: U.S. Census Bureau via us-atlas (ISC). Licensed data the engine uses for modelling is never shown here. Run records read <span data-field="generated_at">–</span>. Apache 2.0.</p>
   </footer>
   <script src="tabs.js"></script>
   <script src="app.js"></script>

@@ -285,6 +285,10 @@ fi
 TRACE_KEY = "traces/eia.jsonl"
 TRACE_PATH = "runtime/sensor_traces/eia.jsonl"
 
+# Whose scoreboard the landing page shows (scripts/export_site_data.py). Its
+# merged predictor is scored every week, whichever contract the run is for.
+SITE_CONTRACT = "ca_price_wholesale"
+
 # Reads the trace back through the door after a capture; inline, because the
 # box runs a release tag and this must not need a script newer than it.
 _READ_BACK = ("from sis import sensor_trace; from sis.adapters_real import EIA_RULES, EIA_TRACE; "
@@ -332,12 +336,20 @@ def trace_lines(run_id: str, contract: str) -> str:
     grew and the bucket still holds what was read, or created with
     ``--if-none-match`` on the first run. A series that cannot be fetched is
     never written back (this box's rows alone would replace the history), and
-    any failure pages and leaves the bucket's copy as it was.
+    any failure pages and leaves the bucket's copy as it was. The landing
+    page's own contract (:data:`SITE_CONTRACT`) is scored too when the run is
+    for another, or its scoreboard would stand still (OMNI-348).
     """
     if not _RUN_ID.match(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
     if not _CONTRACT.match(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
+    also = "" if contract == SITE_CONTRACT else f"""
+  if ! poetry run python scripts/score_capture.py --contract {SITE_CONTRACT} 2>&1 \\
+      | sed -u 's/^/[capture] /' | tee -a "$log"; then
+    echo "[scheduled] scored series: {SITE_CONTRACT} was not scored; the landing page's" \\
+      "scoreboard misses this week" | tee -a "$log"
+  fi"""
     return f"""if [ -n "${{ARTIFACTS_BUCKET:-}}" ]; then
   capture_failed() {{
     echo "[scheduled] sensor capture: $1; the bucket's trace is unchanged" | tee -a "$log"
@@ -469,7 +481,7 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
   poetry run python -m sis.artifact_sync mark {SERIES_PATH.rsplit("/", 1)[-1]} >/dev/null 2>&1 \\
     || echo "[scheduled] scored series: its fetched rows are not marked as earlier runs'" \\
       | tee -a "$log"
-  capture_trace
+  capture_trace{also}
   keep_series
 fi
 """

@@ -13,6 +13,9 @@ could publish its own exam, or a licensed value.
 - **A rejection shows neither error.** What the loop tried is published as
   its verdict and a fixed plain sentence for the gate that stopped it, never
   the gate's own reason text, which may carry numbers from the held-out exam.
+- **Every run is shown, and none twice** (OMNI-348): a folder of run records
+  is read for its cycles, its release tag and whether it found no work; a cycle
+  an earlier folder already held counts once. No line of a log is copied.
 - **The price map shows only its own areas** (:data:`MAP_AREAS`, OMNI-318):
   EIA's public retail survey, read for the page alone, never the trace.
 - **Every field is named here.** Nothing from a record is copied through
@@ -24,12 +27,14 @@ from __future__ import annotations
 
 import datetime
 import json
+import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from sis.adapters_real import EIA_PUBLIC_SERIES, EIA_SERIES
 from sis.contract import REGISTERED_CONTRACTS
+from sis.cost import PRICING
 from sis.episodic import ScoredWeek
 from sis.ports import Reading
 from sis.sensor_input import SeriesRule, SourceRules
@@ -47,6 +52,20 @@ QUESTIONS: Mapping[str, str] = {
     "ca_price_persistence": "What will California's average retail gasoline price be next week?",
 }
 
+# What an attempt was working on, in words a visitor understands. A contract
+# missing here is shown as OTHER_PROBLEM: the attempt counts, its name does not
+# reach the page.
+PROBLEMS: Mapping[str, str] = {
+    "ca_price_wholesale": "California gas price, next week",
+    "ca_price_wholesale_dist": "California gas price, with its uncertainty",
+    "ca_price_persistence": "California gas price, next week",
+    "sort": "Practice: make a sort faster",
+    "sum_of_divisors": "Practice: make a number routine faster",
+    "roman": "Practice: write a Roman numeral converter",
+}
+OTHER_PROBLEM = "Another problem"
+UNNAMED_PROBLEM = "Not recorded"  # a record from before contracts were logged
+
 # The plain sentence shown for each verdict, keyed by the gate that stopped a
 # cycle as the episodic log records it (``EpisodicEvent.reject_gate``). The
 # gate's own reason is never shown.
@@ -59,7 +78,7 @@ _GATE_SENTENCES: Mapping[str, str] = {
     "acceptance": "It failed the contract's acceptance tests.",
     "pytest": "It failed the contract's acceptance tests.",
     "invariant": "It broke a rule every answer must keep.",
-    "backtest": "It did not beat the baseline on history it had never seen.",
+    "backtest": "It did not beat the baseline on held-out history.",
     "backtest_inconclusive": "Its history could not tell whether it beat the baseline.",
     "pretest": "It did not beat the merged model on training weeks it was not shown.",
     "correctness": "Its answers differed from the reference.",
@@ -75,19 +94,38 @@ _GATE_SENTENCES: Mapping[str, str] = {
     "policy": "It changed code it is not allowed to change.",
     "review": "Its own review did not approve it.",
     "review_requested": "Its own review asked for changes.",
+    "proposer": "The model gave no finished answer, so there was nothing to judge.",
+    "error": "The run itself failed before any code could be judged.",
+    "harness": "The exam itself could not run, so nothing was judged.",
     "built": "Nothing left to improve: the merged version already passes every gate.",
 }
-_OUTCOME_WORDS: Mapping[str, str] = {
-    "verified_awaiting_human_merge": "passed every gate",
-    "human_merged": "merged by a human",
-    "agent_merged": "merged by the agent",
-    "promoted": "promoted",
-    "feature_step": "passed every gate",
-    "rolled_back": "rejected",
-    "no_gain": "nothing to improve",
-    "inconclusive": "inconclusive",
-    "error": "failed to run",
+# Each outcome's verdict, and its kind: pass | merge | close | reject |
+# neutral | check (no code was proposed) | error. The page colours and counts by kind.
+_OUTCOMES: Mapping[str, tuple[str, str]] = {
+    "verified_awaiting_human_merge": ("passed every gate", "pass"),
+    "feature_step": ("step passed", "pass"),
+    "human_merged": ("merged by a human", "merge"),
+    "agent_merged": ("merged by the agent", "merge"),
+    "promoted": ("promoted", "merge"),
+    "human_declined": ("closed by a human", "close"),
+    "rolled_back": ("rejected", "reject"),
+    "qa_rejected": ("rejected", "reject"),
+    "no_gain": ("no improvement", "neutral"),
+    "inconclusive": ("inconclusive", "neutral"),
+    "error": ("failed to run", "error"),
 }
+# The sentence of an outcome that no gate explains.
+_OUTCOME_SENTENCES: Mapping[str, str] = {
+    "verified_awaiting_human_merge":
+        "It passed every gate and opened a pull request for a human to merge.",
+    "feature_step": "One step of a larger change passed every gate.",
+    "human_merged": "A human read the pull request and merged it.",
+    "agent_merged": ("Its own review approved it and every gate passed, so the agent "
+                     "merged it into develop."),
+    "human_declined": "A human read the pull request and closed it without merging.",
+}
+# An idea is a cycle that proposed code: everything but merges, checks and failures.
+_IDEA_KINDS = frozenset({"pass", "reject", "neutral"})
 
 
 # What makes one accepted improvement on the page: a pull request that passed
@@ -109,8 +147,9 @@ class Week:
     week: str             # ISO: the last week the predictor was shown
     next_week: str        # ISO: the week it forecast
     predicted: float
-    baseline: float | None  # persistence: the value of ``week`` (the previous row's actual)
+    baseline: float | None  # persistence: the published price of ``week``
     actual: float | None
+    live: bool = False      # the predictor was merged before this week began
 
     @property
     def beat_baseline(self) -> bool | None:
@@ -120,13 +159,16 @@ class Week:
 
 
 def weeks(series: Iterable[ScoredWeek], *, target: str, contract: str | None = None,
-          predictor: str | None = None) -> list[Week]:
+          predictor: str | None = None, prices: Mapping[str, float] | None = None,
+          merged_at: str | None = None) -> list[Week]:
     """The scored weeks of one predictor on one public target, oldest first.
 
     With *contract*, only rows scored for that contract's predictor count.
     Each week's latest revision wins. With no *predictor*, the one scored most
     recently is shown. Persistence's forecast for ``next_week`` is the actual
-    of ``week``, read from the row that forecast ``week``.
+    of ``week``, read from the row that forecast ``week``, else from *prices*:
+    the target's published price by ISO date, for a week no row holds. A week
+    that began after *merged_at* is ``live``: the code was fixed before it.
     """
     if target not in PUBLIC_TARGETS:
         raise ExportRefused(f"{target}: not a public series, so the page never shows it")
@@ -151,57 +193,148 @@ def weeks(series: Iterable[ScoredWeek], *, target: str, contract: str | None = N
         held = known.get(row.next_week)
         if held is None or (row.ts, row.revision) >= (held.ts, held.revision):
             known[row.next_week] = row
-    value_at = {week: row.actual for week, row in known.items()}
+    value_at: dict[str, float | None] = dict(prices or {})
+    value_at.update({week[:10]: row.actual for week, row in known.items()})
     return [Week(week=row.week, next_week=row.next_week, predicted=row.predicted,
-                 baseline=value_at.get(row.week), actual=row.actual)
+                 baseline=value_at.get(row.week[:10]), actual=row.actual,
+                 live=merged_at is not None and row.week[:10] >= merged_at[:10])
             for row in sorted(latest.values(), key=lambda row: row.week)
             if row.predicted is not None]  # a week the predictor failed shows nothing
 
 
-def streak(shown: Sequence[Week]) -> int:
-    """How many of the latest judged weeks in a row the engine beat persistence."""
-    count = 0
-    for week in reversed(shown):
-        verdict = week.beat_baseline
-        if verdict is None:
-            continue
-        if not verdict:
-            break
-        count += 1
-    return count
+def live_record(shown: Sequence[Week]) -> dict[str, Any]:
+    """How the merged predictor did on weeks that began after its merge.
+
+    Only these are news: the weeks before the merge were in the exam it was
+    chosen by.
+    """
+    judged = [(week.predicted, week.actual, week.baseline) for week in shown if week.live
+              and week.actual is not None and week.baseline is not None]
+    count = len(judged)
+    return {
+        "judged": count,
+        "beat": sum(1 for predicted, actual, baseline in judged
+                    if abs(predicted - actual) < abs(baseline - actual)),
+        "error_usd": round(sum(abs(p - a) for p, a, _ in judged) / count, 3) if count else None,
+        "baseline_error_usd":
+            round(sum(abs(b - a) for _, a, b in judged) / count, 3) if count else None,
+    }
+
+
+def merged_at(records: Iterable[Mapping[str, Any]], contract: str) -> str | None:
+    """When *contract*'s latest merge was seen, as the records say. Pure."""
+    seen = [str(record.get("ts") or "") for record in records
+            if record.get("contract") == contract
+            and record.get("outcome") in ("human_merged", "agent_merged", "promoted")]
+    return max(seen, default=None)
 
 
 def tried(records: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """What the loop tried, oldest first: verdict and a fixed sentence, never the reason."""
+    """What the loop tried, oldest first: verdict and a fixed sentence, never the reason.
+
+    Checks and failures that repeat back to back become one row with a ``count``.
+    """
     out: list[dict[str, Any]] = []
     for record in records:
         outcome = str(record.get("outcome") or "")
-        if outcome not in _OUTCOME_WORDS:
+        if outcome not in _OUTCOMES:
             continue
+        verdict, kind = _OUTCOMES[outcome]
         gate = record.get("reject_gate")
-        if outcome == "verified_awaiting_human_merge":
-            sentence = "It passed every gate and opened a pull request for a human to merge."
-        elif outcome == "human_merged":
-            sentence = "A human read the pull request and merged it."
-        elif outcome == "agent_merged":
-            sentence = ("Its own review approved it and every gate passed, so the agent "
-                        "merged it into develop.")
-        elif isinstance(gate, str) and gate in _GATE_SENTENCES:
-            sentence = _GATE_SENTENCES[gate]
+        if outcome in _OUTCOME_SENTENCES:
+            sentence = _OUTCOME_SENTENCES[outcome]
+        elif outcome == "no_gain" and gate in (None, "built"):
+            verdict, kind, sentence = "nothing to improve", "check", _GATE_SENTENCES["built"]
         elif isinstance(gate, str) and gate:
-            sentence = "A gate stopped it."
+            sentence = _GATE_SENTENCES.get(gate, "A gate stopped it.")
         else:
             sentence = ""
-        pr = record.get("pr_id")
-        out.append({
+        pr, model = str(record.get("pr_id") or ""), record.get("model")
+        row = {
             "ts": str(record.get("ts") or ""),
-            "contract": str(record.get("contract") or ""),
-            "verdict": _OUTCOME_WORDS[outcome],
+            "problem": (PROBLEMS.get(str(record["contract"]), OTHER_PROBLEM)
+                        if record.get("contract") else UNNAMED_PROBLEM),
+            "verdict": verdict,
+            "kind": kind,
             "why": sentence,
             "cost_usd": round(float(record.get("cost_usd") or 0.0), 2),
-            "pr": str(pr) if pr else None,
-        })
+            "pr": pr if pr.isdigit() else None,
+            "model": model if model in PRICING else None,
+            "count": 1,
+        }
+        if out and kind in ("check", "error") and all(
+                out[-1][key] == row[key] for key in ("problem", "verdict", "why")):
+            out[-1]["count"] += 1
+            out[-1]["cost_usd"] = round(out[-1]["cost_usd"] + row["cost_usd"], 2)
+            continue
+        out.append(row)
     return out
+
+
+@dataclass(frozen=True)
+class RunFolder:
+    """One run's folder in the artifacts bucket, as it was synced (``runs/<name>/``)."""
+
+    name: str                                # YYYYMMDD-HHMM, UTC
+    records: Sequence[Mapping[str, Any]]     # episodic.jsonl
+    log: str = ""                            # loop.log; read for two facts, never copied
+
+
+_FOLDER = re.compile(r"^(\d{8}-\d{4})$")
+_RELEASE = re.compile(r"^\[sis\] running (v\d+\.\d+\.\d+) ", re.MULTILINE)
+_NO_WORK = re.compile(r"^\[loop\] stopped after 0 cycle\(s\): no further work", re.MULTILINE)
+
+
+def runs(folders: Iterable[RunFolder]) -> tuple[list[dict[str, Any]], list[Mapping[str, Any]]]:
+    """Every run the page shows, oldest first, and the distinct records behind them.
+
+    A box used to keep its log between runs, so a later folder can hold an
+    earlier run's cycles again: a record counts once, in the first folder that
+    has it. A folder with nothing new is shown only if its log says the loop
+    looked and found no work (``quiet``).
+    """
+    shown: list[dict[str, Any]] = []
+    kept: list[Mapping[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    for folder in sorted(folders, key=lambda f: f.name):
+        if not _FOLDER.match(folder.name):
+            continue
+        new = []
+        for record in folder.records:
+            key = (str(record.get("cycle_id") or ""), str(record.get("outcome") or ""),
+                   str(record.get("ts") or ""))
+            if key not in seen:
+                seen.add(key)
+                new.append(record)
+        attempts = tried(new)
+        quiet = not new and bool(_NO_WORK.search(folder.log))
+        kept.extend(new)
+        if not attempts and not quiet:
+            continue
+        # The box's latest line: a log kept between runs names each run's release.
+        releases = _RELEASE.findall(folder.log)
+        started = datetime.datetime.strptime(folder.name, "%Y%m%d-%H%M").replace(
+            tzinfo=datetime.UTC)
+        shown.append({
+            "ts": attempts[0]["ts"] if attempts else started.isoformat(),
+            "release": releases[-1] if releases else None,
+            "quiet": quiet,
+            "cost_usd": round(sum((float(r.get("cost_usd") or 0.0) for r in new), 0.0), 2),
+            "attempts": attempts,
+        })
+    return shown, kept
+
+
+def record_totals(shown: Sequence[Mapping[str, Any]]) -> dict[str, int]:
+    """The whole record in five numbers: runs, quiet runs, ideas, and what became of them."""
+    kinds = [a["kind"] for run in shown for a in run["attempts"]]
+    return {
+        "runs": len(shown),
+        "quiet_runs": sum(1 for run in shown if run["quiet"]),
+        "ideas": sum(1 for kind in kinds if kind in _IDEA_KINDS),
+        "passed": kinds.count("pass"),
+        "stopped": kinds.count("reject") + kinds.count("neutral"),
+    }
 
 
 def cost(records: Iterable[Mapping[str, Any]], *, budget_usd: float) -> dict[str, Any]:
@@ -244,17 +377,23 @@ def margin_pct(contract: str) -> int:
     return round(float(skill.margin) * 100)
 
 
-def page_data(*, records: Sequence[Mapping[str, Any]], series: Iterable[ScoredWeek],
+def page_data(*, folders: Iterable[RunFolder], series: Iterable[ScoredWeek],
               contract: str, target: str, budget_usd: float, generated_at: str,
-              code_version: str, repo_url: str, test_repo_url: str) -> dict[str, Any]:
-    """Everything the landing page shows, checked to be public."""
+              repo_url: str, test_repo_url: str,
+              prices: Mapping[str, float] | None = None) -> dict[str, Any]:
+    """Everything the landing page shows, checked to be public.
+
+    The scoreboard is *contract*'s; the runs and the cost are every contract's.
+    *prices* are *target*'s own published values (:func:`weeks`).
+    """
     if contract not in QUESTIONS:
         raise ExportRefused(f"{contract}: no plain question for it, so the page does not show it")
-    shown = weeks(series, target=target, contract=contract)[-WEEKS_SHOWN:]
-    ours = [record for record in records if record.get("contract") == contract]
+    shown_runs, records = runs(folders)
+    merged = merged_at(records, contract)
+    scored = weeks(series, target=target, contract=contract, prices=prices, merged_at=merged)
+    shown = scored[-WEEKS_SHOWN:]
     data: dict[str, Any] = {
         "generated_at": generated_at,
-        "code_version": code_version,
         "repo_url": repo_url,
         "test_repo_url": test_repo_url,
         "contract": contract,
@@ -262,15 +401,17 @@ def page_data(*, records: Sequence[Mapping[str, Any]], series: Iterable[ScoredWe
         "baseline": "persistence: next week's price will be the same as this week's",
         "margin_pct": margin_pct(contract),
         "scoreboard": {
-            "weeks": [{"week": w.week, "next_week": w.next_week,
+            "weeks": [{"week": w.week[:10], "next_week": w.next_week[:10],
                        "predicted": round(w.predicted, 3),
                        "baseline": None if w.baseline is None else round(w.baseline, 3),
                        "actual": None if w.actual is None else round(w.actual, 3),
-                       "beat_baseline": w.beat_baseline} for w in shown],
-            "streak": streak(shown),
+                       "beat_baseline": w.beat_baseline, "live": w.live} for w in shown],
+            "merged_at": merged,
+            "live": live_record(scored),
         },
-        "tried": tried(ours),
-        "cost": cost(ours, budget_usd=budget_usd),
+        "runs": shown_runs,
+        "totals": record_totals(shown_runs),
+        "cost": cost(records, budget_usd=budget_usd),
     }
     check_public(data)
     return data

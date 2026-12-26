@@ -23,6 +23,17 @@ tofu apply
 
 State is local and gitignored, like `terraform.tfvars`.
 
+**The landing page's reader** (OMNI-348). `site.tf` makes a role that only this
+repository's `github-pages` environment can take, with no stored key. It reads
+each run's `episodic.jsonl` and `loop.log` and the scored series, nothing else.
+After the apply, tell GitHub its name once; until then the page shows the
+committed `site/data/site.json`:
+
+```bash
+gh secret set SITE_ROLE_ARN --repo ozumpe/omnibase --body "$(tofu output -raw site_role_arn)"
+gh workflow run pages.yml --repo ozumpe/omnibase
+```
+
 **Two stacks, one box** (OMNI-169). `box/` is the old way to build it, with `tofu`
 and its state in the bucket; it goes once the runner policy is swapped. The instance is `modules/box`. This stack
 builds it while `create_instance` is true, the default and the human runbook.

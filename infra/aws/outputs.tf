@@ -15,6 +15,11 @@ output "artifacts_bucket" {
   value = aws_s3_bucket.artifacts.bucket
 }
 
+output "site_role_arn" {
+  description = "The landing page's read-only role (OMNI-348): the repository secret SITE_ROLE_ARN"
+  value       = aws_iam_role.site.arn
+}
+
 output "secret_name" {
   value = aws_secretsmanager_secret.credentials.name
 }
