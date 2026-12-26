@@ -1509,7 +1509,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cfg.discovery and args.limit_minutes < cfg.discovery_minutes + 30:
             parser.error(f"--limit-minutes {args.limit_minutes:g} leaves the loop less than 30 "
                          f"minutes before --discovery-minutes {cfg.discovery_minutes}")
+        life: Lifecycle = StoppedBox()
+        if args.box == "ephemeral":
+            try:
+                life = LaunchedBox(cfg.run_id, args.repo_ref or default_repo_ref())
+            except Refused as exc:
+                print(f"[scheduled] refused: {exc}", file=sys.stderr)
+                return 3
         if args.dry_run:
+            if isinstance(life, LaunchedBox):
+                print(f"# launch document (OMNI-249): {launch_document(args.name)} "
+                      f"RepoRef={life.repo_ref} RunId={life.run_id}")
             print(f"# through the documents (OMNI-249): {step_document(args.name)} "
                   f"Step=start RunId={cfg.run_id} Options={box_options(cfg)}")
             print("\n".join(start_commands(cfg)))
@@ -1522,13 +1532,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 3
         print(f"[scheduled] driving the box through {names}")
         box = Box(ec2, ssm, name=args.name)
-        life: Lifecycle = StoppedBox()
-        if args.box == "ephemeral":
-            try:
-                life = LaunchedBox(cfg.run_id, args.repo_ref or default_repo_ref())
-            except Refused as exc:
-                print(f"[scheduled] refused: {exc}", file=sys.stderr)
-                return 3
         trap_sigterm()
         try:
             out = run_once(box, cfg, limit_s=args.limit_minutes * 60, lifecycle=life)

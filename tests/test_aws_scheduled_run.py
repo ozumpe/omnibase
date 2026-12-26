@@ -1438,6 +1438,22 @@ def test_without_the_documents_a_run_is_refused(
     assert "AWS-RunShellScript" not in _PATH.read_text(encoding="utf-8")
 
 
+def test_dry_run_validates_ephemeral_repo_ref_without_calling_aws(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def boom(region: str) -> Any:
+        raise AssertionError(f"dry-run called AWS for {region}")
+
+    monkeypatch.setattr(sr, "_clients", boom)
+    assert sr.main(["run", "--contract", "roman", "--box", "ephemeral",
+                    "--repo-ref", "develop", "--dry-run"]) == 3
+    assert "release tag" in capsys.readouterr().err
+    assert sr.main(["run", "--contract", "roman", "--box", "ephemeral",
+                    "--repo-ref", "v1.2.3", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert f"{sr.launch_document(sr.DEFAULT_NAME)} RepoRef=v1.2.3" in out
+    assert f"{sr.step_document(sr.DEFAULT_NAME)} Step=start" in out
+
+
 def test_the_states_of_a_first_boot() -> None:
     assert sr.boot_state("SIS_BOOT done\n") == "done"
     assert sr.boot_state("SIS_BOOT failed\nE: apt") == "failed"
