@@ -742,7 +742,8 @@ touch the code a rule is about. History (what changed when) belongs in
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
     OMNI-35), how a sensor column gets into a fixture, which one, and the
     screen on training weeks (`sis/fixture_columns.py`, `sis/adoption.py`,
-    `sis/pretest.py`, OMNI-325), what a candidate may remember of its exam and
+    `sis/pretest.py`, OMNI-325), how a step with several candidates divides its
+    spend (`sis/parallel.py`, OMNI-353), what a candidate may remember of its exam and
     which weeks count then (`sis/memorised.py`, OMNI-226), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
     error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
@@ -872,6 +873,34 @@ touch the code a rule is about. History (what changed when) belongs in
   CEO started from unreadable state begins afresh) and the store keeps the
   higher version, checking and writing under one lock (jsonl) or transaction
   (DuckDB).
+  **A step may work on several candidates** (`loop.parallel_candidates`, 1 by
+  default, at most 4, FORBIDDEN; OMNI-212, OMNI-351 to 354; `sis/parallel.py`).
+  Only a feature contract with no committed step yet. The proposals are made at
+  the same time, each in a Ray process of its own (`roles.Proposer`), and
+  judged one at a time in the order they arrive, by the one SWE actor. So no
+  two gates share the machine, and with an SLO nothing is judged until every
+  proposal is in. The first to pass every gate gets the one PR. The others are
+  told to stop before their next model call and are recorded as `not_judged`:
+  their cost is charged, they are neither a failure nor an acceptance, and they
+  use no held-out judgement.
+  - The CEO reserves each proposal and one review as separate entries, all or
+    none (`CEO.reserve_slots`); an outcome replaces only its own entry, and the
+    brakes are evaluated when none is left. A step that never reported is
+    settled whole, as one cycle would be.
+  - `parallel.plan` gives each proposal an equal share of what is left under
+    the cap after one review, at most `proposer.workbench_spend_usd` and at
+    least half of it (a one-shot proposal needs its full estimate). Too little
+    money, or fewer held-out judgements left than candidates, means fewer
+    candidates; the step says so.
+  - A candidate's own rejection, or a proposal that failed, lets the next be
+    judged. A pass ends the step, and so does a review, policy or harness
+    verdict, an unsaved brake state or a spent holdout budget
+    (`parallel.ends_step`).
+  - A cut-off proposal is not retried inside such a step. If all are cut off,
+    the breaker opens and names `proposer.output_limit`.
+  - Each candidate has its own episodic row, with the step's `step_id` and its
+    `slot`; the `[cycle]` line lists every candidate's status and cost.
+
   **An exception inside a cycle is an outcome, and its spend is charged**
   (OMNI-55, M16). The cost of a proposal used to reach the
   driver only in `SWE.implement`'s return value, so a 403 at `open_pr` lost

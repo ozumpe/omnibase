@@ -55,6 +55,12 @@ NEUTRAL_OUTCOMES = verdict.NEUTRAL_OUTCOMES
 # a NEUTRAL_OUTCOMES gate: the SWE says which case it is.
 NO_GAIN = "no_gain"
 
+# A proposal of a parallel step that no gate judged, because another candidate
+# of the step ended it first (OMNI-353). Its cost is charged; it is neither a
+# failure nor an acceptance, uses no held-out judgement and says nothing about
+# convergence.
+NOT_JUDGED = "not_judged"
+
 # Every neutral cycle status: no bug, no breaker count.
 NEUTRAL_STATUSES = frozenset({*NEUTRAL_OUTCOMES.values(), NO_GAIN})
 
@@ -83,6 +89,7 @@ class EpisodicEvent:
     ts: str
     # outcome: verified_awaiting_human_merge | human_merged | agent_merged |
     #          rolled_back | qa_rejected |
+    #          not_judged (a parallel step's, NOT_JUDGED) |
     #          no_change | inconclusive | no_gain (neutral: NEUTRAL_STATUSES) |
     #          budget_denied | circuit_breaker_open | paused (sis.admin) | ...
     outcome: str
@@ -176,6 +183,11 @@ class EpisodicEvent:
     turns: int | None = None
     last_output_tokens: int | None = None
     last_output_limit: int | None = None
+    # The step a candidate belonged to and its place in it, when the step
+    # worked on several (OMNI-353): one row per candidate, the same step_id.
+    # None for a step with one candidate and on older rows.
+    step_id: str | None = None
+    slot: int | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -457,6 +469,7 @@ _DUCK_TYPES: dict[str, str] = {
     "resubmitted": "BOOLEAN", "trigger_firings": "VARCHAR", "trigger_predictor": "VARCHAR",
     "gauntlet_seed": "BIGINT", "worst_miss": "DOUBLE",
     "turns": "BIGINT", "last_output_tokens": "BIGINT", "last_output_limit": "BIGINT",
+    "step_id": "VARCHAR", "slot": "BIGINT",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 
@@ -734,6 +747,8 @@ def event_from_cycle_result(
         turns=_opt_count(usage.get("turns")),
         last_output_tokens=_opt_count(usage.get("last_output_tokens")),
         last_output_limit=_opt_count(usage.get("last_output_limit")),
+        step_id=_opt_str(result.get("step_id")),
+        slot=_opt_count(result.get("slot")),
     )
 
 
