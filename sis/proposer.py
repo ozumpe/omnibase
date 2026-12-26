@@ -31,15 +31,18 @@ it stays fully cacheable regardless of which contract is active.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import pathlib
 import re
+import threading
 import time
 from collections.abc import Sequence
-from typing import Any
+from dataclasses import dataclass, replace
+from typing import Any, Literal
 
-from sis import config, llm, memorised, pretest, workbench
+from sis import config, episodic, llm, memorised, pretest, workbench
 from sis.backtest import Split, TrainingSplit, holdout
 from sis.contract import (
     Contract,
@@ -91,6 +94,84 @@ class ProposalCutOff(RuntimeError):
     wrote (KNOWN_ISSUES L33, OMNI-78). The call's cost is recorded all the same
     (:func:`last_cost_usd`).
     """
+
+
+class ProposalStopped(RuntimeError):
+    """Told to stop (:func:`stop`): no further model call was sent."""
+
+
+# Set by :func:`stop` for the rest of this process. Only a parallel slot's
+# process is ever told to stop, and it makes one proposal (OMNI-353).
+_stopping = threading.Event()
+
+
+def stop() -> None:
+    """Send no further model call from this process (OMNI-353)."""
+    _stopping.set()
+
+
+def _check_not_stopped() -> None:
+    if _stopping.is_set():
+        raise ProposalStopped("another candidate of the same step passed first")
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """What one proposal came back with, its cost included, whatever happened.
+
+    A value, not module state, so it can cross from the process that made it
+    to the one that judges it (OMNI-352). *candidate* is None when there is
+    nothing to judge, and *failure* then says why: ``cut_off`` at the output
+    limit, ``refused`` before anything was sent, ``stopped``, or ``error``.
+    """
+
+    candidate: str | None
+    cost_usd: float = 0.0
+    model: str | None = None
+    usage: dict[str, Any] | None = None
+    failure: Literal["cut_off", "refused", "stopped", "error"] | None = None
+    reason: str = ""
+
+    @property
+    def answered(self) -> bool:
+        """Whether a proposal came back, whole or cut off."""
+        return self.failure in (None, "cut_off")
+
+    @property
+    def sha(self) -> str | None:
+        """The short hash the candidate is recorded under."""
+        return (None if self.candidate is None else
+                hashlib.sha256(self.candidate.encode("utf-8")).hexdigest()[:12])
+
+
+def attempt(current_source: str, baseline_latency: float, **options: Any) -> Proposal:
+    """:func:`propose`, with every way it can end returned as a :class:`Proposal`.
+
+    An error is reported with what the call cost (OMNI-55), and named as the
+    proposer's: no proposal came back, so the steps after one are the wrong
+    place to look (OMNI-175).
+    """
+    reset_last_usage()  # a propose() that fails before its call reports none
+    try:
+        candidate = propose(current_source, baseline_latency, **options)
+    except ProposalCutOff as exc:
+        failed: tuple[Literal["cut_off", "refused", "stopped", "error"], str] = (
+            "cut_off", str(exc))
+    except ProposalStopped as exc:
+        failed = "stopped", str(exc)
+    except workbench.WorkbenchRefused as exc:
+        # Refused on a retry's larger limit it is a reason not to retry
+        # (OMNI-292); on a first call, a configuration that cannot work.
+        failed = (("refused", str(exc)) if options.get("output_limit") is not None else
+                  ("error", episodic.error_reason(
+                      exc, "in the proposer, while asking for the proposal")))
+    except Exception as exc:  # noqa: BLE001 - reported with its cost, never lost
+        failed = "error", episodic.error_reason(
+            exc, "in the proposer, while asking for the proposal")
+    else:
+        return Proposal(candidate, last_cost_usd(), last_model(), last_usage())
+    return Proposal(None, last_cost_usd(), last_model(), last_usage(), *failed)
+
 
 # Stable, cacheable instructions (the system prompt). Kept byte-frozen — no
 # timestamps, per-request, or per-contract data — so prompt caching reuses it
@@ -179,6 +260,8 @@ def propose(
     history: Sequence[str] = (),
     findings: Sequence[str] = (),
     output_limit: int | None = None,
+    spend_usd: float | None = None,
+    number: int = 1,
 ) -> str:
     """Return a candidate replacement for *contract*'s target module.
 
@@ -201,6 +284,10 @@ def propose(
     (OMNI-219): an argument, because configuration set after bootstrap does
     not reach the SWE's process.
 
+    *spend_usd* lowers ``proposer.workbench_spend_usd`` for this proposal, and
+    *number* is its place among those made for the same step (OMNI-353): from
+    the second on, the prompt asks for another approach than the obvious one.
+
     *contract* says what the candidate must implement and be judged by; it
     falls back to the bootstrap ``sum_of_divisors`` contract when omitted, so
     existing callers keep working unchanged.
@@ -216,12 +303,13 @@ def propose(
                          int(config.get("proposer.workbench_runs"))):
         assert isinstance(spec, FeatureContract)
         return _workbench_complete(
-            spec, _build_prompt(current_source, spec, history) + _findings_section(findings),
-            output_limit)
+            spec, _build_prompt(current_source, spec, history) + _findings_section(findings)
+            + _another_approach(number), output_limit, spend_usd)
     if isinstance(spec, FeatureContract):
         return _complete(_BUILD_SYSTEM_PROMPT,
                          _build_prompt(current_source, spec, history)
-                         + _findings_section(findings), output_limit)
+                         + _findings_section(findings) + _another_approach(number),
+                         output_limit)
     if not isinstance(spec, OptimizationContract):  # pragma: no cover - two classes exist
         raise TypeError(f"no prompt for a {type(spec).__name__}")
     if findings:
@@ -499,11 +587,26 @@ def _findings_section(findings: Sequence[str]) -> str:
     )
 
 
+def _another_approach(number: int) -> str:
+    """What the second and later proposals of one step are also told (OMNI-353). Pure.
+
+    They start from the same prompt at the same time, so without this they
+    tend to come back as near-copies, which are judged and paid for twice.
+    """
+    if number <= 1:
+        return ""
+    return (f"\n\nThis is proposal {number} of several made independently for this task. "
+            "The first one takes the approach that looks best at once. Choose a clearly "
+            "different one that you can justify, for example another model structure, other "
+            "inputs or another way to fit, not a variation of its numbers.")
+
+
 def _complete(system: str, user_prompt: str, output_limit: int | None = None) -> str:
     """One call to the configured LLM (sis.llm); its cost and model are recorded."""
     max_tokens = (int(config.get("proposer.output_limit")) if output_limit is None
                   else int(output_limit))
     global _last_cost_usd, _last_model, _last_usage
+    _check_not_stopped()
     try:
         response = llm.get_llm_client().complete(
             system=system, user=user_prompt, max_tokens=max_tokens)
@@ -522,7 +625,8 @@ def _complete(system: str, user_prompt: str, output_limit: int | None = None) ->
 
 
 def _workbench_complete(spec: FeatureContract, user_prompt: str,
-                        output_limit: int | None = None) -> str:
+                        output_limit: int | None = None,
+                        spend_usd: float | None = None) -> str:
     """A proposal made with the workbench (OMNI-206): run code, then answer.
 
     A conversation in which the model may call ``run_python``, one run per
@@ -536,6 +640,8 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
     """
     global _last_cost_usd, _last_model, _last_usage
     limits = workbench.Limits.from_config()
+    if spend_usd is not None:
+        limits = replace(limits, spend_usd=min(limits.spend_usd, spend_usd))
     final_limit = (int(config.get("proposer.output_limit")) if output_limit is None
                    else int(output_limit))
     client = llm.get_llm_client()
@@ -570,6 +676,7 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
             raise ProposalCutOff(
                 f"the workbench reached its ${limits.spend_usd:g} spend limit before the "
                 f"final answer (max_tokens={limit}) could be sent")
+        _check_not_stopped()
         remember = getattr(client, "remember_input_count", None)
         if callable(remember):
             remember(size)
