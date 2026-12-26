@@ -104,6 +104,9 @@ def test_two_runs_then_a_module(real_proposer: list[str],
     usage = proposer.last_usage()
     assert usage is not None and usage["turns"] == 3 and usage["workbench_runs"] == 2
     assert usage["output_tokens"] == 1500
+    # OMNI-347: the last turn's own count and the limit it was sent with.
+    assert usage["last_output_tokens"] == 500
+    assert usage["last_output_limit"] == client.requests[-1]["max_tokens"]
     last = client.requests[-1]["messages"]
     assert [m["role"] for m in last] == ["user", "assistant", "user", "assistant", "user"]
     result = last[-1]["content"][0]

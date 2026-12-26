@@ -960,6 +960,23 @@ def neutral_cycle_status(impl: Mapping[str, Any]) -> str | None:
         episodic.NO_GAIN if impl.get("no_gain") else None)
 
 
+def _output_tokens(usage: Mapping[str, Any]) -> str:
+    """The output tokens a proposal used, for the cycle line. Pure.
+
+    A limit holds for one call. A proposal made over several turns therefore
+    shows its total alone, and its last turn against that turn's limit
+    (OMNI-347).
+    """
+    total, turns = usage.get("output_tokens"), usage.get("turns")
+    if isinstance(turns, int):
+        last, last_limit = usage.get("last_output_tokens"), usage.get("last_output_limit")
+        text = f"out {total} tokens in {turns} turn{'' if turns == 1 else 's'}"
+        return (f"{text}, last {last}/{last_limit}"
+                if isinstance(last, int) and isinstance(last_limit, int) else text)
+    limit = usage.get("output_limit")
+    return f"out {total}" + (f"/{limit}" if isinstance(limit, int) else "") + " tokens"
+
+
 def cycle_summary(result: Mapping[str, Any]) -> str:
     """One console line: what a cycle did, why, and what it cost. Pure (OMNI-123).
 
@@ -1007,9 +1024,7 @@ def cycle_summary(result: Mapping[str, Any]) -> str:
                      f"${float(econ['budget_usd']):.2f}")
     usage = result.get("usage")
     if isinstance(usage, Mapping) and isinstance(usage.get("output_tokens"), int):
-        limit = usage.get("output_limit")
-        out = f"out {usage['output_tokens']}" + (f"/{limit}" if isinstance(limit, int) else "")
-        money.append(f"{out} tokens")
+        money.append(_output_tokens(usage))
     held = result.get("holdout")
     if isinstance(held, Mapping) and status != holdout.HOLDOUT_SPENT:
         money.append(f"holdout {held.get('remaining')} of {held.get('limit')} left")

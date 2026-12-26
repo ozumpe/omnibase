@@ -169,6 +169,13 @@ class EpisodicEvent:
     # (OMNI-216). Reported here only: it is measured on held-out answers, so no
     # prompt, ticket or public page shows it (M31).
     worst_miss: float | None = None
+    # A proposal made over several turns (OMNI-347): how many, and the last
+    # turn's output tokens and limit. ``output_tokens`` above is then the total
+    # of all turns, which ``output_limit``, one call's limit, does not bound.
+    # None for a one-call proposal and on older rows.
+    turns: int | None = None
+    last_output_tokens: int | None = None
+    last_output_limit: int | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -449,6 +456,7 @@ _DUCK_TYPES: dict[str, str] = {
     "trigger": "VARCHAR", "trigger_mae": "DOUBLE", "trigger_basis": "VARCHAR",
     "resubmitted": "BOOLEAN", "trigger_firings": "VARCHAR", "trigger_predictor": "VARCHAR",
     "gauntlet_seed": "BIGINT", "worst_miss": "DOUBLE",
+    "turns": "BIGINT", "last_output_tokens": "BIGINT", "last_output_limit": "BIGINT",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 
@@ -723,6 +731,9 @@ def event_from_cycle_result(
         resubmitted=result.get("resubmitted") is True,
         gauntlet_seed=_opt_count(result.get("gauntlet_seed")),
         worst_miss=_opt_miss(result.get("worst_miss")),
+        turns=_opt_count(usage.get("turns")),
+        last_output_tokens=_opt_count(usage.get("last_output_tokens")),
+        last_output_limit=_opt_count(usage.get("last_output_limit")),
     )
 
 

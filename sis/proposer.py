@@ -586,8 +586,12 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
         if counts is not None:
             for key in totals:
                 totals[key] += int(getattr(counts, key))
+        # The totals cover every turn, a limit only one call: the last turn's own
+        # count and limit are what can be compared (OMNI-347).
         _last_usage = {**totals, "output_limit": final_limit, "stop_reason": reply.stop_reason,
-                       "turns": turns, "workbench_runs": runs}
+                       "turns": turns, "workbench_runs": runs,
+                       "last_output_tokens": counts.output_tokens if counts else None,
+                       "last_output_limit": limit}
         if not open_ or (not turn.calls and not reply.truncated):
             if reply.truncated:
                 raise ProposalCutOff(
