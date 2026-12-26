@@ -88,11 +88,14 @@ from sis.fixture_builder import (  # noqa: E402
     build,
     build_training,
 )
+from sis.modelled_actors import of_contract  # noqa: E402
 from sis.paths import SPECS_DIR  # noqa: E402
 from sis.sensor_input import SourceRules  # noqa: E402
 
 DATA = pathlib.Path(__file__).resolve().parent / "data"
-CALIFORNIA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
+# What each fixture asks: the target of the modelled actor its contract forecasts.
+PERSISTENCE_TARGET = of_contract("ca_price_persistence").target
+WHOLESALE_TARGET = of_contract("ca_price_wholesale").target
 
 
 @dataclass(frozen=True)
@@ -127,13 +130,13 @@ FIXTURES = {
     # never a licensed series such as the LA spot price (OMNI-163). The build
     # refuses one in a public fixture in any case (OMNI-187).
     "ca_price_next_week": Fixture(
-        CALIFORNIA, datetime.date(2022, 8, 8), DATA / "eia_release_calendar_2021_2022.json",
+        PERSISTENCE_TARGET, datetime.date(2022, 8, 8), DATA / "eia_release_calendar_2021_2022.json",
         "OMNI-35", inputs=EIA_PUBLIC_SERIES, last=datetime.date(2022, 11, 28)),
     # The spot price for Monday comes out on Wednesday and is taken as known on
     # Thursday at 17:00 ET (sis.adapters_real.eia_published), a day after the
     # retail price: the question waits for it.
     "ca_price_wholesale": Fixture(
-        CALIFORNIA, datetime.date(2020, 1, 6), DATA / "eia_release_calendar_2018_2026.json",
+        WHOLESALE_TARGET, datetime.date(2020, 1, 6), DATA / "eia_release_calendar_2018_2026.json",
         "OMNI-163", inputs=frozenset(EIA_SERIES), ask_after=datetime.timedelta(days=1),
         private=True),
 }

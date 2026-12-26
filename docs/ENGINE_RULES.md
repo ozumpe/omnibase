@@ -72,7 +72,8 @@ touch the code a rule is about. History (what changed when) belongs in
   minimum, is over the error budget, so a twin that starts crashing cannot sit
   behind its last healthy weeks. The series they judge is kept
   after each capture (OMNI-198, `sis/error_series.py`, STRICT): each week
-  scored once per predictor version, appended to the episodic store, a later
+  scored once per predictor version, for every modelled actor's live contract
+  and the run's own, appended to the episodic store, a later
   vintage of an actual a revision row, never an overwrite; `as_steps` turns it
   into their steps. **They start cycles in `--loop` only with
   `--loop-trigger model-error`** (OMNI-197, off by default: `loop.trigger`
@@ -88,7 +89,15 @@ touch the code a rule is about. History (what changed when) belongs in
   holdout budget apply unchanged. The knobs are config (`model_error.*`,
   STRICT): `mae_budget` (acceptable error) and `breach_weeks` (how long,
   counted in whole windows of `window_weeks` that share no week), plus
-  `skill_floor` and `min_weeks`. **Refine often** while there is no good base:
+  `skill_floor` and `min_weeks`. **Each modelled actor is declared once**, in
+  `sis/modelled_actors.py` (OMNI-356, D9, POLICY-FORBIDDEN): its contracts and
+  which one is live, the series it forecasts, the unit, and any of
+  `mae_budget`, `skill_floor` and `breach_weeks` of its own; one it leaves out
+  is the config's. Scoring, the trigger, the futility stop and the worst-weeks
+  list take the target from there, and no other module names it (a test holds
+  the exceptions: the price viewers, the landing page, the sensor's lists). A
+  target in another unit than declared is refused, since the budget is in that
+  unit. A "modelled actor" is never an engineering role. **Refine often** while there is no good base:
   a tight budget and a short breach, e.g. `--model-error-mae-budget 0.10
   --model-error-breach-weeks 4 --model-error-window-weeks 2
   --model-error-min-weeks 2`. **Leave it alone** once the model is good: a
@@ -746,7 +755,9 @@ touch the code a rule is about. History (what changed when) belongs in
     spend (`sis/parallel.py`, OMNI-353), what a candidate may remember of its exam and
     which weeks count then (`sis/memorised.py`, OMNI-226), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
-    error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
+    error is computed (`sis/prediction_error.py`, OMNI-36), which actors are
+    modelled and at what error each is acted on (`sis/modelled_actors.py`,
+    OMNI-356), the proper scoring
     rules a stochastic forecast is judged by (`sis/scoring.py`, OMNI-312), how judgements of a
     held-out fixture are counted (`sis/holdout.py`, OMNI-207), when retraining
     stops as futile (`sis/futility.py`, OMNI-228), what the
@@ -864,7 +875,10 @@ touch the code a rule is about. History (what changed when) belongs in
   (FORBIDDEN) and its review, saves, then sends it; the spend cap may refuse
   it. The retry's verdict decides the cycle. A retry cut off too opens the
   breaker with a reason that names both limits, since no cycle at them will
-  do better. A save that fails, before or after, opens the breaker and
+  do better. A proposal that met `proposer.workbench_spend_usd` instead is not
+  retried (OMNI-365): a larger output limit makes each turn dearer, so it would
+  meet that limit sooner. The cycle fails with a reason naming that key, and so
+  does the breaker when it was the retry that met it. A save that fails, before or after, opens the breaker and
   pages, and a reservation no outcome replaced (found at boot, or still
   outstanding at the next reservation) counts as spent and as a failure. A failed save used to warn and go on, so a restart forgot the
   spend since the last save. **An older snapshot never replaces a newer one**
@@ -1194,13 +1208,18 @@ in `CHANGELOG.md`):
   strict). On, a PR holds only runs of its own contract (`feature.holds`),
   read from its title; one whose title names no registered contract still
   holds every run. A process runs one contract (`contracts.default`, or
-  `main.py`'s contract) and one loop runs per box, so the green slot stays
-  single, but the episodic state remembers one pending PR per contract
-  (OMNI-282): a run of B neither adopts nor restores A's PR, and A's record,
-  merged or closed meanwhile, is still there for A's next run. A green canary
-  that a surviving detached cluster still holds for A's PR does not hold a run
-  of B (`loop.holding_canary`); B's canary then takes green as a fresh process
-  would. Off, every open `feature/` PR holds every run, as above.
+  `main.py`'s contract), and the episodic state remembers one pending PR per
+  contract (OMNI-282): a run of B neither adopts nor restores A's PR, and A's
+  record, merged or closed meanwhile, is still there for A's next run. Off,
+  every open `feature/` PR holds every run, as above.
+- **One deploy slot per contract** (OMNI-357): blue, green, the live version
+  and the pending PR are kept by contract in the `SelfModel`, and
+  `Workspace.clouds` has one adapter per contract. A merge, a close or a
+  restore touches only the slot its PR is in (`SelfModel.slot_of`), whatever
+  `loop.hold_per_contract` says; that setting only decides which slots hold a
+  run (`loop.holding_deployments`). A PR whose contract cannot be told has a
+  slot of its own, which holds every run. `sis.admin status` and the operator
+  console show one line per modelled actor.
 - **It closes a PR it did not verify** (OMNI-70): a cycle that ends
   `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
   PR with a comment giving the outcome (`org.close_unverified_pr`,

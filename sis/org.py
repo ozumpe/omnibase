@@ -248,9 +248,11 @@ def cut_off_retry_limit(impl: Mapping[str, Any], retry_limit: int) -> int | None
 
     Only a proposal cut off at its output limit is retried (OMNI-219), and
     only once, at ``proposer.retry_output_limit``: a retry no larger than the
-    call it repeats would be cut off the same way, so there is none then.
+    call it repeats would be cut off the same way, so there is none then. Nor
+    after the workbench's spend limit (OMNI-365): a larger output limit makes
+    each turn's worst case dearer, so the retry would meet it sooner.
     """
-    if not impl.get("cut_off"):
+    if not impl.get("cut_off") or impl.get("cut_off_limit") == "spend":
         return None
     usage = impl.get("usage")
     first = usage.get("output_limit") if isinstance(usage, Mapping) else None
@@ -259,12 +261,17 @@ def cut_off_retry_limit(impl: Mapping[str, Any], retry_limit: int) -> int | None
     return retry_limit
 
 
-def cut_off_twice(first_limit: object, retry_limit: int) -> str:
+def cut_off_twice(first_limit: object, retry_limit: int, met: object = "output") -> str:
     """Why the run stops when the retry is cut off too. Pure (OMNI-219).
 
     A breaker reason a person acts on: the limits are too small for what the
-    contract asks, and no number of cycles at them will change that.
+    contract asks, and no number of cycles at them will change that. *met* is
+    the limit that stopped the retry; the two need different remedies (OMNI-365).
     """
+    if met == "spend":
+        first = f" at {first_limit} output tokens" if isinstance(first_limit, int) else ""
+        return (f"proposal cut off{first}, and its retry at {retry_limit} reached the "
+                "workbench's spend limit; raise proposer.workbench_spend_usd")
     first = f"{first_limit} and then " if isinstance(first_limit, int) else ""
     return (f"proposal cut off twice, at {first}{retry_limit} output tokens; raise "
             "proposer.retry_output_limit (and proposer.output_limit)")
@@ -813,12 +820,8 @@ def _restore_one(handles: Mapping[str, Any], store: episodic.EpisodicStore,
         return (f"[sis] {label} from the last run is not held: this run is for "
                 f"{running} (loop.hold_per_contract, OMNI-142)")
     try:
-        adopting = handles["DevOps"].adopt_pending
-        outcome = ray.get(
-            adopting.remote(pr_id, str(record["version"]), contract,
-                            running=running, per_contract=True)
-            if per_contract else
-            adopting.remote(pr_id, str(record["version"]), contract))
+        outcome = ray.get(handles["DevOps"].adopt_pending.remote(
+            pr_id, str(record["version"]), contract))
     except Exception as exc:  # noqa: BLE001 - an outage keeps the hold; it never releases it
         return (f"[sis] HOLDING for {label} from the last run: could not check it on "
                 f"{repo} ({exc}). No cycle starts until it can be checked.")
@@ -1573,10 +1576,14 @@ def run_cycle(
         # A proposal cut off at its output limit is retried once, at a larger
         # one (OMNI-219, Olaf's option B). The cut-off call is charged and the
         # retry reserved and saved before it is sent, like a cycle of its own;
-        # the spend cap may refuse it. Cut off again, the run stops below.
+        # the spend cap may refuse it. Cut off again, the run stops below. One
+        # that met the workbench's spend limit is not retried (OMNI-365).
         halt: str | None = None
         retry_limit = cut_off_retry_limit(
             impl, int(config.get("proposer.retry_output_limit")))
+        if impl.get("cut_off") and impl.get("cut_off_limit") == "spend":
+            impl["reason"] = (f"{impl['reason']}; not retried: if this repeats, raise "
+                              "proposer.workbench_spend_usd")
         if retry_limit is not None:
             first_usage = impl.get("usage")
             first_limit = (first_usage.get("output_limit")
@@ -1631,7 +1638,8 @@ def run_cycle(
                     # The reason stays the retry's own, which the gate and the
                     # neutral statuses are read from; its usage shows the larger limit.
                     if impl.get("cut_off"):
-                        halt = cut_off_twice(first_limit, retry_limit)
+                        halt = cut_off_twice(first_limit, retry_limit,
+                                             impl.get("cut_off_limit"))
         return _conclude(impl, plan, halt)
 
     def _implemented(impl: Mapping[str, Any]) -> None:

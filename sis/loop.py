@@ -40,6 +40,7 @@ if TYPE_CHECKING:
     from sis.contract import FeatureContract
     from sis.futility import Guard
     from sis.model_error import BudgetRule, Decision, SkillRule
+    from sis.modelled_actors import ModelledActor
     from sis.ports import Cloud
     from sis.prediction_error import Step
 
@@ -699,12 +700,15 @@ class RetrainBrake:
         return self.guard.acted(self.contract, basis=self.basis)
 
 
-def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
+def model_error_rules(settings: Any, actor: ModelledActor | None = None
+                      ) -> tuple[BudgetRule, SkillRule, int]:
     """The two rules and the window size the ``model_error`` config section names.
 
     ``breach_weeks`` (how long) becomes the number of windows in a row that
     cover it; ``mae_budget`` (acceptable error) and ``skill_floor`` are the
-    thresholds. Raises ``ValueError`` for a setting the rules refuse.
+    thresholds. *actor*'s own replace them, one by one, where it declares any
+    (:mod:`sis.modelled_actors`, D9). Raises ``ValueError`` for a setting the
+    rules refuse.
     """
     from sis.model_error import BudgetRule, SkillRule, windows_for
 
@@ -713,10 +717,15 @@ def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
     if minimum > window:
         raise ValueError(f"model_error.min_weeks ({minimum}) is more than "
                          f"model_error.window_weeks ({window}): no window could breach")
-    windows = windows_for(int(settings.breach_weeks), window)
-    return (BudgetRule(mae_budget=float(settings.mae_budget), min_scored=minimum,
+
+    def own(name: str) -> Any:
+        declared = getattr(actor, name) if actor is not None else None
+        return getattr(settings, name) if declared is None else declared
+
+    windows = windows_for(int(own("breach_weeks")), window)
+    return (BudgetRule(mae_budget=float(own("mae_budget")), min_scored=minimum,
                        windows=windows),
-            SkillRule(skill_floor=float(settings.skill_floor), min_paired=minimum,
+            SkillRule(skill_floor=float(own("skill_floor")), min_paired=minimum,
                       windows=windows),
             window)
 
@@ -724,16 +733,17 @@ def model_error_rules(settings: Any) -> tuple[BudgetRule, SkillRule, int]:
 def scored_steps(store: Any, predictor: Any) -> Callable[[], Sequence[Step]]:
     """Reads the live predictor's scored series from the episodic *store*, each tick.
 
-    *predictor* returns an :class:`~sis.error_series.Predictor`. Its version
-    is taken from its source on every read, so once a better predictor is
+    *predictor* returns an :class:`~sis.error_series.Predictor`; the series is
+    the target of the modelled actor its contract belongs to. Its version is
+    taken from its source on every read, so once a better predictor is
     merged, its own (fresh) series is judged, not the one that started the cycle.
     """
-    from sis import error_series
-    from sis.prediction_error import CALIFORNIA
+    from sis import error_series, modelled_actors
 
     def _read() -> Sequence[Step]:
-        return error_series.as_steps(store.scored(), target=CALIFORNIA,
-                                     predictor=predictor().version)
+        live = predictor()
+        return error_series.as_steps(store.scored(), predictor=live.version,
+                                     target=modelled_actors.of_contract(live.contract).target)
 
     return _read
 
@@ -752,24 +762,31 @@ def canary_in_flight(deployment: Mapping[str, Any]) -> str | None:
     return str(green) if green else None
 
 
-def holding_canary(deployment: Mapping[str, Any], running: str, *,
-                   per_contract: bool) -> str | None:
-    """The green version that holds a run of *running*, if any. Pure (OMNI-282).
+def holding_deployments(deployments: Mapping[str, Mapping[str, Any]], running: str, *,
+                        per_contract: bool) -> list[Mapping[str, Any]]:
+    """The slots whose canary holds a run of *running*, longest held first. Pure.
 
-    :func:`canary_in_flight`, unless ``loop.hold_per_contract`` is on and the
-    canary waits on a PR of another contract: a surviving detached SelfModel
-    then still holds green for that contract, and a run of this one goes on as
-    a fresh process would. A canary whose PR's contract is unknown holds every
-    run (:func:`sis.feature.holds`).
+    *deployments* is ``SelfModel.deployments()``, one slot per contract
+    (OMNI-357). With ``loop.hold_per_contract`` on, only this contract's own
+    and any whose contract is unknown (:func:`sis.feature.holds`); off, every
+    occupied one (OMNI-282).
     """
     from sis.feature import holds
 
-    green = canary_in_flight(deployment)
-    if green is None:
-        return None
-    pending = deployment.get("pending_contract")
-    return green if holds(None if pending is None else str(pending), running,
-                          per_contract=per_contract) else None
+    return [d for name, d in deployments.items()
+            if canary_in_flight(d) is not None
+            and holds(d.get("pending_contract") or name or None, running,
+                      per_contract=per_contract)]
+
+
+def holding_canary(deployments: Mapping[str, Mapping[str, Any]], running: str, *,
+                   per_contract: bool) -> str | None:
+    """The green version that holds a run of *running*, if any. Pure.
+
+    The first of :func:`holding_deployments`.
+    """
+    held = holding_deployments(deployments, running, per_contract=per_contract)
+    return canary_in_flight(held[0]) if held else None
 
 
 def pending_merge(deployment: Mapping[str, Any]) -> str | None:
@@ -864,7 +881,7 @@ def serve(
     a real served canary matters, unlike a single demo cycle.
 
     ``one_canary_in_flight`` (default on) holds the next cycle while a canary
-    still occupies the green slot — see :func:`canary_in_flight`.
+    still occupies a green slot this run waits on — see :func:`holding_deployments`.
 
     ``watch_merges`` (default on) is what *releases* that hold. On every tick
     where a canary is held, the loop re-reads the pending PR and, if a human
@@ -923,35 +940,34 @@ def serve(
         paused = ray.get(ceo.pause_reason.remote()) is not None
         held_by = None
         if one_canary_in_flight and not breaker_open:
-            deployment = ray.get(self_model.deployment.remote())
-            held_by = holding_canary(deployment, active,
-                                     per_contract=bool(config.get("loop.hold_per_contract")))
-            # Check for a human merge *before* deciding to hold, so the tick
-            # that observes the merge is also the tick that may start the next
-            # cycle — rather than idling one whole interval after the release.
-            pending = pending_merge(deployment) if (held_by and watch_merges) else None
-            if pending:
-                seen = ray.get(devops.observe_merge.remote(pending))
+            for deployment in holding_deployments(
+                    ray.get(self_model.deployments.remote()), active,
+                    per_contract=bool(config.get("loop.hold_per_contract"))):
+                # Check for a human merge *before* deciding to hold, so the tick
+                # that observes the merge is also the tick that may start the next
+                # cycle — rather than idling one whole interval after the release.
+                pending = pending_merge(deployment) if watch_merges else None
+                seen = ray.get(devops.observe_merge.remote(pending)) if pending else {}
+                if not (seen.get("promoted") or seen.get("released")):
+                    held_by = held_by or canary_in_flight(deployment)
+                    continue
                 # A merge promotes; a close without merging releases (OMNI-57).
                 # Either way a human has decided, so the PR is no longer
-                # remembered for the next start (OMNI-126).
-                if seen["promoted"] or seen.get("released"):
-                    held_by = None
-                    # Printed and logged either way, so a run's loop.log and
-                    # episodic log say what the human decided (OMNI-57, OMNI-185).
-                    print(f"[sis] PR {pending} was merged: promoted; cycles build on it"
-                          if seen["promoted"] else
-                          f"[sis] PR {pending} was {seen.get('reason')}: hold released",
-                          flush=True)
-                    store = episodic.get_episodic_store()
-                    # The agent's own merge, seen late, is still the agent's (OMNI-280).
-                    org.record_decision(store, seen,
-                                        merged_by=org.pending_merged_by(store, pending))
-                    org.forget_pending_pr(store, pending)
-                    if develop is not None and (
-                            judged := org.apply_develop_judgment(handles, store, develop,
-                                                                 seen)):
-                        print(judged, flush=True)
+                # remembered for the next start (OMNI-126). Printed and logged,
+                # so a run's loop.log and episodic log say what the human
+                # decided (OMNI-57, OMNI-185).
+                print(f"[sis] PR {pending} was merged: promoted; cycles build on it"
+                      if seen["promoted"] else
+                      f"[sis] PR {pending} was {seen.get('reason')}: hold released",
+                      flush=True)
+                store = episodic.get_episodic_store()
+                # The agent's own merge, seen late, is still the agent's (OMNI-280).
+                org.record_decision(store, seen,
+                                    merged_by=org.pending_merged_by(store, str(pending)))
+                org.forget_pending_pr(store, str(pending))
+                if develop is not None and (
+                        judged := org.apply_develop_judgment(handles, store, develop, seen)):
+                    print(judged, flush=True)
             if held_by:
                 ray.get(workspace.emit.remote("loop.held_for_canary", version=held_by))
             elif not paused:

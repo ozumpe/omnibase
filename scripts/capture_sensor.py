@@ -14,10 +14,11 @@ is.
 
 After the capture it scores the predictor on the weeks that became scorable
 (``scripts/score_capture.py``, OMNI-198) and keeps them in the episodic
-store's error series. The predictor scored is the deployed one of
-``--contract`` if that is a forecasting contract, else of the twin. ``--no-score``
-skips that. A scoring that fails is printed and leaves the capture as it is;
-the exit code is the capture's.
+store's error series: every modelled actor's live contract
+(``sis/modelled_actors.py``), and ``--contract`` too if that is another
+forecasting contract. ``--no-score`` skips that. A scoring that fails is
+printed and leaves the capture and the other scorings as they are; the exit
+code is the capture's.
 
 Usage:
     poetry run python scripts/capture_sensor.py [--no-events] [--no-score] [--contract NAME]
@@ -48,8 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-events", action="store_true",
                         help="do not derive the refinery-outage events afterwards")
     parser.add_argument("--contract", default=None,
-                        help="whose predictor to score (default: contracts.default, else "
-                        "the twin)")
+                        help="a forecasting contract to score besides each modelled "
+                        "actor's live one (default: contracts.default)")
     args = parser.parse_args(argv)
     sensor = EIASensor()
     report = sensor.capture()
@@ -76,19 +77,31 @@ def events(trace: pathlib.Path) -> None:
 
 
 def score(trace: pathlib.Path, contract: str | None = None) -> None:
-    """Score what the capture made scorable. Never fails the capture: it is kept."""
+    """Score every modelled actor on what the capture made scorable.
+
+    *contract*, or ``contracts.default``, is scored too when it forecasts.
+    Never fails the capture, nor one scoring for another: each is kept.
+    """
     from sis import config, episodic, error_series
     from sis.adapters import InMemoryTelemetry
 
     try:
         store = episodic.get_episodic_store(str(config.get("episodic.store")))
-        scored = error_series.score_trace(trace, rules=EIA_RULES,
-                                          predictor=error_series.live_predictor(contract),
-                                          store=store, telemetry=InMemoryTelemetry())
-        print(scored.report())
+        chosen = error_series.scored_contracts(
+            contract or str(config.get("contracts.default") or ""))
     except Exception as exc:  # noqa: BLE001 - the capture is appended; say why scoring was not
         print(f"scoring failed, the capture is kept: {type(exc).__name__}: {exc}",
               file=sys.stderr)
+        return
+    for one in chosen:
+        try:
+            scored = error_series.score_trace(trace, rules=EIA_RULES,
+                                              predictor=error_series.live_predictor(one.name),
+                                              store=store, telemetry=InMemoryTelemetry())
+            print(scored.report())
+        except Exception as exc:  # noqa: BLE001 - as above, and the other actors still count
+            print(f"scoring {one.name} failed, the capture is kept: "
+                  f"{type(exc).__name__}: {exc}", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -74,7 +74,8 @@ next weekly run scores those weeks again, which does no harm.
   declared series and appends to `runtime/sensor_traces/eia.jsonl`.
 - Derives the refinery-outage flags into `runtime/sensor_traces/events.jsonl`
   (`--no-events` skips it).
-- Scores the live predictor on newly scorable weeks into the episodic error
+- Scores every modelled actor's live predictor (`sis/modelled_actors.py`), and
+  the run's own contract's, on newly scorable weeks into the episodic error
   series, `runtime/episodic_scored.jsonl` (`--no-score` skips it).
 - Prints received, appended, reconstructed and refused counts.
 - **Exit 0:** no problem reported. **Exit 1:** a refusal, a missing series or a

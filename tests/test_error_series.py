@@ -11,6 +11,7 @@ triggers as steps.
 from __future__ import annotations
 
 import datetime
+import functools
 import importlib.util
 import json
 import pathlib
@@ -19,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from sis import episodic, error_series, model_error, prediction_error
+from sis import episodic, error_series, model_error, modelled_actors, prediction_error
 from sis.adapters import InMemoryTelemetry
 from sis.adapters_real import EIA_RULES, eia_period, eia_published
 from sis.episodic import JsonlEpisodicStore, NullEpisodicStore, ScoredWeek
@@ -27,7 +28,8 @@ from sis.paths import PROJECT_ROOT
 from sis.prediction_error import Question
 from sis.sensor_trace import Fetched, capture_lines, read_back
 
-CA = prediction_error.CALIFORNIA
+CA = modelled_actors.CALIFORNIA
+score_new = functools.partial(error_series.score_new, target=CA)
 US = "PET.EMM_EPMRR_PTE_NUS_DPG.W"
 UNIT = "Dollars per Gallon"
 FETCHED = datetime.datetime(2026, 10, 15, 2, 0, tzinfo=datetime.UTC)
@@ -80,7 +82,7 @@ def _score(lines: list[dict[str, Any]], store: episodic.EpisodicStore, asker: _A
            source: str = SOURCE, since: datetime.datetime | None = None,
            telemetry: InMemoryTelemetry | None = None) -> error_series.Scored:
     readings, absent = read_back(lines, EIA_RULES)
-    return error_series.score_new(
+    return score_new(
         readings, absent, source=source, ask=asker, store=store,
         capture=error_series.last_capture(lines), unit=UNIT,
         since=since or datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC),
@@ -149,7 +151,7 @@ def test_a_failed_week_is_kept_and_asked_again(tmp_path: pathlib.Path) -> None:
         return [RuntimeError("boom") if q.week.date() == fails else _persistence(q.state)
                 for q in asked]
 
-    first = error_series.score_new(
+    first = score_new(
         readings, absent, source=SOURCE, ask=flaky, store=store, capture="c0",
         since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
     [failed] = [row for row in store.scored() if row.week[:10] == fails.isoformat()]
@@ -158,7 +160,7 @@ def test_a_failed_week_is_kept_and_asked_again(tmp_path: pathlib.Path) -> None:
     assert first.failed == 1 and "1 failed" in first.report()
     # Failing again adds nothing; answering at last supersedes the failed row.
     held = len(store.scored())
-    error_series.score_new(readings, absent, source=SOURCE, ask=flaky, store=store,
+    score_new(readings, absent, source=SOURCE, ask=flaky, store=store,
                            capture="c1", since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
     assert len(store.scored()) == held
     asker = _Asker()
@@ -184,9 +186,9 @@ def test_a_predictor_that_starts_crashing_breaches_the_error_budget(
     for n in range(1, 9):
         lines = lines + _capture(lines, {day: PRICES[day] for day in DAYS[:6 + n]}, n)
         readings, absent = read_back(lines, EIA_RULES)
-        error_series.score_new(readings, absent, source=SOURCE, ask=crash, store=store,
-                               capture=f"c{n}",
-                               since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
+        score_new(readings, absent, source=SOURCE, ask=crash, store=store,
+                  capture=f"c{n}",
+                  since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
     steps = error_series.as_steps(store.scored(), target=CA,
                                   predictor=error_series.version(SOURCE))
     budget = model_error.BudgetRule(mae_budget=1.0, min_scored=4, windows=1)
@@ -203,8 +205,8 @@ def test_the_first_scoring_starts_a_quarter_back(tmp_path: pathlib.Path) -> None
     lines = _capture([], {day: 5.0 + i / 100 for i, day in enumerate(days)}, 0)
     readings, absent = read_back(lines, EIA_RULES)
     asker = _Asker()
-    error_series.score_new(readings, absent, source=SOURCE, ask=asker, store=store, capture="c0")
-    asked = prediction_error.questions(readings, absent)
+    score_new(readings, absent, source=SOURCE, ask=asker, store=store, capture="c0")
+    asked = prediction_error.questions(readings, absent, target=CA)
     last = max(q.at for q in asked)
     assert asker.weeks and all(
         q.at >= last - datetime.timedelta(weeks=error_series.FIRST_WEEKS)

@@ -13,6 +13,25 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-357: each contract has its own deploy slot: blue, green, live version and
+  pending PR in the `SelfModel`, and one deploy adapter in the `Workspace`.
+  Merging or closing one contract's PR no longer touches another's, and after a
+  restart both are held. A PR whose contract cannot be told still holds every
+  contract. Which PRs hold a run is still `loop.hold_per_contract`, off by
+  default. `sis.admin status` and the operator console show one line per
+  modelled actor.
+- OMNI-356: each modelled actor is declared once, in `sis/modelled_actors.py`
+  (FORBIDDEN): its contracts and the live one, the series it forecasts, the
+  unit, and its own error budget, skill floor and breach length, with
+  `model_error.*` as the default. Scoring, the model-error trigger, the futility
+  stop and the worst-weeks list read the target from there. A capture scores
+  every declared actor, not only the run's contract. Only California's price is
+  declared, without thresholds of its own, so the trigger decides as before.
+- OMNI-365 (L103): a proposal that stopped at the workbench's spend limit is no
+  longer retried at a larger output limit, which only made it dearer. The
+  cycle's reason, and the breaker's when a retry stops there, name
+  `proposer.workbench_spend_usd` instead of the output limits. An answer cut off
+  at its output limit is still retried once.
 - OMNI-212 (OMNI-351 to 354): a step of a feature contract can ask for several
   proposals at the same time (`loop.parallel_candidates`, at most 4; the AWS
   run's `--parallel`). They are judged one at a time in the order they arrive,

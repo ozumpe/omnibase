@@ -10,6 +10,7 @@ reach telemetry and the SelfModel's provenance; and nothing here starts a cycle.
 from __future__ import annotations
 
 import datetime
+import functools
 import importlib.util
 import json
 import pathlib
@@ -19,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from sis import gauntlet, policy, prediction_error, replay, scenarios
+from sis import gauntlet, modelled_actors, policy, prediction_error, replay, scenarios
 from sis.adapters import InMemoryTelemetry
 from sis.adapters_real import EIA_RULES, eia_period, eia_published
 from sis.clock import ReplayClock
@@ -29,7 +30,9 @@ from sis.ports import Reading
 from sis.sensor_input import Absent
 from sis.sensor_trace import Fetched, capture_lines, read_back
 
-CA = prediction_error.CALIFORNIA
+CA = modelled_actors.CALIFORNIA
+questions = functools.partial(prediction_error.questions, target=CA)
+score = functools.partial(prediction_error.score, target=CA)
 US = "PET.EMM_EPMRR_PTE_NUS_DPG.W"
 UNIT = "Dollars per Gallon"
 FETCHED = datetime.datetime(2026, 10, 15, 2, 0, tzinfo=datetime.UTC)
@@ -72,7 +75,7 @@ def _persistence(state: dict[str, Any]) -> float:
 # -- the questions ------------------------------------------------------------
 
 def test_one_question_per_week_in_the_order_its_value_became_known() -> None:
-    asked = prediction_error.questions(*_readings())
+    asked = questions(*_readings())
     assert [q.week.date() for q in asked] == list(PRICES)
     assert [q.at for q in asked] == sorted(q.at for q in asked)
     assert all(q.at > q.week for q in asked)
@@ -83,7 +86,7 @@ def test_one_question_per_week_in_the_order_its_value_became_known() -> None:
 
 def test_the_predictor_is_never_shown_a_value_before_its_known_at() -> None:
     readings, absent = _readings()
-    asked = prediction_error.questions(readings, absent)
+    asked = questions(readings, absent)
     seen: list[tuple[datetime.datetime, list[dict[str, Any]]]] = []
 
     def recording(state: dict[str, Any]) -> float:
@@ -106,16 +109,16 @@ def test_the_predictor_is_never_shown_a_value_before_its_known_at() -> None:
 
 def test_a_window_and_a_clock() -> None:
     readings, absent = _readings()
-    every = prediction_error.questions(readings, absent)
+    every = questions(readings, absent)
     clock = ReplayClock(every[0].at - datetime.timedelta(days=1))
-    some = prediction_error.questions(readings, absent, start=every[2].at, end=every[5].at,
-                                      clock=clock)
+    some = questions(readings, absent, start=every[2].at, end=every[5].at,
+                     clock=clock)
     assert [q.week for q in some] == [q.week for q in every[2:5]]
     assert clock.now() == every[4].at
 
 
 def test_lookback_limits_the_history_shown() -> None:
-    asked = prediction_error.questions(*_readings(), lookback=datetime.timedelta(weeks=2))
+    asked = questions(*_readings(), lookback=datetime.timedelta(weeks=2))
     last = asked[-1]
     weeks = {datetime.datetime.fromisoformat(r["event_time"]) for r in last.state["readings"]}
     assert min(weeks) >= last.week - datetime.timedelta(weeks=2)
@@ -137,7 +140,7 @@ def test_a_revision_is_the_actual_and_a_withdrawal_is_skipped() -> None:
         provenance={"url": "https://www.eia.gov/opendata/bulk/PET.zip", "sha256": "cd" * 32,
                     "attribution": "Source: U.S. Energy Information Administration (Oct 2026)"})
     readings, absent = read_back(first + later_lines, EIA_RULES)
-    asked = {q.week.date(): q for q in prediction_error.questions(readings, absent)}
+    asked = {q.week.date(): q for q in questions(readings, absent)}
     assert asked[days[2]].actual == 5.50
     assert asked[days[5]].actual is None
     assert asked[days[5]].next_week is not None and asked[days[5]].next_week.date() == days[6]
@@ -146,7 +149,7 @@ def test_a_revision_is_the_actual_and_a_withdrawal_is_skipped() -> None:
 def test_a_missing_week_is_a_gap_not_the_week_after() -> None:
     prices = {day: value for day, value in PRICES.items() if day != list(PRICES)[4]}
     readings, absent = read_back(_trace(prices), EIA_RULES)
-    asked = {q.week.date(): q for q in prediction_error.questions(readings, absent)}
+    asked = {q.week.date(): q for q in questions(readings, absent)}
     gap = asked[list(PRICES)[3]]
     assert gap.actual is None and gap.next_week is None
 
@@ -180,14 +183,14 @@ def test_a_next_week_known_when_asked_is_skipped_never_scored() -> None:
     # at the same fetch. Asked about 26 Sep, the view held 3 Oct too, and
     # persistence, returning it, scored an error of 0.
     days = list(PRICES)
-    asked = prediction_error.questions(*_skipped_capture())
+    asked = questions(*_skipped_capture())
     by_week = {q.week.date(): q for q in asked}
     leaked = by_week[days[-2]]
     assert leaked.at == by_week[days[-1]].at
     assert any(r["event_time"] == by_week[days[-1]].week.isoformat()
                for r in leaked.state["readings"] if r["series"] == CA)
     assert leaked.actual is None and leaked.skip
-    report = prediction_error.score(asked, prediction_error.ask(_persistence, asked))
+    report = score(asked, prediction_error.ask(_persistence, asked))
     step = next(s for s in report.steps if s.week.date() == days[-2])
     assert step.error is None and "already known" in step.note
     assert all(s.error != 0 for s in report.scored)
@@ -197,9 +200,9 @@ def test_a_next_week_known_when_asked_is_skipped_never_scored() -> None:
 # -- the score ------------------------------------------------------------------
 
 def test_the_error_is_signed_and_the_summary_counts_skips() -> None:
-    asked = prediction_error.questions(*_readings())
-    report = prediction_error.score(asked, prediction_error.ask(_persistence, asked),
-                                    unit=UNIT, source="test")
+    asked = questions(*_readings())
+    report = score(asked, prediction_error.ask(_persistence, asked),
+                   unit=UNIT, source="test")
     values = list(PRICES.values())
     expected = [a - b for a, b in zip(values, values[1:], strict=False)]
     assert [s.error for s in report.scored] == pytest.approx(expected)
@@ -213,14 +216,14 @@ def test_the_error_is_signed_and_the_summary_counts_skips() -> None:
 
 
 def test_a_failed_or_non_numeric_answer_is_a_note_never_a_score() -> None:
-    asked = prediction_error.questions(*_readings())[:4]
+    asked = questions(*_readings())[:4]
     answers: list[Any] = [ValueError("boom"), "5.1", True, float("nan")]
-    report = prediction_error.score(asked, answers)
+    report = score(asked, answers)
     assert report.scored == ()
     assert "failed" in report.steps[0].note
     assert all("not a number" in step.note for step in report.steps[1:])
     with pytest.raises(ValueError, match="answers"):
-        prediction_error.score(asked, answers[:2])
+        score(asked, answers[:2])
 
 
 @pytest.mark.parametrize("answer", [10**400, -(10**400), 10**5000],
@@ -230,8 +233,8 @@ def test_an_answer_too_large_for_a_float_is_not_a_number(answer: int) -> None:
     # decodes it as one; math.isfinite raised OverflowError on it, and the whole
     # report was lost instead of one step. Past 4300 digits str() itself raises,
     # so the note may not print it either.
-    asked = prediction_error.questions(*_readings())[:2]
-    report = prediction_error.score(asked, [answer, 5.0])
+    asked = questions(*_readings())[:2]
+    report = score(asked, [answer, 5.0])
     assert report.steps[0].predicted is None and report.steps[0].error is None
     assert "not a number" in report.steps[0].note
     assert report.steps[1].predicted == 5.0
@@ -288,8 +291,8 @@ def _three_autumns() -> dict[datetime.date, float]:
 
 def test_a_climatology_that_learned_the_season_claims_no_skill_to_beat() -> None:
     readings, absent = read_back(_trace(_three_autumns()), EIA_RULES)
-    asked = prediction_error.questions(readings, absent)
-    report = prediction_error.score(asked, prediction_error.ask(_persistence, asked))
+    asked = questions(readings, absent)
+    report = score(asked, prediction_error.ask(_persistence, asked))
     autumn_2023 = [s for s in report.steps if s.week.year == 2023 and s.error is not None]
     assert len(autumn_2023) == 9
     assert all(s.climatology_error == pytest.approx(0.0, abs=1e-9) for s in autumn_2023)
@@ -313,8 +316,8 @@ def test_skill_against_a_climatology_that_misses() -> None:
         for i in range(8):
             prices[start + datetime.timedelta(weeks=i)] = round(4.0 + step * i, 3)
     readings, absent = read_back(_trace(prices), EIA_RULES)
-    asked = prediction_error.questions(readings, absent)
-    report = prediction_error.score(asked, prediction_error.ask(_persistence, asked))
+    asked = questions(readings, absent)
+    report = score(asked, prediction_error.ask(_persistence, asked))
     s = report.summary()
     assert s["skill_weeks"] == 7
     assert s["climatology_mae"] == pytest.approx(0.08)
@@ -328,16 +331,16 @@ def test_climatology_sees_nothing_after_the_question() -> None:
     prices = _three_autumns()
     later = {day: (value + 1.0 if day.year == 2023 and day.month >= 9 else value)
              for day, value in prices.items()}
-    before = {q.week: q.climatology for q in prediction_error.questions(
+    before = {q.week: q.climatology for q in questions(
         *read_back(_trace(prices), EIA_RULES))}
-    after = {q.week: q.climatology for q in prediction_error.questions(
+    after = {q.week: q.climatology for q in questions(
         *read_back(_trace(later), EIA_RULES))}
     cut = datetime.datetime(2023, 8, 28, tzinfo=datetime.UTC)
     early = [week for week in before if week < cut]
     assert early and all(before[w] == after[w] for w in early)
     # And it is the same forecast the pure function makes from the as-of view.
     readings, absent = read_back(_trace(prices), EIA_RULES)
-    for question in prediction_error.questions(readings, absent):
+    for question in questions(readings, absent):
         view = replay.as_of(readings, absent, question.at)
         seen = {r.event_time: r.value for r in view.readings if r.series == CA
                 and r.event_time >= question.week - prediction_error.DEFAULT_LOOKBACK}
@@ -356,15 +359,15 @@ def test_climatology_sees_only_what_the_predictor_is_shown() -> None:
     steeper = {day: (round(3.0 + 0.30 * (day - min(prices)).days / 7, 3)
                      if day.year == 2021 else value) for day, value in prices.items()}
     for trace in (prices, steeper):
-        asked = prediction_error.questions(*read_back(_trace(trace), EIA_RULES))
+        asked = questions(*read_back(_trace(trace), EIA_RULES))
         for question in asked:
             assert question.climatology == prediction_error.climatology(
                 _shown(question), question.week)
     # 2021 is two years before 2023, outside the 52 weeks shown: changing its
     # season moves no 2023 climatology.
-    plain = {q.week: q.climatology for q in prediction_error.questions(
+    plain = {q.week: q.climatology for q in questions(
         *read_back(_trace(prices), EIA_RULES)) if q.week.year == 2023}
-    moved = {q.week: q.climatology for q in prediction_error.questions(
+    moved = {q.week: q.climatology for q in questions(
         *read_back(_trace(steeper), EIA_RULES)) if q.week.year == 2023}
     assert len([c for c in plain.values() if c is not None]) == 9
     assert moved == plain
@@ -383,7 +386,7 @@ def test_after_a_53_week_year_the_season_is_still_in_reach() -> None:
         start = datetime.date.fromisocalendar(y, 1 if y == year else 2, 1)
         for i in range(8):
             prices[start + datetime.timedelta(weeks=i)] = round(4.0 + 0.05 * i, 3)
-    asked = [q for q in prediction_error.questions(*read_back(_trace(prices), EIA_RULES))
+    asked = [q for q in questions(*read_back(_trace(prices), EIA_RULES))
              if q.week.year == year]
     assert len(asked) == 8
     # The last week asked has no later week a year back to learn the change from.
@@ -408,8 +411,8 @@ def test_the_same_week_a_year_back_is_52_weeks_back() -> None:
 
 
 def test_skipped_weeks_stay_out_of_the_skill() -> None:
-    asked = prediction_error.questions(*_skipped_capture())
-    report = prediction_error.score(asked, prediction_error.ask(_persistence, asked))
+    asked = questions(*_skipped_capture())
+    report = score(asked, prediction_error.ask(_persistence, asked))
     skipped = [s for s in report.steps if s.error is None]
     assert skipped and all(s.climatology_error is None for s in skipped)
     assert report.summary()["skill_weeks"] <= report.summary()["scored"]
@@ -425,20 +428,20 @@ def test_an_empty_report_has_no_skill() -> None:
 @pytest.mark.parametrize("kind", ["supply_shock", "outage", "national_move", "demand_shock"])
 def test_a_scenario_replays_and_scores(kind: str) -> None:
     generated = scenarios.generate(kind, seed=3)
-    asked = prediction_error.questions(generated.readings, generated.absent)
+    asked = questions(generated.readings, generated.absent)
     assert [q.at for q in asked] == generated.decision_times()
-    report = prediction_error.score(asked, prediction_error.ask(_persistence, asked))
+    report = score(asked, prediction_error.ask(_persistence, asked))
     assert report.scored and report.summary()["mae"] is not None
 
 
 def test_a_scenario_with_data_events_skips_what_it_must() -> None:
     plain = scenarios.generate("outage", seed=3)
     events = scenarios.generate("outage", seed=3, data_events=("missing_week", "withdrawn"))
-    s_plain = prediction_error.score(
-        q := prediction_error.questions(plain.readings, plain.absent),
+    s_plain = score(
+        q := questions(plain.readings, plain.absent),
         prediction_error.ask(_persistence, q)).summary()
-    s_events = prediction_error.score(
-        q := prediction_error.questions(events.readings, events.absent),
+    s_events = score(
+        q := questions(events.readings, events.absent),
         prediction_error.ask(_persistence, q)).summary()
     assert s_events["skipped"] > s_plain["skipped"]
 
@@ -446,7 +449,7 @@ def test_a_scenario_with_data_events_skips_what_it_must() -> None:
 # -- the sandbox, telemetry and provenance -----------------------------------
 
 def test_the_stub_predictor_answers_from_the_sandbox() -> None:
-    asked = prediction_error.questions(*_readings())
+    asked = questions(*_readings())
     answers = prediction_error.ask_in_sandbox(STUB.read_text(encoding="utf-8"),
                                               CA_PRICE_PERSISTENCE.entry, asked)
     assert answers == pytest.approx(list(PRICES.values()))
@@ -458,15 +461,15 @@ def test_a_predictor_that_raises_in_the_sandbox_is_a_failed_step() -> None:
     source = ("from typing import Any\n\n"
               "def predict_next_week(state: dict[str, Any]) -> float:\n"
               "    raise ValueError('no')\n")
-    asked = prediction_error.questions(*_readings())[:2]
+    asked = questions(*_readings())[:2]
     answers = prediction_error.ask_in_sandbox(source, "predict_next_week", asked)
     assert all(isinstance(a, BaseException) for a in answers)
-    assert all("failed" in s.note for s in prediction_error.score(asked, answers).steps)
+    assert all("failed" in s.note for s in score(asked, answers).steps)
 
 
 def test_publish_reaches_telemetry_and_the_recorder() -> None:
-    asked = prediction_error.questions(*_readings())
-    report = prediction_error.score(asked, prediction_error.ask(_persistence, asked), unit=UNIT)
+    asked = questions(*_readings())
+    report = score(asked, prediction_error.ask(_persistence, asked), unit=UNIT)
     telemetry = InMemoryTelemetry()
     recorded: list[tuple[str, str, dict[str, Any]]] = []
 
@@ -574,8 +577,8 @@ def test_a_question_waits_as_long_as_its_fixture_does() -> None:
     # OMNI-239: the wholesale fixture asks a day after the retail price is
     # known, once the LA spot price is out; the live series asked at once,
     # scoring the twin without an input its exam showed.
-    plain = prediction_error.questions(*_readings())
-    later = prediction_error.questions(*_readings(), ask_after=datetime.timedelta(days=1))
+    plain = questions(*_readings())
+    later = questions(*_readings(), ask_after=datetime.timedelta(days=1))
     assert [q.week for q in later] == [q.week for q in plain]
     for before, after in zip(plain, later, strict=True):
         assert after.at == before.at + datetime.timedelta(days=1)
@@ -598,13 +601,13 @@ def test_ask_in_sandbox_records_predictor_worker_failures_but_reraises_harness_f
     # model-error trigger sees the failure, while a broken sandbox still raises.
     from sis import sandbox_worker
 
-    asked = prediction_error.questions(*_readings())[:3]
+    asked = questions(*_readings())[:3]
     broken_import = "import this_module_does_not_exist_omni_289\n"
     import_answers = prediction_error.ask_in_sandbox(
         broken_import, "predict_next_week", asked, timeout_s=5.0)
     assert len(import_answers) == 3
     assert all(isinstance(ans, BaseException) for ans in import_answers)
-    report = prediction_error.score(asked, import_answers)
+    report = score(asked, import_answers)
     assert all(prediction_error.failed(s) for s in report.steps)
 
     target_as_of = asked[1].state["as_of"]
@@ -663,7 +666,7 @@ def test_a_sampled_predictor_is_asked_with_each_seed_in_the_sandbox() -> None:
               + "\n\nimport random\n\n"
               "def predict_next_week(state, seed):\n"
               "    return _point(state) + random.Random(seed).uniform(-0.01, 0.01)\n")
-    asked = prediction_error.questions(*_readings())[:3]
+    asked = questions(*_readings())[:3]
     answers = prediction_error.ask_in_sandbox(source, "predict_next_week", asked, samples=8)
     assert len(answers) == 3 and all(isinstance(a, float) for a in answers)
     deterministic = prediction_error.ask_in_sandbox(STUB.read_text(encoding="utf-8"),
@@ -685,7 +688,7 @@ def test_sampled_fallback_uses_per_call_timeout_and_skips_rest_of_failed_week(
 ) -> None:
     from sis import sandbox_worker
 
-    asked = prediction_error.questions(*_readings())[:3]
+    asked = questions(*_readings())[:3]
     bad_seed = prediction_error.sample_seeds(asked[1].week, 4)[0]
     timeouts: list[float] = []
     single_calls: list[int] = []

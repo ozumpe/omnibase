@@ -45,6 +45,25 @@ def test_the_stop_reason_names_both_limits_and_the_key_to_raise() -> None:
     assert "proposer.retry_output_limit" in reason
 
 
+_SPENT = {**_CUT, "cut_off_limit": "spend",
+          "reason": "proposer: the workbench reached its $1.5 spend limit before the "
+                    "final answer (max_tokens=16000) could be sent"}
+_RAISE_OUTPUT = ("proposer.output_limit", "proposer.retry_output_limit")
+
+
+def test_a_spend_limit_stop_is_not_retried_at_a_larger_output_limit() -> None:
+    # OMNI-365 (L103): a larger limit makes each turn's worst case dearer, so
+    # the retry would meet the same spend limit sooner.
+    assert org.cut_off_retry_limit(_SPENT, 32000) is None
+    assert org.cut_off_retry_limit({**_CUT, "cut_off_limit": "output"}, 32000) == 32000
+
+
+def test_a_retry_that_met_the_spend_limit_names_that_limit() -> None:
+    reason = org.cut_off_twice(16000, 32000, "spend")
+    assert "proposer.workbench_spend_usd" in reason
+    assert not any(key in reason for key in _RAISE_OUTPUT)
+
+
 def test_the_retry_reservation_covers_the_retry_and_its_review_at_their_limits() -> None:
     limit = key_for("proposer.retry_output_limit").default
     in_price, out_price = cost.price(llm.DEFAULT_ANTHROPIC_MODEL)
@@ -172,6 +191,47 @@ def test_a_retry_cut_off_too_stops_the_run_and_says_which_limit(
     # The next cycle does not run.
     after = org.run_cycle({**handles, "SWE": _swe(_Steps(store))}, "t", "b")
     assert after["status"] == "circuit_breaker_open"
+
+
+def test_a_spend_limit_stop_fails_the_cycle_without_a_second_proposal(
+    handles: dict[str, Any], store: episodic.JsonlEpisodicStore,
+) -> None:
+    steps = _Steps(store, _SPENT)
+    spent, streak = _ceo(handles)
+    result = org.run_cycle({**handles, "SWE": _swe(steps)}, "t", "b")
+
+    assert steps.limits == [None], "no retry was paid for"
+    assert result["status"] == "rolled_back"
+    assert result["reason"].startswith(_SPENT["reason"])
+    assert "proposer.workbench_spend_usd" in result["reason"]
+    assert not any(key in result["reason"] for key in _RAISE_OUTPUT)
+    # One ordinary failure: the next cycle may still finish within the limit.
+    assert _ceo(handles) == (pytest.approx(spent + 0.01), streak + 1)
+    assert not ray.get(handles["CEO"].breaker_open.remote())
+
+
+def test_a_retry_stopped_by_the_spend_limit_opens_the_breaker_naming_it(
+    handles: dict[str, Any], store: episodic.JsonlEpisodicStore,
+) -> None:
+    steps = _Steps(store, _CUT, _SPENT)
+    org.run_cycle({**handles, "SWE": _swe(steps)}, "t", "b")
+
+    assert steps.limits == [None, 32000]
+    state = ray.get(handles["CEO"].state_snapshot.remote())
+    assert state["tripped"] and state["trip_reason"] == org.cut_off_twice(16000, 32000, "spend")
+
+
+@pytest.mark.parametrize("limit", ["output", "spend"])
+def test_the_swe_reports_which_limit_a_cut_off_met(handles: dict[str, Any], limit: Any) -> None:
+    from sis import proposer, roles
+
+    swe = object.__new__(roles.SWE.__ray_metadata__.modified_class)  # type: ignore[attr-defined]
+    done = SimpleNamespace(remote=lambda *a, **k: ray.put(None))
+    swe._ws, swe._sm = SimpleNamespace(transition=done), SimpleNamespace(record=done)
+    result = swe._not_proposed(
+        "S-1", proposer.Proposal(None, 0.3, failure="cut_off", reason="stopped", limit=limit),
+        None, {"contract": "sum_of_divisors"})
+    assert (result["cut_off"], result["cut_off_limit"]) == (True, limit)
 
 
 def test_a_retry_the_spend_cap_cannot_cover_is_not_sent(

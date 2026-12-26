@@ -1057,11 +1057,12 @@ class SWE(Role):
         ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, reason))
         ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=reason))
         # "cut_off" tells the driver it may retry once at a larger limit
-        # (OMNI-219); the limit this call had is in its usage.
+        # (OMNI-219), unless it was the spend limit that was met (OMNI-365);
+        # the output limit this call had is in its usage.
         return {"passed": False, **verdict_mod.carried(reason, "proposer"), "pr_id": None,
                 "cost_usd": proposal.cost_usd, "candidate_sha": None,
                 "contract": paid["contract"], "model": proposal.model,
-                **({"cut_off": True} if cut_off else {})}
+                **({"cut_off": True, "cut_off_limit": proposal.limit} if cut_off else {})}
 
     def _judge(
         self, story_id: str, start: _Start, candidate: str, paid: dict[str, Any],
@@ -1530,8 +1531,7 @@ class DevOps(Role):
         super().__init__("DevOps", "DevOps", parent="CTO")
         # One ServeCloud per contract, built on first use (each construction
         # starts a real Serve application). Keyed by contract name because the
-        # engine is multi-target and Workspace.cloud is a single, contract-
-        # agnostic adapter slot that a per-contract deployment cannot share.
+        # engine is multi-target.
         self._serve_clouds: dict[str, Any] = {}
         # pr_id -> "serve" | "legacy", set by canary() and read by
         # observe_merge()/retire_canary() so a later call on the same PR routes
@@ -1567,6 +1567,19 @@ class DevOps(Role):
             self._serve_clouds[spec.name] = cloud
         return self._serve_clouds[spec.name]
 
+    def _slot_of(self, pr_id: str | None, version: str | None = None) -> str:
+        """The contract whose deploy slot a PR's canary is in (``SelfModel.slot_of``)."""
+        return str(ray.get(self._sm.slot_of.remote(pr_id, version)))
+
+    def _hold(self, slot: str, version: str | None, pr_id: str | None) -> None:
+        """Hold *slot*'s green for *version*, or free it with None. No other slot changes.
+
+        The PR that would release it is kept beside it, so the merge watcher
+        has an exact id rather than one parsed back out of the version string.
+        """
+        ray.get(self._sm.set_slot.remote("green", version, slot))
+        ray.get(self._sm.set_pending_pr.remote(pr_id, slot))
+
     def _merged_target_source(self, path: str) -> str:
         """*path* as merged on the base branch, ``""`` when nothing is."""
         return str(ray.get(self._ws.live_target_source.remote(path)))
@@ -1600,11 +1613,9 @@ class DevOps(Role):
 
         # A built feature (Class 2) has no latency to record (OMNI-147).
         metrics = {} if candidate_latency is None else {"latency_seconds": candidate_latency}
-        record = ray.get(self._ws.deploy_canary.remote(version, metrics))
-        ray.get(self._sm.set_slot.remote("green", version))
-        # Remember which PR would release this canary, so the merge watcher has
-        # an exact id rather than one parsed back out of the version string.
-        ray.get(self._sm.set_pending_pr.remote(pr_id))
+        slot = self._slot_of(pr_id)
+        record = ray.get(self._ws.deploy_canary.remote(version, metrics, slot))
+        self._hold(slot, version, pr_id)
         ray.get(self._sm.record.remote(
             "canary", version, pr=pr_id, latency=candidate_latency))
         return {"version": version, "slot": record.slot,
@@ -1662,8 +1673,7 @@ class DevOps(Role):
         spec: contract.OptimizationContract, cloud: Any, record: Any,
     ) -> dict[str, Any]:
         """Green is deployed: fill its window and decide. See :meth:`_canary_live`."""
-        ray.get(self._sm.set_slot.remote("green", version))
-        ray.get(self._sm.set_pending_pr.remote(pr.id))
+        self._hold(self._slot_of(pr.id), version, pr.id)
         ray.get(self._sm.record.remote(
             "canary", version, pr=pr.id, latency=candidate_latency, backend="serve"))
 
@@ -1737,7 +1747,7 @@ class DevOps(Role):
             # A remembered PR that no longer exists (OMNI-126): nothing is left
             # to wait for. Anything else raised here (an outage) propagates, and
             # the hold stays.
-            green = ray.get(self._sm.deployment.remote())["slots"].get("green")
+            green = ray.get(self._sm.deployment.remote(self._slot_of(pr_id)))["slots"]["green"]
             return self._release(pr_id, str(green) if green else None, "no longer exists")
         version = _version_for(pr)
         resolution = pr_resolution(pr)
@@ -1749,6 +1759,7 @@ class DevOps(Role):
         if resolution == "release":
             return self._release(pr_id, version, "closed without merging")
 
+        slot = self._slot_of(pr_id)
         backend, fallback = self._route(pr_id, version)
         not_canaried: str | None = None
         unverified: str | None = None
@@ -1781,18 +1792,17 @@ class DevOps(Role):
                 print(f"[sis] WARNING: PR {pr_id}: {not_canaried}",
                       file=sys.stderr, flush=True)
         else:
-            if ray.get(self._ws.live_version.remote()) == version:
+            if ray.get(self._ws.live_version.remote(slot)) == version:
                 return {"pr": pr_id, "version": version, "merged": True,
                         "promoted": False, "reason": "already live",
                         **({"fallback": fallback} if fallback else {})}
-            record = ray.get(self._ws.promote.remote(version))
+            record = ray.get(self._ws.promote.remote(version, slot))
 
-        ray.get(self._sm.set_live_version.remote(version))
+        ray.get(self._sm.set_live_version.remote(version, slot))
         # Release the gate: green is free, so loop.serve may start a new cycle —
         # and it will now baseline from the merged target rather than
         # re-proposing the change that was sitting in this PR.
-        ray.get(self._sm.set_slot.remote("green", None))
-        ray.get(self._sm.set_pending_pr.remote(None))
+        self._hold(slot, None, None)
         ray.get(self._sm.record.remote("promote", version, pr=pr_id))
         ray.get(self._ws.emit.remote("merge.observed", pr_id=pr_id, version=version))
         # The contract rides along for the driver's episodic record, as a
@@ -1816,8 +1826,7 @@ class DevOps(Role):
         if version is not None:
             retired = self.retire_canary(version, pr_id)
         else:  # nothing deployed to retire, but the hold itself must go
-            ray.get(self._sm.set_slot.remote("green", None))
-            ray.get(self._sm.set_pending_pr.remote(None))
+            self._hold(self._slot_of(pr_id), None, None)
         ray.get(self._ws.emit.remote("pr.released", pr_id=pr_id, version=version, why=why))
         # The contract rides along so the driver's episodic record of this
         # human decision says which target it was about (OMNI-57, OMNI-121).
@@ -1831,7 +1840,6 @@ class DevOps(Role):
 
     def adopt_pending(
         self, pr_id: str, version: str, contract_name: str | None = None,
-        *, running: str | None = None, per_contract: bool = False,
     ) -> dict[str, Any]:
         """Put back a hold a previous process left, then resolve it (OMNI-126).
 
@@ -1848,21 +1856,17 @@ class DevOps(Role):
         check itself fails (an outage) the hold is already in place: failing
         closed, as the brake state does (OMNI-61).
 
-        A green slot already held by a *different* PR is left alone unless
-        *per_contract* is set and the held PR is for another contract than
-        *running* (OMNI-282).
+        A green slot already held by a *different* PR of the same contract is
+        left alone; another contract's is another slot (OMNI-357).
         """
-        held = ray.get(self._sm.deployment.remote())
-        if held["pending_pr"] not in (None, pr_id):
-            held_blocks = running is None or feature_mod.holds(
-                held.get("pending_contract"), running, per_contract=per_contract)
-            if held_blocks:
-                return {"pr": pr_id, "version": version, "adopted": False,
-                        "reason": f"green is already held for PR {held['pending_pr']}"}
         if contract_name:
             ray.get(self._sm.set_pr_contract.remote(pr_id, contract_name))
-        ray.get(self._sm.set_slot.remote("green", version))
-        ray.get(self._sm.set_pending_pr.remote(pr_id))
+        slot = self._slot_of(pr_id)
+        held = ray.get(self._sm.deployment.remote(slot))
+        if held["pending_pr"] not in (None, pr_id):
+            return {"pr": pr_id, "version": version, "adopted": False,
+                    "reason": f"green is already held for PR {held['pending_pr']}"}
+        self._hold(slot, version, pr_id)
         ray.get(self._sm.record.remote("canary_restored", version, pr=pr_id))
         return {"adopted": True, **self.observe_merge(pr_id)}
 
@@ -1887,9 +1891,10 @@ class DevOps(Role):
         OMNI-142, passed in: settings do not reach an actor), only the PRs
         that hold a run of *running* count (:func:`feature.holds`).
         """
-        held = ray.get(self._sm.deployment.remote())
-        if held["pending_pr"] is not None and (running is None or feature_mod.holds(
-                held.get("pending_contract"), running, per_contract=per_contract)):
+        held = ray.get(self._sm.deployments.remote())
+        if any(d["pending_pr"] is not None and (running is None or feature_mod.holds(
+                d["pending_contract"] or name or None, running, per_contract=per_contract))
+               for name, d in held.items()):
             return None
         waiting = feature_mod.awaiting_decision(ray.get(self._ws.open_prs.remote()))
         known = [c.name for c in contract.REGISTERED_CONTRACTS]
@@ -1899,8 +1904,7 @@ class DevOps(Role):
             return None
         pr = waiting[0]
         outcome = self.adopt_pending(
-            pr.id, _version_for(pr), feature_mod.contract_from_title(pr.title, known),
-            running=running, per_contract=per_contract)
+            pr.id, _version_for(pr), feature_mod.contract_from_title(pr.title, known))
         return {**outcome, "open": [p.id for p in waiting]}
 
     def retire_canary(self, version: str, pr_id: str | None = None) -> dict[str, Any]:
@@ -1917,15 +1921,15 @@ class DevOps(Role):
         backend the canary was deployed through. Omitted — the manual
         "an operator releases the gate by hand" path — it goes through the
         legacy adapter, and says so (:func:`canary_route`) when a Serve canary
-        may be the one attached.
+        may be the one attached. Only the slot the canary is in is freed.
         """
+        slot = self._slot_of(pr_id, version)
         backend, fallback = self._route(pr_id, version)
         if backend == "serve" and pr_id is not None:
             self._cloud_for(self._contract_for_live_pr(pr_id)).rollback(version)
         else:
-            ray.get(self._ws.rollback.remote(version))
-        ray.get(self._sm.set_slot.remote("green", None))
-        ray.get(self._sm.set_pending_pr.remote(None))
+            ray.get(self._ws.rollback.remote(version, slot))
+        self._hold(slot, None, None)
         ray.get(self._sm.record.remote("canary_retired", version))
         return {"version": version, "slot": "green", "released": True,
                 **({"fallback": fallback} if fallback else {})}
