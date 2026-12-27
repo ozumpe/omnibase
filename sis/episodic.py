@@ -61,6 +61,11 @@ NO_GAIN = "no_gain"
 # convergence.
 NOT_JUDGED = "not_judged"
 
+# A candidate that passed every gate on a *staged* sensor column (OMNI-350): it
+# used a held-out judgement, but nothing is merged or in a PR, so it is neither
+# an accepted improvement nor a failure.
+STAGED_PASS = "passed_on_staged"
+
 # Every neutral cycle status: no bug, no breaker count.
 NEUTRAL_STATUSES = frozenset({*NEUTRAL_OUTCOMES.values(), NO_GAIN})
 
@@ -90,6 +95,7 @@ class EpisodicEvent:
     # outcome: verified_awaiting_human_merge | human_merged | agent_merged |
     #          rolled_back | qa_rejected |
     #          not_judged (a parallel step's, NOT_JUDGED) |
+    #          passed_on_staged (STAGED_PASS) |
     #          no_change | inconclusive | no_gain (neutral: NEUTRAL_STATUSES) |
     #          budget_denied | circuit_breaker_open | paused (sis.admin) | ...
     outcome: str
@@ -188,6 +194,11 @@ class EpisodicEvent:
     # None for a step with one candidate and on older rows.
     step_id: str | None = None
     slot: int | None = None
+    # The held-out weeks (sis.holdout.weeks_key) of a judgement made on a staged
+    # fixture (OMNI-350). Its ``holdout_digest`` may never reach specs/ or its
+    # lineage, so the weeks are what the holdout budget counts it by. None for
+    # every judgement on specs/ and on older rows.
+    staged_weeks: str | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -469,7 +480,7 @@ _DUCK_TYPES: dict[str, str] = {
     "resubmitted": "BOOLEAN", "trigger_firings": "VARCHAR", "trigger_predictor": "VARCHAR",
     "gauntlet_seed": "BIGINT", "worst_miss": "DOUBLE",
     "turns": "BIGINT", "last_output_tokens": "BIGINT", "last_output_limit": "BIGINT",
-    "step_id": "VARCHAR", "slot": "BIGINT",
+    "step_id": "VARCHAR", "slot": "BIGINT", "staged_weeks": "VARCHAR",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 

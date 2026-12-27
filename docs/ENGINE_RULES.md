@@ -754,7 +754,8 @@ touch the code a rule is about. History (what changed when) belongs in
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
     OMNI-35), how a sensor column gets into a fixture, which one, and the
     screen on training weeks (`sis/fixture_columns.py`, `sis/adoption.py`,
-    `sis/pretest.py`, OMNI-325), how a step with several candidates divides its
+    `sis/pretest.py`, OMNI-325), the judgement of a candidate on a staged
+    column (`sis/staged_exam.py`, OMNI-350), how a step with several candidates divides its
     spend (`sis/parallel.py`, OMNI-353), what a candidate may remember of its exam and
     which weeks count then (`sis/memorised.py`, OMNI-226), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
@@ -823,6 +824,13 @@ touch the code a rule is about. History (what changed when) belongs in
   judged on it shares them. Anything else stops at a human. The weekly AWS
   run only ever stages (OMNI-349): it passes `human`, keeps the staged change
   in the private bucket and never replaces one that waits for a review.
+  A column can also be judged before it is promoted (OMNI-350):
+  `sis/staged_exam.py` runs the normal gauntlet on the live contract plus the
+  one staged column the caller names by digest, after the same check, on a
+  private copy. `specs/` is never written. The judgement carries the held-out
+  weeks in the episodic log (`staged_weeks`), and the holdout budget counts it
+  by them even when the column is dropped. A model that passed waits beside
+  the ledger; no branch or PR is opened for it.
 - Branches: `feature/*` → `develop` → `main`. Never push to `develop`/`main` directly
   (see workflow below).
 - Secrets: `secrets.local.yml` (gitignored) locally; AWS Secrets Manager in cloud

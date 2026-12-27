@@ -11,9 +11,11 @@ The resolution is a one-way path with a human in it:
 
     draft (in-process)  →  staging (loop-writable)  →  specs/ (human-approved)
 
-**No gate reads staging.** Nothing under ``runtime/contract_staging/`` is ever
-copied into a validation sandbox or imported by the loop; only ``specs/`` is. So
-a plausible drafted acceptance test still costs nothing until a human reads it.
+**No gate reads a drafted contract from staging.** Only ``specs/`` is copied
+into a validation sandbox or imported by the loop, so a plausible drafted
+acceptance test still costs nothing until a human reads it. The one exception
+is a staged sensor column, which :mod:`sis.staged_exam` first checks to be the
+live contract plus that column and nothing else.
 
 That is *narrower* than the "staging is inert" claim this module used to make,
 and the narrowing is deliberate rather than cosmetic: :func:`stage` now executes
@@ -485,10 +487,11 @@ def stage(
 ) -> StagedContract:
     """Write *draft* to the staging area and return what a human has to approve.
 
-    The loop may call this freely. No gate reads a staged file and the validation
-    sandbox is only ever handed ``specs/``. Re-staging the same contract replaces
-    the previous draft, so a second attempt after review feedback does not leave
-    the first lying around to be approved by mistake.
+    The loop may call this freely: a drafted exam is judged by nothing until it
+    is in ``specs/`` (see the module's text for the one exception). Re-staging
+    the same contract replaces the previous draft, so a second attempt after
+    review feedback does not leave the first lying around to be approved by
+    mistake.
 
     **This is not a pure write.** When *public_api* is given, the drafted tests
     are executed once against a null implementation

@@ -40,14 +40,50 @@ all FORBIDDEN):
   tested on its own (`tests/test_scout.py`), so this test starts from its
   candidates.
 
-Two differences from the flow below, both open for later:
-- The column is written to `specs/` and then judged, rather than judged
-  from staging (step 4): judging a staged fixture needs the gauntlet to read
-  one, and your decision 2 (the loop removes a column that lost) covers the
-  write that comes first.
+- Judging from staging (step 4, OMNI-350, `sis/staged_exam.py`): a candidate
+  can be judged on the staged column while `specs/` stays as it is. See
+  "Judging a column before it is promoted" below.
+
+Two differences from the flow below:
+- The loop does not judge from staging by itself yet: `auto_new_approved`
+  still writes the column to `specs/` first and takes a loser out again, and
+  the weekly run only stages. Until that is built, you start the judgement.
 - The AWS box is rebuilt from git and the bucket each run, so an automatic
   write there would last one run. The box therefore only stages, whatever the
   setting says; you promote from your own machine.
+
+## Judging a column before it is promoted (OMNI-350)
+
+```bash
+poetry run python -m sis.staged_exam judge --contract ca_price_wholesale \
+  --digest <staged digest> --candidate <module.py>
+```
+
+It runs every gate of the contract on the module, with the staged column in
+the fixture. Without `--incumbent FILE` the merged model to beat is the
+contract's module in your checkout; `--nothing-merged` says there is none.
+
+- **Checked first:** exactly one new column, from a source still approved
+  under the same licence, and the values the captured trace gives. Two
+  columns, a changed old value, another digest or an unapproved source is
+  refused, and no judgement is spent.
+- **Judged on a copy:** the checked text is copied out of the staging area,
+  which the loop may write to, and only the copy is judged.
+- **Passed:** the column stays staged and you are paged to promote it. The
+  model waits in `runtime/discovery/adoption_models/<digest>.py`. No branch or
+  PR is opened, so it cannot be merged ahead of the column it reads. Once the
+  column is in `specs/`, `settle` records the series as adopted, and judging
+  the same model again there uses no further judgement.
+- **Failed the held-out weeks:** the series is recorded as rejected for these
+  weeks and the staged change is dropped. `specs/` was never touched, so there
+  is nothing to revert.
+- **Any other result** (a broken sandbox, a type error) decides nothing about
+  the column, and it stays staged.
+- **Budget:** each judgement counts against the contract's holdout budget,
+  also after its column is dropped. A spent budget refuses the judgement.
+
+If the command is cut short, `python -m sis.adoption settle` finishes from the
+episodic record.
 
 ## In the weekly AWS run (OMNI-349)
 

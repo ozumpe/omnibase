@@ -19,8 +19,9 @@ EPISODIC_JSONL = RUNTIME_DIR / "episodic.jsonl"
 EPISODIC_DUCKDB = RUNTIME_DIR / "episodic.duckdb"
 # Drafted contracts awaiting human approval (sis/contract_author.py). Under
 # runtime/ and not under specs/ on purpose: the loop may write here freely
-# because nothing reads it — no gate loads a staged file, and only specs/ is
-# ever copied into a sandbox. Promotion into specs/ is the human-approved step.
+# because no gate trusts it: specs/ is the exam, and the one staged change a
+# candidate may be judged on is a single sensor column that sis/staged_exam.py
+# has checked byte for byte. Promotion into specs/ is the human-approved step.
 CONTRACT_STAGING_DIR = RUNTIME_DIR / "contract_staging"
 # What real sensors captured (sis/sensor_trace.py, OMNI-33): append-only, one
 # file per source. Staging in the same sense: no gate reads it, and a trace
