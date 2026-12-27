@@ -280,6 +280,7 @@ MAY_NAME_IT = {
     "sis/twin_view.py": "the price-specific viewer",
     "sis/viewer.py": "the price-specific viewer",
     "scripts/export_site_data.py": "the landing page",
+    "sis/site_export.py": "the landing page's list of every captured series, not a target",
     "sis/adapters_real.py": "the sensor's allowlist: what EIA publishes, not what is forecast",
     "scripts/draft_release_calendar.py": "which EIA release each captured series is in",
 }

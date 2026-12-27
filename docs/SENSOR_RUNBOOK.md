@@ -95,6 +95,19 @@ next weekly run scores those weeks again, which does no harm.
   vanished period; values may still have been appended, so read the report
   before retrying. Fetch or format errors raise.
 
+### The landing page's sensors view (OMNI-332)
+
+`poetry run python scripts/export_sensors.py` writes `site/data/sensors.json`
+from the traces: how old each kind of figure was when first seen, how many
+series cover each level, and each series' unit and range. No value goes in.
+
+- Run it after adding or changing a series; a test compares the committed file
+  with the adapters. Describe a new series in `FEEDS` (`sis/site_export.py`).
+- Run it now and then for newer lags. The Pages workflow can't: its AWS role
+  may not read a trace, because the EIA trace holds the licensed spot price.
+- For the bucket's trace, fetch it as above and pass `--trace`; it refuses a
+  trace with fewer captures than the page shows. Never commit the trace.
+
 ### Series captured
 
 | Bulk-file series | Observation | Unit |

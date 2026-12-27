@@ -28,6 +28,7 @@ on:
       - scripts/export_stocks.py
       - scripts/export_supply.py
       - scripts/export_site_data.py
+      - scripts/export_sensors.py
       - scripts/stamp_assets.py
       - sis/site_export.py
       - .github/workflows/pages.yml

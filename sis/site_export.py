@@ -22,6 +22,9 @@ could publish its own exam, or a licensed value.
   OMNI-328): EIA's public weekly stocks.
 - **The supply card shows only its own flows and totals** (:data:`FLOWS`,
   :data:`BALANCE`, OMNI-329): EIA's public monthly figures.
+- **The sensors view shows how a value arrives, never a value** (:data:`FEEDS`,
+  OMNI-332): days, counts and declared rules. A licensed series is one line
+  without its id.
 - **Every field is named here.** Nothing from a record is copied through
   wholesale, so a field added to the episodic log later stays private until
   someone adds it below.
@@ -33,18 +36,24 @@ import datetime
 import json
 import pathlib
 import re
+import statistics
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from sis import sensor_trace
 from sis.adapters_real import (
+    EASTERN,
     EIA_PUBLIC_SERIES,
     EIA_SERIES,
     EIA_STOCK_SERIES,
     EIA_SUPPLY_SERIES,
+    EIASeries,
     eia_attribution,
+    eia_published,
     read_eia_bulk,
 )
+from sis.clock import parse_event_time
 from sis.contract import REGISTERED_CONTRACTS
 from sis.cost import PRICING
 from sis.episodic import ScoredWeek
@@ -817,3 +826,173 @@ def check_fresh(dates: list[str], now: datetime.datetime, max_age_days: int) -> 
     if age > max_age_days:
         raise ExportRefused(f"the newest figure, for {newest}, is {age} days old "
                             f"(more than {max_age_days}): has EIA stopped publishing?")
+
+
+# --- the sensors view (OMNI-332) ------------------------------------------------------
+#
+# How late each number arrives, which places we have numbers for, and what the
+# door accepts. Computed from the adapters' own declarations and the traces'
+# two times. No value of any series is read into the page data.
+
+LEVELS: Mapping[str, str] = {"national": "Nation", "region": "Region", "subregion": "Subregion",
+                             "state": "State", "city": "City or hub"}
+# What a feed is for: the exams, the outage signal, our record alone, or this page alone.
+EXAMS, EVENTS, RECORD, PAGE = "exams", "events", "record", "page"
+
+
+@dataclass(frozen=True)
+class Feed:
+    """One kind of figure from one report: its series, and what each one covers."""
+
+    key: str
+    name: str
+    report: str                                  # the publication it comes from
+    cadence: str                                 # daily | weekly | monthly
+    use: str                                     # EXAMS | EVENTS | RECORD | PAGE
+    series: Mapping[str, tuple[str, str]]        # id -> (name, a key of LEVELS)
+
+
+_WEEKLY_REPORT = "Weekly Petroleum Status Report"
+_WEST_COAST_GASOLINE = "PET.WGTSTP51.W"          # in both traces; the exams read EIA's own
+_BALANCE_NAMES: Mapping[str, str] = {
+    "field_production": "Field production", "imports": "Imports", "biofuels": "Biofuel plants",
+    "refinery_output": "Refinery output", "refinery_input": "Refinery input",
+    "adjustment": "EIA's adjustment", "product_supplied": "Product supplied",
+    "exports": "Exports", "stock_change": "Stock change"}
+
+
+def _stock_level(place: StockPlace) -> str:
+    if place.name == "Cushing, Oklahoma":
+        return "city"
+    if place.part_of is None or place.name.startswith("United States"):
+        return "national"
+    return "region" if place.part_of.startswith("United States") else "subregion"
+
+
+FEEDS: tuple[Feed, ...] = (
+    Feed("retail", "Gasoline at the pump", "Gasoline and Diesel Fuel Update", "weekly", EXAMS, {
+        "PET.EMM_EPMRR_PTE_NUS_DPG.W": ("United States", "national"),
+        "PET.EMM_EPMRR_PTE_SCA_DPG.W": ("California", "state"),
+        "PET.EMM_EPMRR_PTE_Y05LA_DPG.W": ("Los Angeles", "city"),
+        "PET.EMM_EPMRR_PTE_Y05SF_DPG.W": ("San Francisco", "city")}),
+    Feed("spot", "Wholesale gasoline, spot", "Spot Prices", "daily", EXAMS, {
+        "PET.EER_EPMRR_PF4_Y05LA_DPG.D": ("Los Angeles", "city")}),
+    Feed("refineries", "Refinery use", _WEEKLY_REPORT, "weekly", EVENTS, {
+        "PET.W_NA_YUP_R50_PER.W": ("West Coast", "region")}),
+    Feed("west_coast_stocks", "West Coast gasoline stocks", _WEEKLY_REPORT, "weekly", EXAMS, {
+        _WEST_COAST_GASOLINE: ("West Coast", "region")}),
+    Feed("stocks", "Fuel stocks elsewhere", _WEEKLY_REPORT, "weekly", RECORD, {
+        series: (f"{place.name}, {place.product}", _stock_level(place))
+        for series, place in STOCK_PLACES.items() if series != _WEST_COAST_GASOLINE}),
+    Feed("supply", "Movements and supply", "Petroleum Supply Monthly", "monthly", RECORD, {
+        **{series: (f"{REGIONS[source]} to {REGIONS[to]}", "region")
+           for series, (source, to) in FLOWS.items()},
+        **{series: (_BALANCE_NAMES[item.key], "national") for series, item in BALANCE.items()}}),
+    Feed("map", "Prices on the map", "Gasoline and Diesel Fuel Update", "weekly", PAGE, {
+        series: (MAP_AREAS[code].name, MAP_AREAS[code].kind)
+        for series, code in MAP_SERIES.items()}),
+)
+# Every series a trace keeps, as its adapter declares it.
+KEPT_SERIES: Mapping[str, EIASeries] = {**EIA_SUPPLY_SERIES, **EIA_STOCK_SERIES, **EIA_SERIES}
+
+
+@dataclass(frozen=True)
+class FirstSeen:
+    """When a trace's captures ran, and how old each value was when one first saw it."""
+
+    captures: tuple[datetime.datetime, ...]
+    days: Mapping[str, tuple[float, ...]]        # series -> days, one per watched period
+
+
+def _days(later: datetime.datetime, earlier: datetime.datetime) -> float:
+    return (later - earlier).total_seconds() / 86_400
+
+
+def first_seen(lines: Sequence[Mapping[str, Any]], rules: SourceRules) -> FirstSeen:
+    """How long after its period each value of a trace was first seen. Pure.
+
+    Only values a capture watched arrive: one with a reconstructed ``known_at``
+    says what we assume, not what we saw. A revision is not a first sight.
+    """
+    sensor_trace.read_back(lines, rules)         # refuses a trace the door would not pass
+    captures = tuple(parse_event_time(line["fetched_at"], where="fetched_at")
+                     for line in lines if line["kind"] == "capture")
+    met: set[tuple[str, datetime.datetime]] = set()
+    days: dict[str, list[float]] = {}
+    for line in lines:
+        if line["kind"] != "reading":
+            continue
+        period = parse_event_time(line["event_time"], where="event_time")
+        if (line["series"], period) in met:
+            continue
+        met.add((line["series"], period))
+        if not line["reconstructed"]:
+            known = parse_event_time(line["known_at"], where="known_at")
+            days.setdefault(line["series"], []).append(_days(known, period))
+    return FirstSeen(captures, {series: tuple(found) for series, found in days.items()})
+
+
+def assumed_lag(series: str, cadence: str) -> tuple[float, float]:
+    """The shortest and longest time after its period a value is taken to be out, in days."""
+    # A daily price's wait depends on its weekday. January: no clock change.
+    monday = datetime.datetime(2026, 1, 5, tzinfo=EASTERN)
+    periods = [monday + datetime.timedelta(days=n) for n in range(5 if cadence == "daily" else 1)]
+    lags = [_days(eia_published(series, period, KEPT_SERIES), period) for period in periods]
+    return round(min(lags), 1), round(max(lags), 1)
+
+
+def _seen(feed: Feed, traces: Sequence[FirstSeen]) -> dict[str, Any] | None:
+    days = [day for trace in traces for series in feed.series
+            for day in trace.days.get(series, ())]
+    if not days:
+        return None
+    return {"values": len(days), "min": round(min(days), 1),
+            "median": round(statistics.median(days), 1), "max": round(max(days), 1)}
+
+
+def _feed_row(feed: Feed, traces: Sequence[FirstSeen]) -> dict[str, Any]:
+    rows = []
+    for series, (name, level) in feed.series.items():
+        rule = MAP_RULES.series[series] if feed.use == PAGE else KEPT_SERIES[series].rule
+        rows.append({"id": None if series in LICENSED_SERIES else series, "name": name,
+                     "level": level, "unit": rule.unit, "low": rule.minimum,
+                     "high": rule.maximum})
+    lags = [assumed_lag(series, feed.cadence) for series in feed.series if feed.use != PAGE]
+    return {"key": feed.key, "name": feed.name, "report": feed.report, "cadence": feed.cadence,
+            "use": feed.use, "licensed": any(series in LICENSED_SERIES for series in feed.series),
+            "assumed": [min(low for low, _ in lags), max(high for _, high in lags)]
+            if lags else None,
+            "seen": _seen(feed, traces), "series": rows}
+
+
+def sensors_view(eia: FirstSeen, beside: Sequence[FirstSeen] = (), *,
+                 generated_at: str) -> dict[str, Any]:
+    """The sensors view's data: every feed, its lag, and how many series cover each level.
+
+    *eia* is the exams' trace and *beside* the others. A series two traces hold
+    counts once, from the exams' trace.
+    """
+    shown = [series for feed in FEEDS for series in feed.series]
+    declared = set(KEPT_SERIES) | set(MAP_SERIES)
+    if len(shown) != len(set(shown)) or set(shown) != declared:
+        wrong = {series for series in shown if shown.count(series) > 1} | declared ^ set(shown)
+        raise ExportRefused(f"{', '.join(sorted(wrong))}: each declared series belongs to "
+                            "exactly one feed of the sensors view")
+    if not eia.captures:
+        raise ExportRefused("the trace holds no capture, so there is no lag to show")
+    others = [FirstSeen(trace.captures, {series: days for series, days in trace.days.items()
+                                         if series not in EIA_SERIES}) for trace in beside]
+    feeds = [_feed_row(feed, [eia, *others]) for feed in FEEDS]
+    data: dict[str, Any] = {
+        "generated_at": generated_at,
+        "captures": {"count": len(eia.captures),
+                     "first": min(eia.captures).date().isoformat(),
+                     "last": max(eia.captures).date().isoformat()},
+        "levels": [{"name": name, **{side: sum(
+            1 for feed in FEEDS if (feed.use == PAGE) == (side == "page")
+            for _, at in feed.series.values() if at == level) for side in ("kept", "page")}}
+            for level, name in LEVELS.items()],
+        "feeds": feeds,
+    }
+    check_public(data)
+    return data

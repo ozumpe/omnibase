@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-332: the landing page has a fourth tab, "Sensors & Lag": how old each
+  kind of figure is when we first see it, beside the release date a backfill
+  assumes; how many series we hold for each level from nation to city; and
+  every series with its report, unit and accepted range
+  (`scripts/export_sensors.py`, `site/data/sensors.json`). Lags come from the
+  trace's two times, and no value reaches the file. The licensed spot price is
+  one line without its id. The file is rebuilt by hand from a trace: the Pages
+  workflow may not read one.
 - OMNI-329: monthly movements of crude and products between the five PADDs and
   the U.S. supply balance (26 public EIA series, `EIA_SUPPLY_SERIES`, from the
   Petroleum Supply Monthly). The weekly capture takes them from the same

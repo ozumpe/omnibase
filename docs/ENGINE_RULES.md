@@ -133,7 +133,8 @@ touch the code a rule is about. History (what changed when) belongs in
   crude stocks by region, at Cushing and in the SPR; and a third,
   `eia_supply.jsonl` (`EIA_SUPPLY_SERIES`, OMNI-329): monthly movements between
   PADDs and the U.S. supply balance. No model or exam reads either, and their
-  failure never fails the capture. `read()` answers from the trace
+  failure never fails the capture. The landing page's sensors view reads the
+  traces' two times, never a value (`site_export.sensors_view`, OMNI-332). `read()` answers from the trace
   alone, through the door again; `absent()` shows what EIA stated no value
   for, so a value it later blanks is visible as withdrawn. A changed value is
   a new line with a later `known_at`, never an overwrite. The first capture of a series backfills

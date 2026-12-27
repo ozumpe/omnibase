@@ -25,6 +25,7 @@
         <button type="button" role="tab" id="tab-scoreboard" data-tab="scoreboard" aria-controls="panel-scoreboard">1. Forecast &amp; Scoreboard</button>
         <button type="button" role="tab" id="tab-map" data-tab="map" aria-controls="panel-map">2. Regional Price Map</button>
         <button type="button" role="tab" id="tab-tried" data-tab="tried" aria-controls="panel-tried">3. Attempts, Cost &amp; Loop</button>
+        <button type="button" role="tab" id="tab-sensors" data-tab="sensors" aria-controls="panel-sensors">4. Sensors &amp; Lag</button>
       </nav>
     </div>
   </header>
@@ -264,6 +265,58 @@
         </div>
       </div>
     </section>
+    <!-- TAB 4: sensors -->
+    <section id="panel-sensors" class="panel" role="tabpanel" aria-labelledby="tab-sensors" hidden>
+      <div class="grid-12">
+        <div class="card span-7" id="lag">
+          <div class="card-head">
+            <div>
+              <h2>How late each number arrives</h2>
+              <p class="headline" id="sensors-headline">Loading…</p>
+            </div>
+            <span class="chip mono sky" id="sensors-captures">EIA</span>
+          </div>
+          <div id="lag-chart" class="lag-chart"></div>
+          <div class="legend"><span><i class="key-seen"></i>First seen by us, typical and range</span><span><i class="key-assumed"></i>Assumed out, for older values</span></div>
+          <p class="note stocks-note">Days from the date a figure describes to the moment we had it. A replay of the past never shows a model a number before then. We look about once a week, so a first sight includes the wait for our next look. For history from before we started looking, we assume a date after EIA's usual release.</p>
+        </div>
+
+        <div class="card span-5" id="coverage">
+          <div class="card-head">
+            <div>
+              <h2>Which places we have numbers for</h2>
+              <p class="sub">A count of series, not a share of anything. A flow between two regions counts as a region.</p>
+            </div>
+          </div>
+          <div class="table-wrap">
+            <table class="feed-table stocks-table balance-table">
+              <thead><tr><th>Level</th><th class="keep">Series</th><th class="num">Kept</th><th class="num">Page only</th></tr></thead>
+              <tbody id="levels"></tbody>
+            </table>
+          </div>
+          <div class="legend"><span><i class="key-kept"></i>Kept in our record</span><span><i class="key-page"></i>Read for this page only</span></div>
+        </div>
+      </div>
+
+      <div class="card" id="matrix">
+        <div class="card-head">
+          <div>
+            <h2>Every feed, and what the door lets in</h2>
+            <p class="sub">All of it comes from one file, EIA's bulk petroleum download.</p>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="feed-table matrix-table">
+            <thead><tr><th>Feed</th><th>EIA report</th><th>Published</th><th class="num">Series</th><th class="num">Assumed lag, days</th><th class="num">Seen lag, days</th><th>Used for</th></tr></thead>
+            <tbody id="feeds"></tbody>
+          </table>
+        </div>
+        <p class="note stocks-note">Every value passes one door before anything reads it. The door refuses a series nobody declared, a unit that changed, a number outside its range, a figure for a period that has not begun, a time without a zone, and a period sent twice. A mark such as "W" or "NA" is kept as "no figure", never read as zero. Every refusal is counted. A licensed feed is used for modelling, and its values are never shown.</p>
+        <details class="data-table"><summary>Show every series and its range</summary>
+          <div class="table-wrap"><table class="feed-table matrix-table"><thead><tr><th>Series</th><th>EIA's id</th><th>Unit</th><th class="num">Accepted range</th></tr></thead><tbody id="every-series"></tbody></table></div>
+        </details>
+      </div>
+    </section>
   </main>
 
   <footer>
@@ -275,5 +328,6 @@
   <script src="map.js"></script>
   <script src="stocks.js"></script>
   <script src="supply.js"></script>
+  <script src="sensors.js"></script>
 </body>
 </html>

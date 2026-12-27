@@ -1,9 +1,9 @@
-// The landing page's three views. The address keeps the view (#map, #tried),
+// The landing page's four views. The address keeps the view (#map, #tried),
 // so a link can open one directly; old section anchors still land on their view.
 "use strict";
 
 (() => {
-  const VIEWS = { scoreboard: "scoreboard", milestone: "scoreboard", map: "map", stocks: "map", supply: "map", tried: "tried", cost: "tried", loop: "tried", doors: "tried" };
+  const VIEWS = { scoreboard: "scoreboard", milestone: "scoreboard", map: "map", stocks: "map", supply: "map", tried: "tried", cost: "tried", loop: "tried", doors: "tried", sensors: "sensors", lag: "sensors", coverage: "sensors", matrix: "sensors" };
   const buttons = [...document.querySelectorAll(".tabs [data-tab]")];
 
   function show(name, focus) {
