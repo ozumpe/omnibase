@@ -88,8 +88,13 @@ def stocks(fetch: Callable[[pathlib.Path], EIABulk]) -> None:
     """Capture the regional stocks. Never fails the EIA capture: it is kept."""
     try:
         sensor = EIASensor(EIA_STOCKS_TRACE, series=EIA_STOCK_SERIES, fetch=fetch)
-        print(sensor.capture().report())
+        report = sensor.capture()
+        print(report.report())
         print(f"stocks trace: {sensor.trace}")
+        if report.refused or report.vanished or report.missing:
+            print(f"stocks capture had issues ({report.refused} refused, "
+                  f"{report.vanished} vanished, {len(report.missing)} missing)",
+                  file=sys.stderr)
     except Exception as exc:  # noqa: BLE001 - the EIA capture is appended; say why not this
         print(f"stocks capture failed, the EIA capture is kept: {type(exc).__name__}: {exc}",
               file=sys.stderr)

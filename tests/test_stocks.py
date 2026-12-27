@@ -219,6 +219,7 @@ def test_the_panel_script_reads_only_its_own_data_file() -> None:
     assert 'fetch("data/stocks.json"' in script and script.count("fetch(") == 1
     assert "innerHTML" not in script
     assert '<script src="stocks.js"></script>' in (SITE / "index.html").read_text(encoding="utf-8")
+    assert 'stocks: "map"' in (SITE / "tabs.js").read_text(encoding="utf-8")
 
 
 def test_the_pages_workflow_refreshes_the_stocks_from_the_maps_download() -> None:

@@ -208,7 +208,7 @@ case "$*" in
       echo '{"kind": "reading", "value": 4.321}' >> "$trace"
     fi
     echo "capture: 1 new value"
-    if [ -z "${FAKE_NO_STOCKS:-}" ]; then
+    if [ -z "${FAKE_NO_STOCKS:-}" ] && [ -z "${FAKE_STOCKS_FAILED:-}" ]; then
       echo '{"kind": "capture"}' >> runtime/sensor_traces/eia_stocks.jsonl
     fi
     for _ in $(seq "${FAKE_SCORED:-0}"); do
@@ -231,8 +231,11 @@ case "$*" in
       echo "JSONDecodeError: Expecting value" >&2; exit 1
     fi
     grep -c . runtime/episodic_scored.jsonl || true ;;
+  *"run python -c"*EIA_STOCK_RULES*)
+    if [ -n "${FAKE_STOCKS_UNREADABLE:-}" ]; then echo "TraceRefused: line 2" >&2; exit 1; fi
+    if [ -n "${FAKE_STOCKS_ISSUES:-}" ]; then echo "$FAKE_STOCKS_ISSUES"; fi ;;
   *"run python -c"*EIA_STOCKS_TRACE*)
-    if [ -n "${FAKE_STOCKS_UNREADABLE:-}" ]; then echo "TraceRefused: line 2" >&2; exit 1; fi ;;
+    if [ -n "${FAKE_NO_STOCKS:-}" ]; then exit 1; fi ;;
   *"run python -c"*)
     if [ -n "${FAKE_UNREADABLE:-}" ]; then echo "TraceRefused: line 3 is not JSON" >&2; exit 1; fi
     echo "$(wc -l < "$trace") readings and 0 stated absences read back" ;;
@@ -483,9 +486,10 @@ def test_a_release_without_the_stocks_leaves_them_alone(tmp_path: pathlib.Path) 
 
 @pytest.mark.parametrize("extra", [
     {"FAKE_STOCKS_UNREADABLE": "1"},
+    {"FAKE_STOCKS_FAILED": "1"},
     {"FAKE_RACE": "another writer", "FAKE_RACE_KEY": _STOCKS_KEY},
     {"FAKE_STOCKS_DENIED": "1"},
-], ids=["unreadable", "changed-meanwhile", "denied"])
+], ids=["unreadable", "capture-failed", "changed-meanwhile", "denied"])
 def test_stocks_that_cannot_be_kept_page_and_touch_nothing_else(
         tmp_path: pathlib.Path, extra: dict[str, str]) -> None:
     home = _box(tmp_path, uploaded=None, indexed=None)
@@ -500,6 +504,20 @@ def test_stocks_that_cannot_be_kept_page_and_touch_nothing_else(
     assert calls.count("sns publish") == 1
     # The trace the models read is kept, and the loop's run goes on.
     assert trace.read_bytes().count(b"\n") == 4 and "main.py --contract roman" in calls
+
+
+def test_stocks_with_capture_issues_write_back_and_page(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    kept = tmp_path / "bucket" / _STOCKS_KEY
+    kept.write_bytes(b'{"kind": "capture"}\n')
+    code, log, calls = _run_box(
+        tmp_path, home, contract="roman",
+        extra={**_TOPIC, "FAKE_STOCKS_ISSUES": "2 refused, 1 missing"})
+    assert code == 0, log
+    assert kept.read_bytes().count(b"\n") == 2
+    assert "capture reported 2 refused, 1 missing" in log
+    assert calls.count("sns publish") == 1
 
 
 # --- the scored error series outlives the box (OMNI-232) -----------------------

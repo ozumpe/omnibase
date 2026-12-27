@@ -76,16 +76,25 @@ active. The staged episodes hold licensed values: keep them out of commits,
 PRs and pastes.
 
 1. Fetch it. `$BUCKET` is the artifacts bucket, `$TAG` the release the run used.
+   Fetch `MANIFEST.json` first and only the files it lists (the S3 prefix is
+   additive, so older pre-rotation episode files may still sit beside it).
 
    ```bash
    name=ca_price_wholesale
    git diff --stat "$TAG" -- "specs/$name"      # must print nothing
    rm -rf "runtime/contract_staging/$name"
-   aws s3 sync "s3://$BUCKET/discovery/staging/$name/" "runtime/contract_staging/$name/"
+   aws s3 cp "s3://$BUCKET/discovery/staging/$name/MANIFEST.json" \
+     "runtime/contract_staging/$name/MANIFEST.json"
+   jq -r '.files | keys[]' "runtime/contract_staging/$name/MANIFEST.json" | while read -r f; do
+     aws s3 cp "s3://$BUCKET/discovery/staging/$name/$f" "runtime/contract_staging/$name/$f"
+   done
    ```
 
-   If the diff prints a file, the exam changed after the change was staged.
-   Don't promote it: decline it (below).
+   If the diff prints a file because the exam changed on the **same** held-out
+   weeks, don't promote it: decline it (below). If the diff is a holdout
+   rotation to new weeks, skip declining — the next run on the rotated release
+   replaces the stale staging on its own without banning the series on the new
+   weeks.
 2. Review it, comparing the digest with the one in the page. The `diff` shows
    licensed values on your screen, and needs your copy of `specs/$name/private/`.
 

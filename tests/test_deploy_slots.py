@@ -229,10 +229,13 @@ def test_one_line_per_actor(engine: Engine) -> None:
 
 def test_a_contract_no_actor_declares_and_an_unknown_one_get_lines(engine: Engine) -> None:
     engine.open(A)
-    engine.open(None)
+    unknown = engine.open(None)
     lines = deployment_lines(engine.sm.deployments(), (_actor("price", B),))
     assert [line.split(":")[0] for line in lines] == [
         "price", A, "unknown contract (holds every contract)"]
+    engine.merge(unknown)
+    after = deployment_lines(engine.sm.deployments(), (_actor("price", B),))
+    assert [line.split(":")[0] for line in after] == ["price", A, "unknown contract"]
 
 
 def test_admin_status_reads_the_remembered_prs_when_no_loop_runs(tmp_path: Any) -> None:

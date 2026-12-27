@@ -168,7 +168,7 @@ main { max-width: 80rem; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1
 
 /* fuel stocks (OMNI-328) */
 .stocks-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; align-items: start; }
-.stocks-table th[scope="row"] { background: transparent; color: var(--text); font-weight: 500; border-bottom: 1px solid rgba(30, 41, 59, .7); }
+.stocks-table th[scope="row"] { background: transparent; color: var(--text); font-weight: 500; border-bottom: 1px solid rgba(30, 41, 59, .7); white-space: normal; }
 .stocks-table th, .stocks-table td { padding: .45rem .6rem; vertical-align: middle; }
 .stocks-table .depth-0 th[scope="row"], .stocks-table .level { color: #fff; font-weight: 650; }
 .stocks-table .depth-1 th[scope="row"] { padding-left: 1.4rem; }

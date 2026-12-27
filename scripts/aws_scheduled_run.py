@@ -272,10 +272,18 @@ TRACE_PATH = "runtime/sensor_traces/eia.jsonl"
 # The regional stocks' own trace (OMNI-328), kept the same way. No model reads it.
 STOCKS_KEY = "traces/eia_stocks.jsonl"
 STOCKS_PATH = "runtime/sensor_traces/eia_stocks.jsonl"
+_STOCKS_MODULES = "from sis.adapters_real import EIA_STOCKS_TRACE"
 _STOCKS_READ_BACK = (
     "from sis import sensor_trace as t; "
     "from sis.adapters_real import EIA_STOCK_RULES, EIA_STOCKS_TRACE; "
-    "t.read_back(t.load(EIA_STOCKS_TRACE), EIA_STOCK_RULES)")
+    "ls = t.load(EIA_STOCKS_TRACE); t.read_back(ls, EIA_STOCK_RULES); "
+    "h = [x for x in ls if x.get('kind') == 'capture'][-1]; "
+    "cs = list(h.get('counts', {}).values()); "
+    "r = sum(c.get('rejected', 0) for c in cs); "
+    "v = sum(c.get('vanished', 0) for c in cs); "
+    "m = len(h.get('missing', ())); "
+    "print(', '.join(x for x in ("
+    "r and str(r) + ' refused', v and str(v) + ' vanished', m and str(m) + ' missing') if x))")
 
 # Whose scoreboard the landing page shows (scripts/export_site_data.py). Its
 # merged predictor is scored every week, whichever contract the run is for.
@@ -375,6 +383,7 @@ seed it once from the canonical trace (docs/SENSOR_RUNBOOK.md)"
       return 0
     fi
     before=$(wc -l < {TRACE_PATH})
+    capture_ran=1
     poetry run python scripts/capture_sensor.py --contract {contract} 2>&1 \\
       | sed -u 's/^/[capture] /' | tee -a "$log"
     code=${{PIPESTATUS[0]}}
@@ -472,18 +481,22 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
     echo "[scheduled] scored series: $series_before -> $after row(s), written back to the bucket" \\
       | tee -a "$log"
   }}
-  stocks_etag="" stocks_kept=0 stocks_before=0 stocks_err="$HOME/.sis-stocks.err"
+  capture_ran=0 stocks_etag="" stocks_kept=0 stocks_before=0 stocks_err="$HOME/.sis-stocks.err"
   stocks_failed() {{
-    echo "[scheduled] stocks trace: $1: $(tail -n 1 "$stocks_err" | tail -c 300);" \
-      "the bucket's copy is unchanged" | tee -a "$log"
+    local detail="" note="${{2:-}}"
+    [ -n "$note" ] || note="the bucket's copy is unchanged"
+    detail=$(tail -n 1 "$stocks_err" 2>/dev/null | tail -c 300)
+    [ -n "$detail" ] && detail=": $detail"
+    echo "[scheduled] stocks trace: $1$detail; $note" | tee -a "$log"
     if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
       aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \
           --subject "sis: the stocks trace was not kept" \
-          --message "Run {run_id}: $1. The loop's run goes on." >/dev/null 2>&1 \
+          --message "Run {run_id}: $1$detail. $note. The loop's run goes on." >/dev/null 2>&1 \
         || echo "[scheduled] stocks trace: the page could not be sent" | tee -a "$log"
     fi
   }}
   fetch_stocks() {{
+    if ! poetry run python -c "{_STOCKS_MODULES}" >/dev/null 2>&1; then return 0; fi
     mkdir -p "$(dirname {STOCKS_PATH})"
     if ! stocks_etag=$(aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key {STOCKS_KEY} \
         --query ETag --output text 2>"$stocks_err"); then
@@ -498,14 +511,16 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
     fi
   }}
   keep_stocks() {{
-    local after
-    [ "$stocks_kept" = 1 ] && [ -f {STOCKS_PATH} ] || return 0
+    local after issues
+    [ "$stocks_kept" = 1 ] && [ "$capture_ran" = 1 ] || return 0
+    if [ ! -f {STOCKS_PATH} ]; then
+      : > "$stocks_err"; stocks_failed "nothing was captured"; return 0
+    fi
     after=$(wc -l < {STOCKS_PATH})
     if [ "$after" -le "$stocks_before" ]; then
-      echo "[scheduled] stocks trace: nothing captured, $after lines kept" | tee -a "$log"
-      return 0
+      : > "$stocks_err"; stocks_failed "nothing was captured ($after lines kept)"; return 0
     fi
-    if ! poetry run python -c "{_STOCKS_READ_BACK}" >"$stocks_err" 2>&1; then
+    if ! issues=$(poetry run python -c "{_STOCKS_READ_BACK}" 2>"$stocks_err"); then
       stocks_failed "it does not read back after the capture"; return 0
     fi
     if [ -n "$stocks_etag" ]; then set -- --if-match "$stocks_etag"
@@ -516,6 +531,10 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
     fi
     echo "[scheduled] stocks trace: $stocks_before -> $after lines, written back to the bucket" \
       | tee -a "$log"
+    if [ -n "$issues" ]; then
+      : > "$stocks_err"
+      stocks_failed "capture reported $issues" "what it accepted was kept and written back"
+    fi
   }}
   fetch_stocks
   fetch_series

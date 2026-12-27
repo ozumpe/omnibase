@@ -1582,8 +1582,9 @@ def run_cycle(
         retry_limit = cut_off_retry_limit(
             impl, int(config.get("proposer.retry_output_limit")))
         if impl.get("cut_off") and impl.get("cut_off_limit") == "spend":
-            impl["reason"] = (f"{impl['reason']}; not retried: if this repeats, raise "
-                              "proposer.workbench_spend_usd")
+            impl.update(verdict.carried(
+                f"{impl['reason']}; not retried: if this repeats, raise "
+                "proposer.workbench_spend_usd", "proposer"))
         if retry_limit is not None:
             first_usage = impl.get("usage")
             first_limit = (first_usage.get("output_limit")

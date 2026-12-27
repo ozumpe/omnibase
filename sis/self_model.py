@@ -286,12 +286,17 @@ def deployment_lines(
     declared = modelled_actors.MODELLED_ACTORS if actors is None else actors
     owned = {c for actor in declared for c in actor.contracts}
     rows = [(actor.name, actor.contracts) for actor in declared]
-    rows += [(name or "unknown contract (holds every contract)", (name,))
+    rows += [(name or _unknown_label(deployments[name]), (name,))
              for name in deployments if name not in owned and _in_use(deployments[name])]
     return [f"{label}: " + ("; ".join(
         _deployment_text(name if len(names) > 1 else "", deployments[name])
         for name in names if name in deployments and _in_use(deployments[name]))
         or "nothing promoted, no PR waiting") for label, names in rows]
+
+
+def _unknown_label(deployment: Mapping[str, Any]) -> str:
+    waiting = bool(deployment.get("pending_pr") or (deployment.get("slots") or {}).get("green"))
+    return "unknown contract (holds every contract)" if waiting else "unknown contract"
 
 
 def _in_use(deployment: Mapping[str, Any]) -> bool:
