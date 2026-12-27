@@ -16,7 +16,7 @@ from typing import Any
 
 import pytest
 
-from sis import cost, llm, org, review
+from sis import cost, llm, org, review, verdict
 from sis.config import key_for
 
 # --- pure ---------------------------------------------------------------------
@@ -204,7 +204,7 @@ def test_a_spend_limit_stop_fails_the_cycle_without_a_second_proposal(
     assert result["status"] == "rolled_back"
     assert result["reason"].startswith(_SPENT["reason"])
     assert "proposer.workbench_spend_usd" in result["reason"]
-    assert "proposer.workbench_spend_usd" in result["verdict"]["detail"]
+    assert "proposer.workbench_spend_usd" in result[verdict.KEY]["detail"]
     assert not any(key in result["reason"] for key in _RAISE_OUTPUT)
     # One ordinary failure: the next cycle may still finish within the limit.
     assert _ceo(handles) == (pytest.approx(spent + 0.01), streak + 1)
