@@ -60,9 +60,10 @@ _NOT_JUDGING = {
     # Writing a file, and naming who ran a command.
     ("config", "atomic"), ("contract_author", "atomic"), ("contract_author", "operator"),
     ("adoption", "atomic"), ("adoption", "operator"), ("adoption", "run_lock"),
+    ("staged_exam", "atomic"), ("staged_exam", "run_lock"),
     # Reading the record of past cycles.
     ("futility", "episodic"), ("holdout", "episodic"), ("site_export", "episodic"),
-    ("adoption", "episodic"), ("parallel", "episodic"),
+    ("adoption", "episodic"), ("parallel", "episodic"), ("staged_exam", "episodic"),
     # The feature branch's name.
     ("adapters", "feature"), ("promotion", "feature"),
     # What is offered for adoption; the staged column is judged by guarded code.

@@ -123,6 +123,7 @@ _OUTCOMES: Mapping[str, tuple[str, str]] = {
     "inconclusive": ("inconclusive", "neutral"),
     "error": ("failed to run", "error"),
     "not_judged": ("not judged", "check"),
+    "passed_on_staged": ("passed on staged column", "pass"),
 }
 # The sentence of an outcome that no gate explains.
 _OUTCOME_SENTENCES: Mapping[str, str] = {
@@ -135,6 +136,8 @@ _OUTCOME_SENTENCES: Mapping[str, str] = {
     "human_declined": "A human read the pull request and closed it without merging.",
     "not_judged": ("Several candidates were written at the same time, and the step ended "
                    "before this one's turn."),
+    "passed_on_staged": ("It passed every gate on a staged sensor column, waiting for a human "
+                         "to promote it."),
 }
 # An idea is a cycle that proposed code: everything but merges, checks and failures.
 _IDEA_KINDS = frozenset({"pass", "reject", "neutral"})

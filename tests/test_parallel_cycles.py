@@ -20,7 +20,7 @@ import pytest
 
 ray = pytest.importorskip("ray")
 
-from sis import config, episodic, org, proposer, verdict  # noqa: E402
+from sis import config, episodic, holdout, org, proposer, verdict  # noqa: E402
 from sis.contract import ROMAN  # noqa: E402
 from sis.paths import PROJECT_ROOT  # noqa: E402
 from sis.policy import DEFAULT_TARGET_PATHS  # noqa: E402
@@ -28,7 +28,7 @@ from sis.policy import DEFAULT_TARGET_PATHS  # noqa: E402
 _GOOD = (PROJECT_ROOT / "runtime/candidates/roman.py").read_text(encoding="utf-8")
 _WRONG = _GOOD.replace('return "".join(parts)', 'return "".join(parts).lower()')
 _NAMES = ("par_first", "par_second", "par_none", "par_dead", "par_cut", "par_stub",
-          "par_errors", "par_lost", "par_built")
+          "par_errors", "par_lost", "par_built", "par_late")
 
 
 @pytest.fixture(scope="module")
@@ -71,6 +71,12 @@ def store(monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
     config.reset_config_cache()
 
 
+# How long a scripted proposer waits for a log entry before it answers anyway.
+_LATEST_S = 60.0
+# Logged once the step has the first proposal, or its proposer's death.
+_FIRST_IN = [0, "first in"]
+
+
 @ray.remote
 class _Scripted:
     """A proposer process that answers as its script for its number says."""
@@ -91,9 +97,16 @@ class _Scripted:
         note("start")
         if plan.get("dies"):
             os._exit(1)
-        until = time.time() + plan["seconds"]
+        # "after" names a log entry to wait for, so the order of two proposals
+        # does not depend on how fast the machine is (OMNI-366).
+        after = plan.get("after")
+        until = time.time() + (_LATEST_S if after else plan["seconds"])
         while time.time() < until and not self._stopped:
+            if after and after in [json.loads(line)[:2] for line in log.read_text().splitlines()]:
+                break
             time.sleep(0.05)
+        if self._stopped and plan.get("dies_when_stopped"):
+            os._exit(1)
         note("stopped" if self._stopped else "end")
         if self._stopped:
             return proposer.Proposal(None, 0.02, "m", failure="stopped", reason="stopped")
@@ -112,9 +125,22 @@ def _run(handles: dict[str, Any], workdir: pathlib.Path, monkeypatch: pytest.Mon
         ROMAN, name=name, entry_module=_rel(workdir, name), invariant_examples=10)))
     (workdir / f"{name}.json").write_text(json.dumps(script), encoding="utf-8")
     monkeypatch.setattr(org, "Proposer", _Scripted)
-    result = org.run_cycle(handles, "t", "b", contract_name=name)
-    log = (workdir / f"{name}.log").read_text().splitlines()
-    return result, [json.loads(line) for line in log]
+    log = workdir / f"{name}.log"
+    wait, seen = ray.wait, []
+
+    def first_in(*args: Any, **kwargs: Any) -> Any:
+        ready = wait(*args, **kwargs)
+        if not seen and kwargs.get("num_returns") == 1:
+            seen.append(ready)
+            with log.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps([*_FIRST_IN, time.time()]) + "\n")
+        return ready
+
+    with monkeypatch.context() as patch:
+        patch.setattr(ray, "wait", first_in)
+        result = org.run_cycle(handles, "t", "b", contract_name=name)
+    entries = [json.loads(line) for line in log.read_text().splitlines()]
+    return result, [entry for entry in entries if entry[:2] != _FIRST_IN]
 
 
 def _ceo(handles: dict[str, Any]) -> dict[str, Any]:
@@ -152,11 +178,12 @@ def test_a_rejection_goes_on_to_the_next_candidate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     result, log = _run(handles, workdir, monkeypatch, "par_second", {
-        1: {"seconds": 2, "answer": _WRONG}, 2: {"seconds": 3, "answer": _GOOD}})
+        1: {"after": [2, "start"], "answer": _WRONG}, 2: {"after": _FIRST_IN, "answer": _GOOD}})
     assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
     assert [c["status"] for c in result["candidates"]] == [
         "rolled_back", "verified_awaiting_human_merge"]
-    # The proposals overlapped; a sequential loop would start 2 after 1 ended.
+    # The proposals overlapped: 1 waited for 2 to start, which a sequential
+    # loop would do only after 1 ended.
     at = {(n, what): when for n, what, when in log}
     assert at[2, "start"] < at[1, "end"] and at[1, "start"] < at[2, "end"]
     prs = [e for e in ray.get(handles["SelfModel"].provenance.remote()) if e["kind"] == "pr"]
@@ -176,22 +203,48 @@ def test_when_none_passes_each_rejection_counts_and_no_pr_opens(
     assert len(feature["rejected"]) == 2, "both are remembered for the next prompt"
 
 
+def _reservation(handles: dict[str, Any], name: str) -> float:
+    """What each of two proposals of the contract *name* may spend now."""
+    economics = ray.get(handles["CEO"].economics.remote())
+    slots = org.parallel_slots(
+        replace(ROMAN, name=name), 2, judgements_left=None,
+        available_usd=economics["budget_usd"] - _ceo(handles)["spent_usd"])
+    assert slots is not None
+    return slots.proposal_usd
+
+
 def test_a_dead_proposer_costs_its_own_reservation_only(
     handles: dict[str, Any], workdir: pathlib.Path, store: episodic.JsonlEpisodicStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    before = _ceo(handles)["spent_usd"]
-    spec = replace(ROMAN, name="par_dead")
-    slots = org.parallel_slots(
-        spec, 2, available_usd=ray.get(handles["CEO"].economics.remote())["budget_usd"] - before,
-        judgements_left=None)
-    assert slots is not None
+    before, reserved = _ceo(handles)["spent_usd"], _reservation(handles, "par_dead")
     result, _ = _run(handles, workdir, monkeypatch, "par_dead", {
-        1: {"seconds": 0, "dies": True}, 2: {"seconds": 2, "answer": _GOOD}})
+        1: {"dies": True}, 2: {"after": _FIRST_IN, "answer": _GOOD}})
     assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
     assert [c["status"] for c in result["candidates"]] == [
         "error", "verified_awaiting_human_merge"]
-    assert _ceo(handles)["spent_usd"] == pytest.approx(before + slots.proposal_usd + 0.05)
+    assert _ceo(handles)["spent_usd"] == pytest.approx(before + reserved + 0.05)
+
+
+def test_a_death_noticed_after_the_pass_costs_the_same_and_is_named(
+    handles: dict[str, Any], workdir: pathlib.Path, store: episodic.JsonlEpisodicStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-366 (L104): recorded at its whole reservation with "no reason recorded".
+    before, reserved = _ceo(handles)["spent_usd"], _reservation(handles, "par_late")
+    result, _ = _run(handles, workdir, monkeypatch, "par_late", {
+        1: {"seconds": 120, "dies_when_stopped": True}, 2: {"seconds": 0, "answer": _GOOD}})
+    assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
+    assert result["candidates"] == [
+        {"slot": 2, "status": "verified_awaiting_human_merge", "cost_usd": 0.05},
+        {"slot": 1, "status": "not_judged", "cost_usd": pytest.approx(reserved)}]
+    after = _ceo(handles)
+    assert after["spent_usd"] == pytest.approx(before + reserved + 0.05)
+    assert after["reserved_usd"] == 0.0 and after["consecutive_failures"] == 0
+    _, lost = store.events()
+    assert lost.outcome == "not_judged" and lost.candidate_sha is None
+    assert "the proposer's process ended" in (lost.reject_reason or "")
+    assert not holdout.judged_holdout(lost)
 
 
 def test_all_cut_off_stops_the_run_and_names_the_limit(

@@ -13,6 +13,19 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-350: a candidate can be judged on a staged sensor column before `specs/`
+  is written (`python -m sis.staged_exam judge`, `sis/staged_exam.py`,
+  FORBIDDEN). The change is checked first, as before an automatic promotion,
+  and a copy of it is judged by the contract's normal gates. A column that helped
+  a model pass stays staged for a human, with the model held beside the ledger;
+  one that lost is recorded as rejected and dropped. The judgement counts
+  against the contract's holdout budget either way (`staged_weeks` in the
+  episodic log). The loop does not call it by itself yet.
+- OMNI-366 (L104): a parallel step's proposer whose death is noticed only after
+  another candidate passed is recorded with the reason; it was charged its whole
+  reservation (which was right) as `not_judged: no reason recorded`. The tests
+  of the order of candidates wait for what they depend on, not for 1 or 2
+  seconds.
 - OMNI-328: weekly gasoline and crude stocks by PADD, at Cushing and in the SPR
   (17 public EIA series, `EIA_STOCK_SERIES`). The weekly capture takes them
   from the download it already makes into a trace of their own,

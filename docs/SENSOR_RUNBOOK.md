@@ -383,7 +383,9 @@ poetry run python -m sis.scout run --contract ca_price_wholesale
 Adopting a ranked series as a model input is the next step
 (`python -m sis.adoption`, OMNI-325): it stages the series as a new column of
 the contract's fixture for your review. The weekly AWS run does this after the
-scout when it runs with `--discovery` (OMNI-349). See `docs/SENSOR_ADOPTION.md`.
+scout when it runs with `--discovery` (OMNI-349). A candidate model can be
+judged on the staged column before you promote it (`python -m sis.staged_exam`,
+OMNI-350). See `docs/SENSOR_ADOPTION.md`.
 
 ## Text sources to dated flags (OMNI-326)
 
