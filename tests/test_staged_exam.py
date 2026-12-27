@@ -287,6 +287,9 @@ def test_a_judgement_cut_short_is_settled_from_its_record(
         with pytest.raises(KeyboardInterrupt):
             world.judge(_model(DECOY), digest)
     assert world.specs() == before and world.budget().used == 1
+    with pytest.raises(FixtureRefused, match="unsettled"):
+        world.judge(_model(DRIVER), digest)
+    assert world.budget().used == 1
     settled = world.settle()
     assert settled is not None and settled.state == state
     assert (world.root / "staging" / NAME).exists() == (state == adoption.PASSED)
@@ -299,9 +302,15 @@ def test_a_column_that_passed_still_waits_for_its_review(
     world: World, verdicts: Callable[..., list[FeatureContract]],
 ) -> None:
     verdicts(None)
-    world.judge(_model(DECOY), world.stage())
+    digest = world.stage()
+    world.judge(_model(DECOY), digest)
     with pytest.raises(adoption.NotYet, match="waits for a review"):
         world.stage(DRIVER)
+    # Declining a column that passed drops its staging folder on the next settle.
+    adoption.conclude(NAME, world.spec.backtests, source="ext", series=DECOY,
+                      state=adoption.REJECTED, reason="declined in review",
+                      ledger=world.root / "ledger.jsonl")
+    assert world.settle() is None and not (world.root / "staging" / NAME).exists()
 
 
 def test_a_drop_cut_short_is_finished_and_never_takes_a_later_change(

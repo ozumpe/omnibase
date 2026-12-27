@@ -665,7 +665,7 @@ def settle_staged(name: str, backtests: Sequence[Backtest], events: Iterable[Epi
              and r.contract == name]
     if not about or about[-1].weeks != weeks_key(backtests):
         return None
-    if about[-1].state == REJECTED and all(r.state in (STAGED, REJECTED) for r in about):
+    if about[-1].state == REJECTED and all(r.state in (STAGED, PASSED, REJECTED) for r in about):
         _drop_staged(home, digest, staging_dir)
         return None
     if any(r.state != STAGED for r in about):

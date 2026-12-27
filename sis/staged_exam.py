@@ -173,9 +173,14 @@ def judge(code: str, spec: FeatureContract, digest: str, *, incumbent_source: st
     """
     with opened(spec, digest, approved=approved, ledger=ledger, traces=traces, text=text,
                 staging_dir=staging_dir, root=root) as exam:
+        events = holdout.recorded_events(store, history_dir)
+        already = adoption.staged_verdict(events, spec.name, exam.record.fixture)
+        if already is not None:
+            raise FixtureRefused(
+                f"{spec.name}: {exam.record.source}/{exam.record.series} already has an "
+                f"unsettled {already} verdict; run `python -m sis.adoption settle`")
         budget = holdout.budget(
-            spec.name, exam.contract.backtests, spec.holdout_budget, default_budget,
-            holdout.recorded_events(store, history_dir),
+            spec.name, exam.contract.backtests, spec.holdout_budget, default_budget, events,
             count_repeats=holdout.counts_repeats(spec.holdout_count_repeats, count_repeats),
             carried=exam.carried)
         if budget is None or budget.digest != exam.record.fixture:
