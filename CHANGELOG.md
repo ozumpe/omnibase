@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-328: weekly gasoline and crude stocks by PADD, at Cushing and in the SPR
+  (17 public EIA series, `EIA_STOCK_SERIES`). The weekly capture takes them
+  from the download it already makes into a trace of their own,
+  `eia_stocks.jsonl`, kept in the bucket; the trace the models read and every
+  exam stay as they were. The landing page's map tab has a "Fuel stocks" panel
+  (`scripts/export_stocks.py`, `site/data/stocks.json`), refreshed with the map.
 - OMNI-349: with `--discovery`, the weekly AWS run also settles the last sensor
   column and stages the next one for a human's review, always in mode `human`.
   The staged change is kept in the private bucket (`discovery/staging/`) and

@@ -686,7 +686,8 @@ step 5a (OMNI-177), then the earlier runs' episodic logs for the holdout
 budget (OMNI-207), then this week's EIA capture into the bucket's canonical
 trace (`traces/eia.jsonl`, OMNI-214; a capture that fails pages and leaves the
 trace as it was, and the run goes on: see
-[SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#weekly-nothing-to-do)), with the
+[SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#weekly-nothing-to-do); the regional
+stocks go to `traces/eia_stocks.jsonl` the same way, OMNI-328), with the
 scored error series fetched from `series/episodic_scored.jsonl` before it and
 written back after it (OMNI-232; never into `runtime/history/`, which the
 holdout budget reads as cycle records), then

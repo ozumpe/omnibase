@@ -128,7 +128,10 @@ touch the code a rule is about. History (what changed when) belongs in
   (`backtest.private_backtests`).
   `scripts/capture_sensor.py` fetches it and appends to an append-only trace,
   `runtime/sensor_traces/eia.jsonl`, in D12's capture format
-  (`sis/sensor_trace.py`, POLICY-FORBIDDEN). `read()` answers from the trace
+  (`sis/sensor_trace.py`, POLICY-FORBIDDEN). From the same download it fills a
+  second trace, `eia_stocks.jsonl` (`EIA_STOCK_SERIES`, OMNI-328): gasoline and
+  crude stocks by region, at Cushing and in the SPR. No model or exam reads it,
+  and its failure never fails the capture. `read()` answers from the trace
   alone, through the door again; `absent()` shows what EIA stated no value
   for, so a value it later blanks is visible as withdrawn. A changed value is
   a new line with a later `known_at`, never an overwrite. The first capture of a series backfills

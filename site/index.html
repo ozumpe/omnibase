@@ -147,6 +147,31 @@
           <ol class="ranking" id="map-ranking" aria-label="Every area, most expensive first"></ol>
         </div>
       </div>
+
+      <div class="card" id="stocks">
+        <div class="card-head">
+          <div>
+            <h2>Fuel stocks</h2>
+            <p class="headline" id="stocks-headline">Loading…</p>
+          </div>
+          <span class="chip mono sky" id="stocks-week">EIA weekly stocks</span>
+        </div>
+        <div class="stocks-grid">
+          <div class="table-wrap">
+            <table class="feed-table stocks-table">
+              <thead><tr><th>Gasoline</th><th>Past year</th><th class="num">Level</th><th class="num">Week</th><th class="num">Year</th></tr></thead>
+              <tbody id="stocks-gasoline"></tbody>
+            </table>
+          </div>
+          <div class="table-wrap">
+            <table class="feed-table stocks-table">
+              <thead><tr><th>Crude oil</th><th>Past year</th><th class="num">Level</th><th class="num">Week</th><th class="num">Year</th></tr></thead>
+              <tbody id="stocks-crude"></tbody>
+            </table>
+          </div>
+        </div>
+        <p class="note stocks-note">Million barrels in storage at the end of the week. Indented rows are part of the row above them. Each line has its own scale. Changes on the week and the year are worked out here from EIA's levels. The forecast on this page does not read these numbers. <span id="stocks-source"></span></p>
+      </div>
     </section>
 
     <!-- TAB 3: attempts, cost and loop -->
@@ -216,10 +241,11 @@
 
   <footer>
     <p>Open defects are listed in <a data-href="docs/KNOWN_ISSUES.md">KNOWN_ISSUES</a>.</p>
-    <p class="small">Prices: U.S. Energy Information Administration, weekly retail regular gasoline. Map shapes: U.S. Census Bureau via us-atlas (ISC). Licensed data the engine uses for modelling is never shown here. Run records read <span data-field="generated_at">–</span>. Apache 2.0.</p>
+    <p class="small">Prices: U.S. Energy Information Administration, weekly retail regular gasoline. Stocks: the same agency, Weekly Petroleum Status Report. Map shapes: U.S. Census Bureau via us-atlas (ISC). Licensed data the engine uses for modelling is never shown here. Run records read <span data-field="generated_at">–</span>. Apache 2.0.</p>
   </footer>
   <script src="tabs.js"></script>
   <script src="app.js"></script>
   <script src="map.js"></script>
+  <script src="stocks.js"></script>
 </body>
 </html>

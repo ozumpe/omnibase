@@ -157,6 +157,10 @@ case "$1 $2" in
       echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2
       exit 254
     fi
+    if [ -n "${FAKE_STOCKS_DENIED:-}" ] && [ "$key" = traces/eia_stocks.jsonl ]; then
+      echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2
+      exit 254
+    fi
     if [ "$op" = put-object ] && [ -n "$none" ]; then
       mkdir -p "$(dirname "$obj")"
       if [ -n "${FAKE_RACE_NEW:-}" ]; then echo "$FAKE_RACE_NEW" > "$obj"; fi
@@ -204,6 +208,9 @@ case "$*" in
       echo '{"kind": "reading", "value": 4.321}' >> "$trace"
     fi
     echo "capture: 1 new value"
+    if [ -z "${FAKE_NO_STOCKS:-}" ]; then
+      echo '{"kind": "capture"}' >> runtime/sensor_traces/eia_stocks.jsonl
+    fi
     for _ in $(seq "${FAKE_SCORED:-0}"); do
       echo '{"target": "LA", "actual": 4.321}' >> runtime/episodic_scored.jsonl
     done
@@ -224,6 +231,8 @@ case "$*" in
       echo "JSONDecodeError: Expecting value" >&2; exit 1
     fi
     grep -c . runtime/episodic_scored.jsonl || true ;;
+  *"run python -c"*EIA_STOCKS_TRACE*)
+    if [ -n "${FAKE_STOCKS_UNREADABLE:-}" ]; then echo "TraceRefused: line 2" >&2; exit 1; fi ;;
   *"run python -c"*)
     if [ -n "${FAKE_UNREADABLE:-}" ]; then echo "TraceRefused: line 3 is not JSON" >&2; exit 1; fi
     echo "$(wc -l < "$trace") readings and 0 stated absences read back" ;;
@@ -442,6 +451,55 @@ def test_without_a_bucket_nothing_is_captured(tmp_path: pathlib.Path) -> None:
     code, log, calls = _run_box(tmp_path, home, contract="roman", bucket=None)
     assert code == 0, log
     assert "s3api" not in calls and "capture_sensor.py" not in calls
+
+
+# --- the stocks trace outlives the box (OMNI-328) -------------------------------
+
+_STOCKS_KEY = "traces/eia_stocks.jsonl"
+
+
+def test_the_first_run_seeds_the_stocks_trace_and_the_next_appends(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra=_TOPIC)
+    kept = tmp_path / "bucket" / _STOCKS_KEY
+    assert code == 0 and kept.read_bytes().count(b"\n") == 1, log
+    assert "stocks trace: 0 -> 1 lines, written back to the bucket" in log
+    (home / "omnibase" / sr.STOCKS_PATH).unlink()              # the next box starts empty
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra=_TOPIC)
+    assert code == 0 and kept.read_bytes().count(b"\n") == 2, log
+    assert "sns publish" not in calls
+
+
+def test_a_release_without_the_stocks_leaves_them_alone(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    trace = _seed(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_NO_STOCKS": "1"})
+    assert code == 0, log
+    assert trace.read_bytes().count(b"\n") == 4
+    assert f"put-object {_STOCKS_KEY}" not in calls and "sns publish" not in calls
+
+
+@pytest.mark.parametrize("extra", [
+    {"FAKE_STOCKS_UNREADABLE": "1"},
+    {"FAKE_RACE": "another writer", "FAKE_RACE_KEY": _STOCKS_KEY},
+    {"FAKE_STOCKS_DENIED": "1"},
+], ids=["unreadable", "changed-meanwhile", "denied"])
+def test_stocks_that_cannot_be_kept_page_and_touch_nothing_else(
+        tmp_path: pathlib.Path, extra: dict[str, str]) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    trace = _seed(tmp_path)
+    kept = tmp_path / "bucket" / _STOCKS_KEY
+    kept.write_bytes(b'{"kind": "capture"}\n')
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra={**_TOPIC, **extra})
+    assert code == 0, log
+    raced = extra.get("FAKE_RACE")
+    assert kept.read_bytes() == b'{"kind": "capture"}\n' + (f"{raced}\n".encode() if raced else b"")
+    assert "[scheduled] stocks trace: " in log and "the bucket's copy is unchanged" in log
+    assert calls.count("sns publish") == 1
+    # The trace the models read is kept, and the loop's run goes on.
+    assert trace.read_bytes().count(b"\n") == 4 and "main.py --contract roman" in calls
 
 
 # --- the scored error series outlives the box (OMNI-232) -----------------------

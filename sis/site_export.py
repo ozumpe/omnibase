@@ -18,6 +18,8 @@ could publish its own exam, or a licensed value.
   an earlier folder already held counts once. No line of a log is copied.
 - **The price map shows only its own areas** (:data:`MAP_AREAS`, OMNI-318):
   EIA's public retail survey, read for the page alone, never the trace.
+- **The stocks panel shows only its own places** (:data:`STOCK_PLACES`,
+  OMNI-328): EIA's public weekly stocks.
 - **Every field is named here.** Nothing from a record is copied through
   wholesale, so a field added to the episodic log later stays private until
   someone adds it below.
@@ -27,17 +29,24 @@ from __future__ import annotations
 
 import datetime
 import json
+import pathlib
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from sis.adapters_real import EIA_PUBLIC_SERIES, EIA_SERIES
+from sis.adapters_real import (
+    EIA_PUBLIC_SERIES,
+    EIA_SERIES,
+    EIA_STOCK_SERIES,
+    eia_attribution,
+    read_eia_bulk,
+)
 from sis.contract import REGISTERED_CONTRACTS
 from sis.cost import PRICING
 from sis.episodic import ScoredWeek
 from sis.ports import Reading
-from sis.sensor_input import SeriesRule, SourceRules
+from sis.sensor_input import SeriesRule, SourceRules, sanitise
 
 PUBLIC_TARGETS: frozenset[str] = EIA_PUBLIC_SERIES
 LICENSED_SERIES: frozenset[str] = frozenset(EIA_SERIES) - EIA_PUBLIC_SERIES
@@ -563,3 +572,137 @@ def check_map(data: Mapping[str, Any]) -> None:
     unknown += sorted(code for code in data.get("shading", {}).values() if code not in MAP_AREAS)
     if unknown:
         raise ExportRefused(f"{', '.join(unknown)}: not a mapped public area")
+
+
+# --- the stocks panel (OMNI-328) ----------------------------------------------------
+#
+# How much gasoline and crude is in storage, and where. EIA's own weekly
+# survey, public. Values go out as EIA states them; the page does the
+# arithmetic (the change on the week and on the year) and says so.
+
+
+@dataclass(frozen=True)
+class StockPlace:
+    """One place stocks are counted. ``part_of`` names the row that already includes it."""
+
+    name: str
+    product: str    # gasoline | crude
+    part_of: str | None = None
+
+
+STOCK_PLACES: Mapping[str, StockPlace] = {
+    "PET.WGTSTUS1.W": StockPlace("United States", "gasoline"),
+    "PET.WGTSTP11.W": StockPlace("East Coast", "gasoline", "United States"),
+    "PET.WGTST1A1.W": StockPlace("New England", "gasoline", "East Coast"),
+    "PET.WGTST1B1.W": StockPlace("Central Atlantic", "gasoline", "East Coast"),
+    "PET.WGTST1C1.W": StockPlace("Lower Atlantic", "gasoline", "East Coast"),
+    "PET.WGTSTP21.W": StockPlace("Midwest", "gasoline", "United States"),
+    "PET.WGTSTP31.W": StockPlace("Gulf Coast", "gasoline", "United States"),
+    "PET.WGTSTP41.W": StockPlace("Rocky Mountain", "gasoline", "United States"),
+    "PET.WGTSTP51.W": StockPlace("West Coast", "gasoline", "United States"),
+    "PET.WCESTUS1.W": StockPlace("United States, commercial", "crude"),
+    "PET.WCESTP11.W": StockPlace("East Coast", "crude", "United States, commercial"),
+    "PET.WCESTP21.W": StockPlace("Midwest", "crude", "United States, commercial"),
+    "PET.W_EPC0_SAX_YCUOK_MBBL.W": StockPlace("Cushing, Oklahoma", "crude", "Midwest"),
+    "PET.WCESTP31.W": StockPlace("Gulf Coast", "crude", "United States, commercial"),
+    "PET.WCESTP41.W": StockPlace("Rocky Mountain", "crude", "United States, commercial"),
+    "PET.WCESTP51.W": StockPlace("West Coast", "crude", "United States, commercial"),
+    "PET.WCSSTUS1.W": StockPlace("Strategic Petroleum Reserve", "crude"),
+}
+_US_GASOLINE = "PET.WGTSTUS1.W"
+# A year and the week before it: the first week shown is the latest one's year-ago week.
+WEEKS_STOCKED = 53
+
+
+def stock_panel(readings: Iterable[Reading], *, generated_at: str, attribution: str,
+                weeks_shown: int = WEEKS_STOCKED) -> dict[str, Any]:
+    """The panel's data: the latest *weeks_shown* weeks of every place, checked public.
+
+    Weeks are the U.S. gasoline series' own; a place silent in a week shows
+    nothing for it. Each week's latest vintage (by ``known_at``) wins.
+    """
+    latest: dict[tuple[str, datetime.date], Reading] = {}
+    for reading in readings:
+        if reading.series not in STOCK_PLACES:
+            raise ExportRefused(f"{reading.series}: not a stock series, so the panel never "
+                                "shows it")
+        key = (reading.series, reading.event_time.date())
+        held = latest.get(key)
+        if held is None or reading.known_at >= held.known_at:
+            latest[key] = reading
+    shown = sorted(week for series, week in latest if series == _US_GASOLINE)[-weeks_shown:]
+    if not shown:
+        raise ExportRefused("no U.S. gasoline stocks, so the panel has no weeks to show")
+    places = []
+    for series, place in STOCK_PLACES.items():
+        values = [latest.get((series, week)) for week in shown]
+        places.append({"series": series, "name": place.name, "product": place.product,
+                       "part_of": place.part_of,
+                       "values": [None if r is None else round(r.value) for r in values]})
+    data: dict[str, Any] = {
+        "generated_at": generated_at,
+        "attribution": attribution,
+        "unit": "Thousand Barrels",
+        "what": "Stocks at the end of the week (Friday)",
+        "weeks": [week.isoformat() for week in shown],
+        "places": places,
+    }
+    check_stocks(data)
+    return data
+
+
+def check_stocks(data: Mapping[str, Any]) -> None:
+    """Refuse panel data that names a licensed series or one outside :data:`STOCK_PLACES`."""
+    check_public(data)
+    unknown = sorted(str(place.get("series")) for place in data.get("places", ())
+                     if place.get("series") not in STOCK_PLACES
+                     or place.get("series") not in EIA_STOCK_SERIES)
+    if unknown:
+        raise ExportRefused(f"{', '.join(unknown)}: not a stock series")
+
+
+# --- what both take from EIA's bulk file -----------------------------------------
+
+# Weeks read per series: enough for the page, with room for a missing week.
+_WEEKS_READ = max(WEEKS_MAPPED, WEEKS_STOCKED) + 8
+
+
+def bulk_readings(bulk: pathlib.Path, fetched_at: datetime.datetime,
+                  declared: Collection[str], rules: SourceRules) -> tuple[list[Reading], str]:
+    """The *declared* series' recent weeks, through the door, and the attribution EIA asks for.
+
+    Each value is taken as known when it was fetched: the page shows what is
+    out now, and no replay reads it.
+    """
+    fetched, updated = read_eia_bulk(bulk, declared)
+    missing = sorted(set(declared) - {f.series for f in fetched})
+    if missing:
+        raise ExportRefused(f"missing from the bulk file: {', '.join(missing)}")
+    known_at = fetched_at.isoformat()
+    out: list[Reading] = []
+    for series in fetched:
+        dated = [(period, value) for period, value in series.values
+                 if isinstance(period, datetime.datetime)]
+        recent = sorted(dated, key=lambda pair: pair[0])[-_WEEKS_READ:]
+        result = sanitise([{"series": series.series, "value": value,
+                            "event_time": period.isoformat(), "known_at": known_at,
+                            "unit": series.unit} for period, value in recent], rules)
+        if result.rejections:
+            first = result.rejections[0]
+            raise ExportRefused(f"{series.series}: {len(result.rejections)} value(s) refused, "
+                                f"first: {first.reason}: {first.detail}")
+        out.extend(result.readings)
+    return out, eia_attribution(updated, fetched_at)
+
+
+def check_fresh(weeks: list[str], now: datetime.datetime, max_age_days: int) -> None:
+    """Refuse page data whose newest week is more than *max_age_days* before *now* (OMNI-319).
+
+    A scheduled refresh that keeps deploying the same old week would look
+    alive; failing makes the job red, so a human hears of it.
+    """
+    newest = datetime.date.fromisoformat(weeks[-1])
+    age = (now.date() - newest).days
+    if age > max_age_days:
+        raise ExportRefused(f"the newest week, {newest}, is {age} days old "
+                            f"(more than {max_age_days}): has EIA stopped publishing?")

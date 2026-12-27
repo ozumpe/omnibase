@@ -269,6 +269,14 @@ fi
 TRACE_KEY = "traces/eia.jsonl"
 TRACE_PATH = "runtime/sensor_traces/eia.jsonl"
 
+# The regional stocks' own trace (OMNI-328), kept the same way. No model reads it.
+STOCKS_KEY = "traces/eia_stocks.jsonl"
+STOCKS_PATH = "runtime/sensor_traces/eia_stocks.jsonl"
+_STOCKS_READ_BACK = (
+    "from sis import sensor_trace as t; "
+    "from sis.adapters_real import EIA_STOCK_RULES, EIA_STOCKS_TRACE; "
+    "t.read_back(t.load(EIA_STOCKS_TRACE), EIA_STOCK_RULES)")
+
 # Whose scoreboard the landing page shows (scripts/export_site_data.py). Its
 # merged predictor is scored every week, whichever contract the run is for.
 SITE_CONTRACT = "ca_price_wholesale"
@@ -323,6 +331,10 @@ def trace_lines(run_id: str, contract: str) -> str:
     any failure pages and leaves the bucket's copy as it was. The landing
     page's own contract (:data:`SITE_CONTRACT`) is scored too when the run is
     for another, or its scoreboard would stand still (OMNI-348).
+
+    The regional stocks the capture also takes (OMNI-328) are kept under
+    :data:`STOCKS_KEY` in the same way, seeded by the first run whose release
+    captures them. A failure there pages and touches nothing else.
     """
     if not _RUN_ID.match(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
@@ -460,6 +472,52 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
     echo "[scheduled] scored series: $series_before -> $after row(s), written back to the bucket" \\
       | tee -a "$log"
   }}
+  stocks_etag="" stocks_kept=0 stocks_before=0 stocks_err="$HOME/.sis-stocks.err"
+  stocks_failed() {{
+    echo "[scheduled] stocks trace: $1: $(tail -n 1 "$stocks_err" | tail -c 300);" \
+      "the bucket's copy is unchanged" | tee -a "$log"
+    if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
+      aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \
+          --subject "sis: the stocks trace was not kept" \
+          --message "Run {run_id}: $1. The loop's run goes on." >/dev/null 2>&1 \
+        || echo "[scheduled] stocks trace: the page could not be sent" | tee -a "$log"
+    fi
+  }}
+  fetch_stocks() {{
+    mkdir -p "$(dirname {STOCKS_PATH})"
+    if ! stocks_etag=$(aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key {STOCKS_KEY} \
+        --query ETag --output text 2>"$stocks_err"); then
+      stocks_etag=""
+      if grep -qE "Not Found|404" "$stocks_err"; then stocks_kept=1
+      else stocks_failed "could not read the bucket's copy"; fi
+    elif ! aws s3api get-object --bucket "$ARTIFACTS_BUCKET" --key {STOCKS_KEY} \
+        --if-match "$stocks_etag" {STOCKS_PATH} >/dev/null 2>"$stocks_err"; then
+      stocks_failed "could not fetch it"
+    else
+      stocks_kept=1 stocks_before=$(wc -l < {STOCKS_PATH})
+    fi
+  }}
+  keep_stocks() {{
+    local after
+    [ "$stocks_kept" = 1 ] && [ -f {STOCKS_PATH} ] || return 0
+    after=$(wc -l < {STOCKS_PATH})
+    if [ "$after" -le "$stocks_before" ]; then
+      echo "[scheduled] stocks trace: nothing captured, $after lines kept" | tee -a "$log"
+      return 0
+    fi
+    if ! poetry run python -c "{_STOCKS_READ_BACK}" >"$stocks_err" 2>&1; then
+      stocks_failed "it does not read back after the capture"; return 0
+    fi
+    if [ -n "$stocks_etag" ]; then set -- --if-match "$stocks_etag"
+    else set -- --if-none-match '*'; fi
+    if ! aws s3api put-object --bucket "$ARTIFACTS_BUCKET" --key {STOCKS_KEY} \
+        --body {STOCKS_PATH} "$@" >/dev/null 2>"$stocks_err"; then
+      stocks_failed "could not write it back"; return 0
+    fi
+    echo "[scheduled] stocks trace: $stocks_before -> $after lines, written back to the bucket" \
+      | tee -a "$log"
+  }}
+  fetch_stocks
   fetch_series
   # What the bucket's series held is earlier runs' rows (OMNI-251).
   poetry run python -m sis.artifact_sync mark {SERIES_PATH.rsplit("/", 1)[-1]} >/dev/null 2>&1 \\
@@ -467,6 +525,7 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
       | tee -a "$log"
   capture_trace{also}
   keep_series
+  keep_stocks
 fi
 """
 

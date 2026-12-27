@@ -983,6 +983,7 @@ def sns_subject(text: str) -> str:
 
 EIA_BULK_URL = "https://www.eia.gov/opendata/bulk/PET.zip"
 EIA_TRACE = SENSOR_TRACES_DIR / "eia.jsonl"
+EIA_STOCKS_TRACE = SENSOR_TRACES_DIR / "eia_stocks.jsonl"
 EASTERN = ZoneInfo("America/New_York")
 _EIA_HOSTS = ("https://www.eia.gov/", "https://api.eia.gov/")
 _EIA_MEMBER = "PET.txt"
@@ -1019,10 +1020,10 @@ class EIASeries:
     redistributable: bool = True
 
 
-def _weekly_stocks() -> EIASeries:
+def _weekly_stocks(low: float = 10_000.0, high: float = 60_000.0) -> EIASeries:
     # Weekly Petroleum Status Report: the week ending Friday, out on Wednesday
     # at 10:30 ET, or Thursday at noon in a holiday week. Taken as Thursday 5 p.m.
-    return EIASeries(SeriesRule("Thousand Barrels", 10_000.0, 60_000.0,
+    return EIASeries(SeriesRule("Thousand Barrels", low, high,
                                 period=datetime.timedelta(days=7)), 6, datetime.time(17))
 
 
@@ -1076,6 +1077,32 @@ EIA_PUBLIC_SERIES = frozenset(series for series, spec in EIA_SERIES.items()
 EIA_RULES = SourceRules("eia", {series: spec.rule for series, spec in EIA_SERIES.items()},
                         licensed=frozenset(EIA_SERIES) - EIA_PUBLIC_SERIES)
 
+# Gasoline and crude stocks across the country (OMNI-328): EIA's own weekly
+# survey, public. Kept apart from EIA_SERIES, in a trace of their own, because
+# every series there is an input of the exams built from it. Each range is
+# EIA's whole history to 2026-12-18 with room on both sides.
+EIA_STOCK_SERIES: Mapping[str, EIASeries] = {
+    "PET.WGTSTUS1.W": _weekly_stocks(150_000, 320_000),   # total gasoline: United States
+    "PET.WGTSTP11.W": _weekly_stocks(30_000, 95_000),     # PADD 1, East Coast
+    "PET.WGTST1A1.W": _weekly_stocks(1_000, 12_000),      # PADD 1A, New England
+    "PET.WGTST1B1.W": _weekly_stocks(12_000, 55_000),     # PADD 1B, Central Atlantic
+    "PET.WGTST1C1.W": _weekly_stocks(10_000, 40_000),     # PADD 1C, Lower Atlantic
+    "PET.WGTSTP21.W": _weekly_stocks(28_000, 90_000),     # PADD 2, Midwest
+    "PET.WGTSTP31.W": _weekly_stocks(35_000, 125_000),    # PADD 3, Gulf Coast
+    "PET.WGTSTP41.W": _weekly_stocks(2_500, 13_000),      # PADD 4, Rocky Mountain
+    "PET.WGTSTP51.W": EIA_SERIES["PET.WGTSTP51.W"],       # PADD 5, West Coast
+    "PET.WCESTUS1.W": _weekly_stocks(180_000, 700_000),   # crude outside the SPR: United States
+    "PET.WCESTP11.W": _weekly_stocks(3_000, 30_000),
+    "PET.WCESTP21.W": _weekly_stocks(35_000, 210_000),
+    "PET.WCESTP31.W": _weekly_stocks(80_000, 400_000),
+    "PET.WCESTP41.W": _weekly_stocks(5_000, 40_000),
+    "PET.WCESTP51.W": _weekly_stocks(20_000, 115_000),
+    "PET.W_EPC0_SAX_YCUOK_MBBL.W": _weekly_stocks(3_000, 95_000),   # Cushing, part of PADD 2
+    "PET.WCSSTUS1.W": _weekly_stocks(50_000, 800_000),    # the Strategic Petroleum Reserve
+}
+EIA_STOCK_RULES = SourceRules("eia", {series: spec.rule
+                                      for series, spec in EIA_STOCK_SERIES.items()})
+
 
 class EIAFormatError(ValueError):
     """The bulk file is not shaped as the sensor was written for. Nothing is captured."""
@@ -1114,9 +1141,10 @@ def eia_period(raw: object) -> object:
     return raw
 
 
-def eia_published(series: str, period: datetime.datetime) -> datetime.datetime:
+def eia_published(series: str, period: datetime.datetime,
+                  declared: Mapping[str, EIASeries] = EIA_SERIES) -> datetime.datetime:
     """When a value of *series* for *period* is taken to have been out (:class:`EIASeries`)."""
-    spec = EIA_SERIES[series]
+    spec = declared[series]
     day = period.astimezone(EASTERN).date() + datetime.timedelta(days=spec.release_days)
     if spec.release_weekday is not None:
         day += datetime.timedelta(days=(spec.release_weekday - day.weekday()) % 7)
@@ -1275,6 +1303,23 @@ def fetch_eia_bulk(directory: pathlib.Path, *, session: Any = None, attempts: in
     raise EIAFetchError("no attempt was made")
 
 
+class SharedBulk:
+    """One download of the bulk file for several captures: a ``fetch`` for :class:`EIASensor`.
+
+    The file stays in *directory*, which must outlive the captures.
+    """
+
+    def __init__(self, directory: pathlib.Path,
+                 fetch: Callable[[pathlib.Path], EIABulk] = fetch_eia_bulk) -> None:
+        self._directory, self._fetch = directory, fetch
+        self._bulk: EIABulk | None = None
+
+    def __call__(self, _: pathlib.Path) -> EIABulk:
+        if self._bulk is None:
+            self._bulk = self._fetch(self._directory)
+        return self._bulk
+
+
 class EIASensor:
     """EIA's weekly petroleum data (OMNI-33): captured from the bulk file, read from the trace.
 
@@ -1289,12 +1334,21 @@ class EIASensor:
     blanking, a stated absence with its own ``known_at``, so whoever builds an
     as-of view (OMNI-35) takes both. A period EIA stops sending altogether is
     counted as ``vanished`` in its capture.
+
+    A trace holds the series it is declared with: *series* is the models' own
+    unless a caller names others with their own trace (:data:`EIA_STOCK_SERIES`
+    in :data:`EIA_STOCKS_TRACE`).
     """
 
     def __init__(self, trace: pathlib.Path = EIA_TRACE, *,
+                 series: Mapping[str, EIASeries] = EIA_SERIES,
                  fetch: Callable[[pathlib.Path], EIABulk] = fetch_eia_bulk,
                  clock: Clock | None = None) -> None:
         self.trace = sensor_trace.writable(trace)
+        self._series = series
+        self._rules = SourceRules("eia", {name: spec.rule for name, spec in series.items()},
+                                  licensed=frozenset(name for name, spec in series.items()
+                                                     if not spec.redistributable))
         self._fetch = fetch
         self._clock = clock or WallClock()
 
@@ -1302,7 +1356,7 @@ class EIASensor:
         """Fetch the bulk file once, and append to the trace what is new or changed."""
         with tempfile.TemporaryDirectory(prefix="sis-eia-") as scratch:
             bulk = self._fetch(pathlib.Path(scratch))
-            fetched, updated = read_eia_bulk(bulk.path)
+            fetched, updated = read_eia_bulk(bulk.path, self._series)
 
         def block(prior: list[dict[str, Any]]) -> list[dict[str, Any]]:
             # Stamped under the trace's lock, after the download: a later stamp
@@ -1316,16 +1370,18 @@ class EIASensor:
                           "member": _EIA_MEMBER, "last_updated": updated,
                           "attribution": eia_attribution(updated, fetched_at)}
             return sensor_trace.capture_lines(
-                prior, fetched, EIA_RULES,
+                prior, fetched, self._rules,
                 capture=f"eia-{stamp:%Y%m%dT%H%M%S.%fZ}-{bulk.sha256[:8]}",
-                fetched_at=fetched_at, published=eia_published, provenance=provenance)
+                fetched_at=fetched_at,
+                published=lambda name, period: eia_published(name, period, self._series),
+                provenance=provenance)
 
         return sensor_trace.CaptureReport.of(sensor_trace.append(self.trace, block))
 
     def read(
         self, start: datetime.datetime, end: datetime.datetime, *, by: TimeAxis,
     ) -> list[Reading]:
-        readings, _ = sensor_trace.read_back(sensor_trace.load(self.trace), EIA_RULES)
+        readings, _ = sensor_trace.read_back(sensor_trace.load(self.trace), self._rules)
         return SimSensor(readings).read(start, end, by=by)
 
     def absent(
@@ -1337,7 +1393,7 @@ class EIASensor:
         blanked appears in :meth:`read` at its first ``known_at`` and here at
         the later one: after that, there is no value.
         """
-        _, absent = sensor_trace.read_back(sensor_trace.load(self.trace), EIA_RULES)
+        _, absent = sensor_trace.read_back(sensor_trace.load(self.trace), self._rules)
         if start.utcoffset() is None or end.utcoffset() is None:
             raise ValueError("EIASensor.absent: a window needs timezones, as the trace has")
         other = TimeAxis.EVENT if by is TimeAxis.KNOWN else TimeAxis.KNOWN

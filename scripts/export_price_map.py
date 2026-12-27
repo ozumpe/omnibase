@@ -32,55 +32,17 @@ from typing import Any
 # Allow running as a plain script: put the repo root (parent of scripts/) on the path.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from sis.adapters_real import eia_attribution, fetch_eia_bulk, read_eia_bulk  # noqa: E402
-from sis.ports import Reading  # noqa: E402
-from sis.sensor_input import sanitise  # noqa: E402
-from sis.site_export import MAP_RULES, MAP_SERIES, WEEKS_MAPPED, ExportRefused, price_map  # noqa: E402
+from sis.adapters_real import fetch_eia_bulk  # noqa: E402
+from sis.site_export import (  # noqa: E402
+    MAP_RULES,
+    MAP_SERIES,
+    ExportRefused,
+    bulk_readings,
+    check_fresh,
+    price_map,
+)
 
 DEFAULT_OUT = pathlib.Path(__file__).resolve().parent.parent / "site" / "data" / "prices.json"
-# Weeks read per series: enough for the slider, with room for a missing week.
-_READ = WEEKS_MAPPED + 8
-
-
-def readings(bulk: pathlib.Path, fetched_at: datetime.datetime) -> tuple[list[Reading], str]:
-    """The mapped series' recent weeks, through the door, and the attribution EIA asks for.
-
-    Each value is taken as known when it was fetched: the map shows what is
-    out now, and no replay reads it.
-    """
-    fetched, updated = read_eia_bulk(bulk, MAP_SERIES)
-    missing = sorted(set(MAP_SERIES) - {f.series for f in fetched})
-    if missing:
-        raise ExportRefused(f"missing from the bulk file: {', '.join(missing)}")
-    known_at = fetched_at.isoformat()
-    out: list[Reading] = []
-    for series in fetched:
-        dated = [(period, value) for period, value in series.values
-                 if isinstance(period, datetime.datetime)]
-        recent = sorted(dated, key=lambda pair: pair[0])[-_READ:]
-        result = sanitise([{"series": series.series, "value": value,
-                            "event_time": period.isoformat(), "known_at": known_at,
-                            "unit": series.unit} for period, value in recent], MAP_RULES)
-        if result.rejections:
-            first = result.rejections[0]
-            raise ExportRefused(f"{series.series}: {len(result.rejections)} value(s) refused, "
-                                f"first: {first.reason}: {first.detail}")
-        out.extend(result.readings)
-    return out, eia_attribution(updated, fetched_at)
-
-
-def check_fresh(weeks: list[str], now: datetime.datetime, max_age_days: int) -> None:
-    """Refuse a map whose newest week is more than *max_age_days* before *now* (OMNI-319).
-
-    A scheduled refresh that keeps deploying the same old week would look
-    alive; failing makes the job red, so a human hears of it.
-    """
-    newest = datetime.date.fromisoformat(weeks[-1])
-    age = (now.date() - newest).days
-    if age > max_age_days:
-        raise ExportRefused(f"the newest week, {newest}, is {age} days old "
-                            f"(more than {max_age_days}): has EIA stopped publishing?")
-
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="scripts/export_price_map.py", description=__doc__,
@@ -96,11 +58,11 @@ def main(argv: list[str] | None = None) -> int:
     now = datetime.datetime.now(datetime.UTC)
     try:
         if args.bulk is not None:
-            found, attribution = readings(args.bulk, now)
+            found, attribution = bulk_readings(args.bulk, now, MAP_SERIES, MAP_RULES)
         else:
             with tempfile.TemporaryDirectory(prefix="sis-map-") as scratch:
                 bulk = fetch_eia_bulk(pathlib.Path(scratch)).path
-                found, attribution = readings(bulk, now)
+                found, attribution = bulk_readings(bulk, now, MAP_SERIES, MAP_RULES)
                 if args.keep_bulk is not None:
                     shutil.copyfile(bulk, args.keep_bulk)
         data: dict[str, Any] = price_map(found, generated_at=now.isoformat(timespec="seconds"),

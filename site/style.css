@@ -166,6 +166,18 @@ main { max-width: 80rem; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1
 .ranking .delta.up { color: var(--rose); }
 .ranking .delta.down { color: var(--emerald); }
 
+/* fuel stocks (OMNI-328) */
+.stocks-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1.25rem; align-items: start; }
+.stocks-table th[scope="row"] { background: transparent; color: var(--text); font-weight: 500; border-bottom: 1px solid rgba(30, 41, 59, .7); }
+.stocks-table th, .stocks-table td { padding: .45rem .6rem; vertical-align: middle; }
+.stocks-table .depth-0 th[scope="row"], .stocks-table .level { color: #fff; font-weight: 650; }
+.stocks-table .depth-1 th[scope="row"] { padding-left: 1.4rem; }
+.stocks-table .depth-2 th[scope="row"] { padding-left: 2.4rem; color: var(--muted); }
+.stocks-table .spark svg { width: 7.5rem; height: 1.6rem; display: block; }
+.stocks-table .spark polyline { fill: none; stroke: var(--sky); stroke-width: 1.5; stroke-linejoin: round; }
+.stocks-table .spark circle { fill: #fff; }
+.stocks-note { margin-top: .85rem; }
+
 /* attempts table */
 .table-wrap { overflow-x: auto; }
 .feed-table { width: 100%; border-collapse: collapse; font-size: .8rem; text-align: left; }
@@ -234,6 +246,7 @@ footer { max-width: 80rem; margin: 0 auto; padding: .5rem 1.25rem 3rem; color: v
 @media (max-width: 1023px) {
   .span-7, .span-5 { grid-column: 1 / -1; }
   .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .stocks-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
   .top { position: static; }
@@ -254,4 +267,6 @@ footer { max-width: 80rem; margin: 0 auto; padding: .5rem 1.25rem 3rem; color: v
   .tabs button { flex: 1 1 auto; }
   .ranking li { grid-template-columns: minmax(0, 1fr) 4.2rem 3.4rem 3rem; }
   .ranking .kind { display: none; }
+  .stocks-table .spark, .stocks-table th:nth-child(2) { display: none; }
+  .stocks-table th { white-space: normal; }
 }
