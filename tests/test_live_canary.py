@@ -101,7 +101,7 @@ def test_a_disagreeing_candidate_is_rejected_rolled_back_and_reported(handles) -
 
     # The release half actually ran: green is free, not left dangling with a
     # rejected candidate still occupying it.
-    deployment = ray.get(handles["SelfModel"].deployment.remote())
+    deployment = ray.get(handles["SelfModel"].deployment.remote("sort"))
     assert deployment["slots"]["green"] is None
     assert deployment["pending_pr"] is None
 
@@ -138,7 +138,7 @@ def test_an_error_after_the_green_deploy_retires_green_and_is_a_rejection(handle
     # run_cycle reads that as canary_rejected, with the error as its gate.
     assert org.cycle_outcome(True, result)[0] == "canary_rejected"
     assert episodic.gate_from_reason(result["reason"]) == "error"
-    deployment = ray.get(handles["SelfModel"].deployment.remote())
+    deployment = ray.get(handles["SelfModel"].deployment.remote("sort"))
     assert deployment["slots"]["green"] is None
     assert deployment["pending_pr"] is None
     # Blue was not disturbed, and still answers.
@@ -194,7 +194,7 @@ def test_observe_merge_promotes_the_real_serve_deployment(handles) -> None:  # t
     assert after["result"] == [1, 2, 3]  # still correct...
     assert after["version"] == outcome["version"]  # ...and now serving the candidate
 
-    deployment = ray.get(handles["SelfModel"].deployment.remote())
+    deployment = ray.get(handles["SelfModel"].deployment.remote("sort"))
     assert deployment["slots"]["green"] is None
     assert deployment["live_version"] == outcome["version"]
 
@@ -228,7 +228,7 @@ def test_retire_canary_routes_a_live_pr_through_its_own_backend(handles) -> None
 
     ray.get(handles["DevOps"].retire_canary.remote(deployed["version"], pr.id))
 
-    deployment = ray.get(handles["SelfModel"].deployment.remote())
+    deployment = ray.get(handles["SelfModel"].deployment.remote("sum_of_divisors"))
     assert deployment["slots"]["green"] is None
 
 

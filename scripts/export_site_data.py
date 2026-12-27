@@ -37,7 +37,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from sis.adapters_real import EIA_RULES, read_eia_bulk  # noqa: E402
 from sis.episodic import JsonlEpisodicStore  # noqa: E402
-from sis.prediction_error import CALIFORNIA  # noqa: E402
+from sis.modelled_actors import CALIFORNIA  # noqa: E402
 from sis.sensor_input import sanitise  # noqa: E402
 from sis.site_export import ExportRefused, RunFolder, page_data  # noqa: E402
 

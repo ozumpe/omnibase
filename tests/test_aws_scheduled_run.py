@@ -157,6 +157,10 @@ case "$1 $2" in
       echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2
       exit 254
     fi
+    if [ -n "${FAKE_STOCKS_DENIED:-}" ] && [ "$key" = traces/eia_stocks.jsonl ]; then
+      echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2
+      exit 254
+    fi
     if [ "$op" = put-object ] && [ -n "$none" ]; then
       mkdir -p "$(dirname "$obj")"
       if [ -n "${FAKE_RACE_NEW:-}" ]; then echo "$FAKE_RACE_NEW" > "$obj"; fi
@@ -204,6 +208,9 @@ case "$*" in
       echo '{"kind": "reading", "value": 4.321}' >> "$trace"
     fi
     echo "capture: 1 new value"
+    if [ -z "${FAKE_NO_STOCKS:-}" ] && [ -z "${FAKE_STOCKS_FAILED:-}" ]; then
+      echo '{"kind": "capture"}' >> runtime/sensor_traces/eia_stocks.jsonl
+    fi
     for _ in $(seq "${FAKE_SCORED:-0}"); do
       echo '{"target": "LA", "actual": 4.321}' >> runtime/episodic_scored.jsonl
     done
@@ -214,11 +221,21 @@ case "$*" in
   *"python -m sis.research run"*)
     mkdir -p runtime/discovery; echo '{"week": "w"}' >> runtime/discovery/researched.jsonl
     exit "${FAKE_RESEARCH_EXIT:-0}" ;;
+  *"python -m sis.adoption stage"*)
+    if [ -n "${FAKE_ADOPTION_EXIT:-}" ]; then exit "$FAKE_ADOPTION_EXIT"; fi
+    staged=runtime/contract_staging/ca_price_wholesale
+    if [ -f "$staged/MANIFEST.json" ]; then echo "a column waits for a review"
+    else mkdir -p "$staged"; echo "$RANDOM$RANDOM" > "$staged/MANIFEST.json"; fi ;;
   *"run python -c"*ScoredWeek*)
     if grep -q torn runtime/episodic_scored.jsonl; then
       echo "JSONDecodeError: Expecting value" >&2; exit 1
     fi
     grep -c . runtime/episodic_scored.jsonl || true ;;
+  *"run python -c"*EIA_STOCK_RULES*)
+    if [ -n "${FAKE_STOCKS_UNREADABLE:-}" ]; then echo "TraceRefused: line 2" >&2; exit 1; fi
+    if [ -n "${FAKE_STOCKS_ISSUES:-}" ]; then echo "$FAKE_STOCKS_ISSUES"; fi ;;
+  *"run python -c"*EIA_STOCKS_TRACE*)
+    if [ -n "${FAKE_NO_STOCKS:-}" ]; then exit 1; fi ;;
   *"run python -c"*)
     if [ -n "${FAKE_UNREADABLE:-}" ]; then echo "TraceRefused: line 3 is not JSON" >&2; exit 1; fi
     echo "$(wc -l < "$trace") readings and 0 stated absences read back" ;;
@@ -437,6 +454,70 @@ def test_without_a_bucket_nothing_is_captured(tmp_path: pathlib.Path) -> None:
     code, log, calls = _run_box(tmp_path, home, contract="roman", bucket=None)
     assert code == 0, log
     assert "s3api" not in calls and "capture_sensor.py" not in calls
+
+
+# --- the stocks trace outlives the box (OMNI-328) -------------------------------
+
+_STOCKS_KEY = "traces/eia_stocks.jsonl"
+
+
+def test_the_first_run_seeds_the_stocks_trace_and_the_next_appends(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra=_TOPIC)
+    kept = tmp_path / "bucket" / _STOCKS_KEY
+    assert code == 0 and kept.read_bytes().count(b"\n") == 1, log
+    assert "stocks trace: 0 -> 1 lines, written back to the bucket" in log
+    (home / "omnibase" / sr.STOCKS_PATH).unlink()              # the next box starts empty
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra=_TOPIC)
+    assert code == 0 and kept.read_bytes().count(b"\n") == 2, log
+    assert "sns publish" not in calls
+
+
+def test_a_release_without_the_stocks_leaves_them_alone(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    trace = _seed(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_NO_STOCKS": "1"})
+    assert code == 0, log
+    assert trace.read_bytes().count(b"\n") == 4
+    assert f"put-object {_STOCKS_KEY}" not in calls and "sns publish" not in calls
+
+
+@pytest.mark.parametrize("extra", [
+    {"FAKE_STOCKS_UNREADABLE": "1"},
+    {"FAKE_STOCKS_FAILED": "1"},
+    {"FAKE_RACE": "another writer", "FAKE_RACE_KEY": _STOCKS_KEY},
+    {"FAKE_STOCKS_DENIED": "1"},
+], ids=["unreadable", "capture-failed", "changed-meanwhile", "denied"])
+def test_stocks_that_cannot_be_kept_page_and_touch_nothing_else(
+        tmp_path: pathlib.Path, extra: dict[str, str]) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    trace = _seed(tmp_path)
+    kept = tmp_path / "bucket" / _STOCKS_KEY
+    kept.write_bytes(b'{"kind": "capture"}\n')
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra={**_TOPIC, **extra})
+    assert code == 0, log
+    raced = extra.get("FAKE_RACE")
+    assert kept.read_bytes() == b'{"kind": "capture"}\n' + (f"{raced}\n".encode() if raced else b"")
+    assert "[scheduled] stocks trace: " in log and "the bucket's copy is unchanged" in log
+    assert calls.count("sns publish") == 1
+    # The trace the models read is kept, and the loop's run goes on.
+    assert trace.read_bytes().count(b"\n") == 4 and "main.py --contract roman" in calls
+
+
+def test_stocks_with_capture_issues_write_back_and_page(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    kept = tmp_path / "bucket" / _STOCKS_KEY
+    kept.write_bytes(b'{"kind": "capture"}\n')
+    code, log, calls = _run_box(
+        tmp_path, home, contract="roman",
+        extra={**_TOPIC, "FAKE_STOCKS_ISSUES": "2 refused, 1 missing"})
+    assert code == 0, log
+    assert kept.read_bytes().count(b"\n") == 2
+    assert "capture reported 2 refused, 1 missing" in log
+    assert calls.count("sns publish") == 1
 
 
 # --- the scored error series outlives the box (OMNI-232) -----------------------
@@ -1847,7 +1928,7 @@ def test_discovery_runs_after_the_loop_and_keeps_its_state(tmp_path: pathlib.Pat
     assert code == 0, log
     order = [calls.index(f"python -m {m}") for m in
              ("sis.discovery worklist", "sis.research run", "sis.text_signals run",
-              "sis.scout run")]
+              "sis.scout run", "sis.adoption settle", "sis.adoption stage")]
     assert calls.index("main.py") < order[0] and order == sorted(order)
     assert calls.index("aws s3 sync s3://the-bucket/discovery/state/") < order[0]
     assert calls.index("aws s3 sync runtime/discovery/ s3://the-bucket/discovery/state/") \
@@ -1901,6 +1982,38 @@ def test_a_failing_discovery_step_never_ends_the_run(tmp_path: pathlib.Path) -> 
     assert code == 0, log
     assert "sis.research failed; the rest goes on" in log
     assert "python -m sis.scout run" in calls
+    assert f"[scheduled] {RUN} exit 0" in log
+
+
+def test_adoption_only_stages_on_the_box(tmp_path: pathlib.Path) -> None:
+    # OMNI-349: the mode is passed each time, so nothing on the box sets it.
+    script = sr.runner_script(_cfg(contract="ca_price_wholesale_dist", discovery=True))
+    for verb in ("settle", "stage"):
+        assert (f"python -m sis.adoption {verb} --policy-sensor-adoption human "
+                "--contract ca_price_wholesale_dist") in script
+    assert "contract_author" not in script and "auto_new_approved" not in script
+
+
+def test_the_next_box_finds_the_staged_change(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    kept = tmp_path / "bucket" / "discovery" / "staging" / "ca_price_wholesale" / "MANIFEST.json"
+    first = kept.read_text()
+    shutil.rmtree(home / "omnibase" / "runtime")     # a new box, from the tag
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    assert "a column waits for a review" in log and kept.read_text() == first
+
+
+def test_a_failing_adoption_never_ends_the_run(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_ADOPTION_EXIT": "1"})
+    assert code == 0, log
+    assert "sis.adoption failed; the rest goes on" in log
     assert f"[scheduled] {RUN} exit 0" in log
 
 
@@ -1998,7 +2111,7 @@ def test_the_trigger_flag_reaches_the_box(capsys: pytest.CaptureFixture[str]) ->
 def test_each_discovery_step_runs_under_the_time_left() -> None:
     script = sr.runner_script(_cfg(discovery=True, discovery_minutes=20))
     assert "local until=$((SECONDS + 1200))" in script
-    assert script.count('timeout -k 30 "$left" poetry run python -m sis.') == 4
+    assert script.count('timeout -k 30 "$left" poetry run python -m sis.') == 6
     assert "ran out of time; the rest goes on" in script and "out of time;" in script
 
 

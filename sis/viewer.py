@@ -55,9 +55,10 @@ from zoneinfo import ZoneInfo
 
 from sis import config, prediction_error, sensor_trace, twin_view
 from sis.clock import parse_event_time
+from sis.modelled_actors import CALIFORNIA
 from sis.paths import PROJECT_ROOT
 from sis.ports import Reading
-from sis.prediction_error import CALIFORNIA, Question
+from sis.prediction_error import Question
 from sis.sensor_input import Absent
 from sis.twin_view import RECORDED, SIMULATED, Timeline
 
@@ -169,8 +170,8 @@ def _timeline(label: str, kind: str, readings: Sequence[Reading], absent: Sequen
     found: tuple[twin_view.Forecast, ...] = ()
     if ask is not None and asked:
         units = {r.unit for r in readings if r.series == CALIFORNIA}
-        report = prediction_error.score(asked, ask(asked), unit=", ".join(sorted(units)),
-                                        source=label)
+        report = prediction_error.score(asked, ask(asked), target=CALIFORNIA,
+                                        unit=", ".join(sorted(units)), source=label)
         found = twin_view.forecasts(asked, report, readings)
     return Timeline(label=label, kind=kind, readings=tuple(readings), absent=tuple(absent),
                     forecasts=found, reconstructed=reconstructed)
@@ -287,8 +288,8 @@ def load_trace(path: pathlib.Path, *, ask: Ask | None = None,
         for line in lines if line.get("kind") == "reading" and line.get("reconstructed") is True)
     if start is None and end is None:
         start, end = latest_weeks(readings, weeks, ask_after=ask_after) or (None, None)
-    asked = prediction_error.questions(readings, absent, start=start, end=end,
-                                       ask_after=ask_after)
+    asked = prediction_error.questions(readings, absent, target=CALIFORNIA, start=start,
+                                       end=end, ask_after=ask_after)
     if start is not None:
         since = start - DRAWN_BEFORE
         readings = tuple(r for r in readings if r.event_time >= since)
@@ -305,7 +306,8 @@ def load_scenario(kind: str, *, seed: int, ask: Ask | None = None,
     from sis import scenarios
 
     generated = scenarios.generate(kind, seed=seed, **options)
-    asked = prediction_error.questions(generated.readings, generated.absent)
+    asked = prediction_error.questions(generated.readings, generated.absent,
+                                       target=CALIFORNIA)
     return _timeline(f"scenario {kind}:{seed}", SIMULATED, generated.readings,
                      generated.absent, asked, ask)
 

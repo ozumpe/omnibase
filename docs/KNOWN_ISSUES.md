@@ -85,6 +85,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-365] **L103** — a proposal that met `proposer.workbench_spend_usd` was retried once at a larger output limit, which made it dearer, and the breaker then said to raise the output limits; it is no longer retried, and each message names the limit that was met
 - [OMNI-249] **L57** — the scheduled run's AWS keys had a root shell on the box, and could launch one with any user data and the box's role, so they could read every run credential; they now start two fixed SSM documents and nothing else, tried on AWS on 2026-12-25
 - [OMNI-202] **L74** — `sis/canary.py` and `sis/metrics.py` were STRICT, though the FORBIDDEN `develop` judge takes its verdict from them, so a human approving an engine change could loosen it unawares; both are FORBIDDEN, with `sis/paths.py` (where the exam's files are) and `sis/loadgen.py` (which drives Serve canary inputs), and a test walks what every FORBIDDEN module imports
 - [OMNI-347] **L102** — the `[cycle]` line and the episodic log set a workbench proposal's output tokens, summed over every turn, against the limit of one call (`out 25155/16000 tokens`), a false overrun; both now give the number of turns and the last turn's tokens with its own limit
@@ -495,3 +496,4 @@ None open.
 [OMNI-338]: https://olafzumpe.atlassian.net/browse/OMNI-338
 [OMNI-344]: https://olafzumpe.atlassian.net/browse/OMNI-344
 [OMNI-347]: https://olafzumpe.atlassian.net/browse/OMNI-347
+[OMNI-365]: https://olafzumpe.atlassian.net/browse/OMNI-365

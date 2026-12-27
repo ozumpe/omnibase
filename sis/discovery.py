@@ -53,12 +53,11 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
-from sis import futility, sensor_trace
+from sis import futility, modelled_actors, sensor_trace
 from sis.backtest import TrainingSplit, target_changes
 from sis.episodic import EpisodicEvent, EpisodicStore, ScoredWeek
 from sis.events import EVENT_RULES, EVENTS_TRACE, REFINERY_OUTAGE
 from sis.paths import RUNTIME_DIR
-from sis.prediction_error import CALIFORNIA
 from sis.scoring import DEFAULT_SHOCK_QUANTILE, shock_threshold
 from sis.sensor_input import SourceRules
 
@@ -70,12 +69,6 @@ WORKLIST = RUNTIME_DIR / "discovery" / "worklist.jsonl"
 # Where a listed week came from.
 ERROR_SERIES = "error_series"
 FUTILITY = "futility"
-
-# Series that are parts of a target, so they move with every miss of it and
-# explain none: the LA and San Francisco retail prices average into California's.
-PARTS: Mapping[str, frozenset[str]] = {
-    CALIFORNIA: frozenset({"PET.EMM_EPMRR_PTE_Y05LA_DPG.W", "PET.EMM_EPMRR_PTE_Y05SF_DPG.W"}),
-}
 
 Values = Mapping[str, Mapping[datetime.datetime, float]]
 
@@ -130,7 +123,8 @@ def explaining_inputs(contract: str, training: TrainingSplit, *,
     Every series it shows, less the target, the target's parts and *licensed*.
     """
     shown = {str(r["series"]) for r in training.state.get("readings", []) if r.get("series")}
-    left_out = {training.target, *PARTS.get(training.target, ()), *licensed}
+    left_out = {training.target, *modelled_actors.parts_of(training.target),
+                *licensed}
     return tuple(sorted(shown - left_out))
 
 
@@ -370,7 +364,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0
 
 
-__all__ = ["ERROR_SERIES", "FUTILITY", "PARTS", "WORKLIST", "Entry", "Summary",
+__all__ = ["ERROR_SERIES", "FUTILITY", "WORKLIST", "Entry", "Summary",
            "contract_threshold", "describe", "explaining_inputs", "flagged",
            "futility_stopped", "input_thresholds", "jumped", "main", "read", "run",
            "threshold", "worklist", "write"]

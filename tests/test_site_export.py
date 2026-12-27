@@ -9,8 +9,8 @@ from typing import Any
 import pytest
 
 from sis.episodic import ScoredWeek
+from sis.modelled_actors import CALIFORNIA
 from sis.paths import PROJECT_ROOT
-from sis.prediction_error import CALIFORNIA
 from sis.site_export import (
     LICENSED_SERIES,
     PROBLEMS,

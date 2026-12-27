@@ -65,7 +65,6 @@ from sis.ports import Reading, Telemetry
 from sis.replay import as_of
 from sis.sensor_input import Absent
 
-CALIFORNIA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
 DEFAULT_LOOKBACK = datetime.timedelta(weeks=52)
 # How far back climatology looks for "the same week last year": 52 weeks, not
 # the same ISO week, which is 53 weeks back after a 53-week year (OMNI-238).
@@ -218,7 +217,7 @@ def _absent_record(item: Absent) -> dict[str, Any]:
             "event_time": item.event_time.isoformat(), "known_at": item.known_at.isoformat()}
 
 
-def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: str = CALIFORNIA,
+def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: str,
               start: datetime.datetime | None = None, end: datetime.datetime | None = None,
               lookback: datetime.timedelta = DEFAULT_LOOKBACK,
               ask_after: datetime.timedelta = datetime.timedelta(0),
@@ -282,7 +281,7 @@ Predict = Callable[[dict[str, Any]], Any]
 
 
 def score(asked: Sequence[Question], answers: Sequence[Any | BaseException], *,
-          target: str = CALIFORNIA, unit: str = "", source: str = "") -> Report:
+          target: str, unit: str = "", source: str = "") -> Report:
     """The report for *answers* to *asked*, one each, an exception for a failed call."""
     if len(answers) != len(asked):
         raise ValueError(f"{len(answers)} answers to {len(asked)} questions")
@@ -535,6 +534,6 @@ def table(report: Report) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["CALIFORNIA", "CLIMATOLOGY_YEARS", "Question", "Report", "Step", "ask",
+__all__ = ["CLIMATOLOGY_YEARS", "Question", "Report", "Step", "ask",
            "ask_in_sandbox", "climatology", "point_forecast", "publish", "questions",
            "sample_seeds", "score", "skill", "table"]

@@ -46,9 +46,87 @@ Two differences from the flow below, both open for later:
   one, and your decision 2 (the loop removes a column that lost) covers the
   write that comes first.
 - The AWS box is rebuilt from git and the bucket each run, so an automatic
-  write there lasts one run. Nothing in the weekly run calls `sis.adoption`
-  yet; that wiring (bucket copy of the private files, a commit for
-  `private.json` and `training.json`) is a follow-up.
+  write there would last one run. The box therefore only stages, whatever the
+  setting says; you promote from your own machine.
+
+## In the weekly AWS run (OMNI-349)
+
+With `--discovery`, after the scout and inside `--discovery-minutes`, the run
+calls `sis.adoption settle` and then `stage` for its contract, always in mode
+`human`. Nothing on the box writes `specs/`, pushes or merges.
+
+- The staged change goes to the private bucket under `discovery/staging/`, in
+  a folder named for the fixture's contract (`ca_price_wholesale`, also for a
+  run of `ca_price_wholesale_dist`). The ledger and the kept copies travel
+  under `discovery/state/`.
+- A newly staged column, or a newly staged removal of one that lost its
+  judgement, pages you once with the contract, source, series, tag, score and
+  digest, never a value.
+- While a column waits for your review, for its release or for its verdict,
+  later runs stage nothing over it and say so in one log line. A column built
+  for other held-out weeks (after a rotation) no longer waits.
+- With no approved source or no candidate, each command prints one line and
+  changes nothing. That is the case today: `specs/sensor_sources.json` and
+  `sis.scout.ADAPTERS` are both empty.
+
+### Reviewing a change the AWS run staged
+
+On your own machine, in a clean checkout of `develop`, while no run is
+active. The staged episodes hold licensed values: keep them out of commits,
+PRs and pastes.
+
+1. Fetch it. `$BUCKET` is the artifacts bucket, `$TAG` the release the run used.
+   Fetch `MANIFEST.json` first and only the files it lists (the S3 prefix is
+   additive, so older pre-rotation episode files may still sit beside it).
+
+   ```bash
+   name=ca_price_wholesale
+   git diff --stat "$TAG" -- "specs/$name"      # must print nothing
+   rm -rf "runtime/contract_staging/$name"
+   aws s3 cp "s3://$BUCKET/discovery/staging/$name/MANIFEST.json" \
+     "runtime/contract_staging/$name/MANIFEST.json"
+   jq -r '.files | keys[]' "runtime/contract_staging/$name/MANIFEST.json" | while read -r f; do
+     aws s3 cp "s3://$BUCKET/discovery/staging/$name/$f" "runtime/contract_staging/$name/$f"
+   done
+   ```
+
+   If the diff prints a file because the exam changed on the **same** held-out
+   weeks, don't promote it: decline it (below). If the diff is a holdout
+   rotation to new weeks, skip declining — the next run on the rotated release
+   replaces the stale staging on its own without banning the series on the new
+   weeks.
+2. Review it, comparing the digest with the one in the page. The `diff` shows
+   licensed values on your screen, and needs your copy of `specs/$name/private/`.
+
+   ```bash
+   poetry run python -m sis.contract_author review "$name"
+   diff -r "specs/$name" "runtime/contract_staging/$name" | less
+   ```
+3. Promote it with that digest, then open a PR with the tracked files that
+   changed: `private.json`, `training.json` and `holdout_lineage.json`.
+
+   ```bash
+   poetry run python -m sis.contract_author promote "$name" --digest <digest> --reason "..."
+   git add "specs/$name/private.json" "specs/$name/training.json" "specs/$name/holdout_lineage.json"
+   ```
+4. Upload the private episodes **when the release that carries the PR is
+   tagged, before the next run**. A box on the older tag checks them against
+   its own `private.json` and ends before any spend if they are newer.
+
+   ```bash
+   aws s3 sync "specs/$name/private/" "s3://$BUCKET/specs/$name/private/"
+   ```
+
+**To decline a column**, record it, so that later runs may stage another one:
+
+```bash
+aws s3 cp "s3://$BUCKET/discovery/state/adoptions.jsonl" runtime/discovery/adoptions.jsonl
+poetry run python -m sis.adoption reject --contract <contract in the page> \
+  --source <source> --series <series> --reason "..."
+aws s3 cp runtime/discovery/adoptions.jsonl "s3://$BUCKET/discovery/state/adoptions.jsonl"
+```
+
+The first copy replaces your local ledger.
 
 Sensor discovery 4. Steps 1 to 3 and 5 (OMNI-322, 323, 324, 326) find weeks
 the twin can't explain, propose sources, check their licences, capture them

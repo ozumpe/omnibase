@@ -13,6 +13,37 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-328: weekly gasoline and crude stocks by PADD, at Cushing and in the SPR
+  (17 public EIA series, `EIA_STOCK_SERIES`). The weekly capture takes them
+  from the download it already makes into a trace of their own,
+  `eia_stocks.jsonl`, kept in the bucket; the trace the models read and every
+  exam stay as they were. The landing page's map tab has a "Fuel stocks" panel
+  (`scripts/export_stocks.py`, `site/data/stocks.json`), refreshed with the map.
+- OMNI-349: with `--discovery`, the weekly AWS run also settles the last sensor
+  column and stages the next one for a human's review, always in mode `human`.
+  The staged change is kept in the private bucket (`discovery/staging/`) and
+  pages once, without values. `sis.adoption stage` no longer replaces a column
+  that waits for a review, and waiting is a log line, not a failure. The box
+  needs a release with this change; an older one skips discovery.
+- OMNI-357: each contract has its own deploy slot: blue, green, live version and
+  pending PR in the `SelfModel`, and one deploy adapter in the `Workspace`.
+  Merging or closing one contract's PR no longer touches another's, and after a
+  restart both are held. A PR whose contract cannot be told still holds every
+  contract. Which PRs hold a run is still `loop.hold_per_contract`, off by
+  default. `sis.admin status` and the operator console show one line per
+  modelled actor.
+- OMNI-356: each modelled actor is declared once, in `sis/modelled_actors.py`
+  (FORBIDDEN): its contracts and the live one, the series it forecasts, the
+  unit, and its own error budget, skill floor and breach length, with
+  `model_error.*` as the default. Scoring, the model-error trigger, the futility
+  stop and the worst-weeks list read the target from there. A capture scores
+  every declared actor, not only the run's contract. Only California's price is
+  declared, without thresholds of its own, so the trigger decides as before.
+- OMNI-365 (L103): a proposal that stopped at the workbench's spend limit is no
+  longer retried at a larger output limit, which only made it dearer. The
+  cycle's reason, and the breaker's when a retry stops there, name
+  `proposer.workbench_spend_usd` instead of the output limits. An answer cut off
+  at its output limit is still retried once.
 - OMNI-212 (OMNI-351 to 354): a step of a feature contract can ask for several
   proposals at the same time (`loop.parallel_candidates`, at most 4; the AWS
   run's `--parallel`). They are judged one at a time in the order they arrive,

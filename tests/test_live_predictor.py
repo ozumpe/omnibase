@@ -23,8 +23,8 @@ from sis import episodic, error_series, loop
 from sis.adapters_real import EIA_RULES
 from sis.contract import CA_PRICE_PERSISTENCE, CA_PRICE_WHOLESALE, ROMAN, FeatureContract
 from sis.episodic import JsonlEpisodicStore, ScoredWeek
+from sis.modelled_actors import CALIFORNIA
 from sis.paths import PROJECT_ROOT
-from sis.prediction_error import CALIFORNIA
 from tests.test_error_series import DAYS, PRICES, _capture
 
 TWIN = "def predict_next_week(state):\n    return 9.0  # the merged twin\n"

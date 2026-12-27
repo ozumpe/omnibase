@@ -472,7 +472,7 @@ def test_a_surviving_canary_holds_only_the_runs_it_should(
     per_contract: bool, pending: str | None, holds: bool
 ) -> None:
     deployment = _deployment(pending)
-    held = loop.holding_canary(deployment, "sum_of_divisors", per_contract=per_contract)
+    held = loop.holding_canary({"": deployment}, "sum_of_divisors", per_contract=per_contract)
     assert held == ("feature/story-58@11" if holds else None)
 
 
@@ -507,13 +507,13 @@ def test_devops_adopts_another_contracts_pr_on_a_surviving_cluster(
         def emit(self, event: str, **fields: Any) -> None:
             tel.emit(event, **fields)
 
-        def promote(self, version: str) -> Any:
+        def promote(self, version: str, contract: str = "") -> Any:
             return cloud.promote(version)
 
-        def live_version(self) -> str | None:
-            return cloud.live_version
+        def live_version(self, contract: str = "") -> str | None:
+            return cloud.live_version()
 
-        def rollback(self, version: str) -> None:
+        def rollback(self, version: str, contract: str = "") -> None:
             cloud.rollback(version)
 
         def reads_base_branch(self) -> bool:
@@ -527,8 +527,8 @@ def test_devops_adopts_another_contracts_pr_on_a_surviving_cluster(
     pr_a = vcs.open_pr("feature/story-1", "Optimise sort: 1 step (OMNI-1)",
                        artifact="def f(): return 0\n", path="runtime/target.py")
     sm.set_pr_contract(pr_a.id, "sort")
-    sm.set_slot("green", f"feature/story-1@{pr_a.id}")
-    sm.set_pending_pr(pr_a.id)
+    sm.set_slot("green", f"feature/story-1@{pr_a.id}", "sort")
+    sm.set_pending_pr(pr_a.id, "sort")
 
     # Open PR-2 for contract B ("sum_of_divisors") on the VCS.
     vcs.create_branch("feature/story-2", base="develop")
@@ -543,17 +543,17 @@ def test_devops_adopts_another_contracts_pr_on_a_surviving_cluster(
     devops._pr_backend = {}
     monkeypatch.setattr(roles.ray, "get", lambda ref: ref)
 
-    # Off: still refuses to take green from PR-1.
-    refused = devops.adopt_pending(pr_b.id, f"feature/story-2@{pr_b.id}", "sum_of_divisors",
-                                   running="sum_of_divisors", per_contract=False)
-    assert refused["adopted"] is False
+    # Off: PR-1 holds every run already, so nothing else is adopted.
+    assert devops.adopt_open_pr() is None
     assert sm.deployment()["pending_pr"] == pr_a.id
 
-    # On: adopt_open_pr adopts contract B's PR even though PR-1 is held for "sort".
+    # On: adopt_open_pr adopts contract B's PR even though PR-1 is held for "sort",
+    # and each has its own slot (OMNI-357).
     adopted = devops.adopt_open_pr("sum_of_divisors", per_contract=True)
     assert adopted is not None and adopted["adopted"] is True and adopted["pr"] == pr_b.id
-    assert sm.deployment()["pending_pr"] == pr_b.id
-    assert sm.deployment()["pending_contract"] == "sum_of_divisors"
+    assert sm.deployment("sum_of_divisors")["pending_pr"] == pr_b.id
+    assert sm.deployment("sum_of_divisors")["pending_contract"] == "sum_of_divisors"
+    assert sm.deployment("sort")["pending_pr"] == pr_a.id
 
     # And once PR-B merges, observe_merge promotes it.
     vcs.simulate_human_merge(pr_b.id)

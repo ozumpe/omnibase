@@ -73,7 +73,7 @@ def run_org_cycle(contract_name: str | None = None, canary_backend: str | None =
     # second PR with the same change, as testrun #11/#12 did on 2026-09-27.
     running = contract_name or org.running_contract()
     per_contract = bool(config.get("loop.hold_per_contract"))
-    if (held := loop.holding_canary(ray.get(handles["SelfModel"].deployment.remote()),
+    if (held := loop.holding_canary(ray.get(handles["SelfModel"].deployments.remote()),
                                     running, per_contract=per_contract)):
         print(f"[main] no cycle started: {held} still awaits a human merge or close. "
               "Merge or close it, then run again.")
@@ -153,17 +153,17 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
     if settings.loop.trigger != "model-error":
         title, body = _proposal(contract_name)
         return Intake(loop.repeat(title, body))
-    from sis import error_series, futility
+    from sis import error_series, futility, modelled_actors
     from sis.ports import Severity
-    from sis.prediction_error import CALIFORNIA
 
-    budget, floor, window = loop.model_error_rules(settings.model_error)
     store = episodic.get_episodic_store()
     watched = error_series.forecast_contract(contract_name or settings.contracts.default)
+    actor = modelled_actors.of_contract(watched.name)
+    budget, floor, window = loop.model_error_rules(settings.model_error, actor)
     title, body = _proposal(watched.name)
-    print(f"[main] model-error trigger on {watched.name}: MAE budget {budget.mae_budget:g}, "
-          f"skill floor {floor.skill_floor:+g}, {budget.windows} window(s) of {window} "
-          "week(s) in a row")
+    print(f"[main] model-error trigger on {watched.name}: MAE budget {budget.mae_budget:g} "
+          f"{actor.unit}, skill floor {floor.skill_floor:+g}, {budget.windows} window(s) of "
+          f"{window} week(s) in a row (modelled actor {actor.name})")
     workspace: Any = handles.get("Workspace")
 
     def merged(path: str) -> str:
@@ -189,7 +189,7 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
     rule = futility.Rule(retrains=int(brakes.futility_retrains),
                          min_improvement=float(brakes.futility_min_improvement))
     brake = loop.RetrainBrake(futility.Guard(store, Pager(), rule), watched.name,
-                              loop.futility_basis(watched), target=CALIFORNIA,
+                              loop.futility_basis(watched), target=actor.target,
                               version=lambda: predictor().version, title=title, body=body)
     print(f"[main] futility stop: {rule.retrains} retrain(s) in a row that cut the error by "
           f"less than {rule.min_improvement:.0%} stop retraining {watched.name}")

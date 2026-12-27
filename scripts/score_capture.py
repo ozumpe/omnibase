@@ -1,25 +1,27 @@
-"""scripts/score_capture.py — score the predictor on what a capture made scorable (OMNI-198).
+"""scripts/score_capture.py — score the predictors on what a capture made scorable (OMNI-198).
 
-    poetry run python scripts/score_capture.py                  # the EIA trace, the live predictor
+    poetry run python scripts/score_capture.py                  # the EIA trace, each live predictor
     poetry run python scripts/score_capture.py --trace PATH --from 2022-08-01
 
-Reads the trace back through the door, asks the predictor (in the sandbox)
+Reads the trace back through the door, asks each predictor (in the sandbox)
 about each week that has become scorable since the last scoring, and appends
 one row per week to the episodic store's error series
 (``runtime/episodic_scored.jsonl``, or the duckdb table ``scored_weeks``). A
 week already in the series is not asked again; a later vintage of its actual
 is a revision row. ``scripts/capture_sensor.py`` runs this after each capture.
 
-The predictor is the deployed one of ``--contract`` (default
-``contracts.default``; a contract that forecasts nothing means the twin): as
+The predictors are the deployed ones of every modelled actor's live contract
+(``sis/modelled_actors.py``) and of ``contracts.default`` if that is another
+forecasting contract; ``--contract`` scores that one alone. Each is taken as
 merged on the VCS base branch with real adapters, else built in this checkout,
-else the contract's stub. ``--predictor`` names another file to score as that
-contract's. New
+else the contract's stub. ``--predictor`` names a file to score as the
+``--contract``'s instead (default: ``contracts.default``, else the twin). New
 weeks start where the series starts, or with no series yet 13 weeks before the
 trace's last question; ``--from`` sets the start. Nothing acts on the series
 yet unless the loop runs with ``--loop-trigger model-error`` (OMNI-197).
 
-Exit 1 if there is no trace, it does not read back, or the store is ``none``.
+Exit 1 if there is no trace, it does not read back, the store is ``none``, or any
+predictor could not be scored; the others are scored all the same.
 """
 
 from __future__ import annotations
@@ -43,8 +45,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--trace", type=pathlib.Path, default=EIA_TRACE)
     parser.add_argument("--predictor", type=pathlib.Path, default=None)
     parser.add_argument("--contract", default=None,
-                        help="whose predictor to score (default: contracts.default, else "
-                        "the twin)")
+                        help="score this contract's predictor alone (default: every "
+                        "modelled actor's live one, and contracts.default's)")
     parser.add_argument("--from", dest="start",
                         help="the first decision day to score, YYYY-MM-DD (default: where "
                         "the series starts, or 13 weeks before the last question)")
@@ -55,17 +57,24 @@ def main(argv: list[str] | None = None) -> int:
     store = episodic.get_episodic_store(str(config.get("episodic.store")))
     from sis.sandbox_worker import WorkerError
 
-    try:
-        predictor = _given(args.predictor, args.contract) if args.predictor \
-            else error_series.live_predictor(args.contract)
-        scored = error_series.score_trace(
-            args.trace, rules=EIA_RULES, predictor=predictor,
-            store=store, since=since, timeout_s=args.timeout, telemetry=InMemoryTelemetry())
-    except (OSError, ValueError, WorkerError) as exc:  # TraceRefused is a ValueError
-        print(f"refused: {exc}", file=sys.stderr)
-        return 1
-    print(scored.report())
-    return 0
+    if args.predictor or args.contract:
+        names = [args.contract]
+    else:
+        names = [c.name for c in error_series.scored_contracts(config.get("contracts.default"))]
+    refused = False
+    for name in names:
+        try:
+            predictor = _given(args.predictor, name) if args.predictor \
+                else error_series.live_predictor(name)
+            scored = error_series.score_trace(
+                args.trace, rules=EIA_RULES, predictor=predictor,
+                store=store, since=since, timeout_s=args.timeout, telemetry=InMemoryTelemetry())
+        except (OSError, ValueError, WorkerError) as exc:  # TraceRefused is a ValueError
+            print(f"refused: {name + ': ' if name else ''}{exc}", file=sys.stderr)
+            refused = True
+            continue
+        print(scored.report())
+    return 1 if refused else 0
 
 
 def _given(path: pathlib.Path, contract: str | None) -> error_series.Predictor:

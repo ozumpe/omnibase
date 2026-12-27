@@ -43,7 +43,15 @@ from typing import Any
 # Allow running as a plain script: put the repo root (parent of scripts/) on the path.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from sis import config, error_series, loop, model_error, prediction_error, scenarios  # noqa: E402
+from sis import (  # noqa: E402
+    config,
+    error_series,
+    loop,
+    model_error,
+    modelled_actors,
+    prediction_error,
+    scenarios,
+)
 from sis.contract import CA_PRICE_PERSISTENCE  # noqa: E402
 from sis.prediction_error import Question, Step  # noqa: E402
 
@@ -84,8 +92,9 @@ def scored(kind: str, seed: int, options: dict[str, Any], *, weeks: int,
            ask: Ask) -> list[Step]:
     """The predictor's scored steps on the scenario, in week order."""
     generated = scenarios.generate(kind, seed=seed, weeks=weeks, **options)
-    asked = prediction_error.questions(generated.readings, generated.absent)
-    report = prediction_error.score(asked, list(ask(asked)))
+    target = modelled_actors.of_contract(CA_PRICE_PERSISTENCE.name).target
+    asked = prediction_error.questions(generated.readings, generated.absent, target=target)
+    report = prediction_error.score(asked, list(ask(asked)), target=target)
     return sorted(report.steps, key=lambda step: step.week)
 
 

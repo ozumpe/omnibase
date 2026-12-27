@@ -269,6 +269,22 @@ fi
 TRACE_KEY = "traces/eia.jsonl"
 TRACE_PATH = "runtime/sensor_traces/eia.jsonl"
 
+# The regional stocks' own trace (OMNI-328), kept the same way. No model reads it.
+STOCKS_KEY = "traces/eia_stocks.jsonl"
+STOCKS_PATH = "runtime/sensor_traces/eia_stocks.jsonl"
+_STOCKS_MODULES = "from sis.adapters_real import EIA_STOCKS_TRACE"
+_STOCKS_READ_BACK = (
+    "from sis import sensor_trace as t; "
+    "from sis.adapters_real import EIA_STOCK_RULES, EIA_STOCKS_TRACE; "
+    "ls = t.load(EIA_STOCKS_TRACE); t.read_back(ls, EIA_STOCK_RULES); "
+    "h = [x for x in ls if x.get('kind') == 'capture'][-1]; "
+    "cs = list(h.get('counts', {}).values()); "
+    "r = sum(c.get('rejected', 0) for c in cs); "
+    "v = sum(c.get('vanished', 0) for c in cs); "
+    "m = len(h.get('missing', ())); "
+    "print(', '.join(x for x in ("
+    "r and str(r) + ' refused', v and str(v) + ' vanished', m and str(m) + ' missing') if x))")
+
 # Whose scoreboard the landing page shows (scripts/export_site_data.py). Its
 # merged predictor is scored every week, whichever contract the run is for.
 SITE_CONTRACT = "ca_price_wholesale"
@@ -323,6 +339,10 @@ def trace_lines(run_id: str, contract: str) -> str:
     any failure pages and leaves the bucket's copy as it was. The landing
     page's own contract (:data:`SITE_CONTRACT`) is scored too when the run is
     for another, or its scoreboard would stand still (OMNI-348).
+
+    The regional stocks the capture also takes (OMNI-328) are kept under
+    :data:`STOCKS_KEY` in the same way, seeded by the first run whose release
+    captures them. A failure there pages and touches nothing else.
     """
     if not _RUN_ID.match(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
@@ -363,6 +383,7 @@ seed it once from the canonical trace (docs/SENSOR_RUNBOOK.md)"
       return 0
     fi
     before=$(wc -l < {TRACE_PATH})
+    capture_ran=1
     poetry run python scripts/capture_sensor.py --contract {contract} 2>&1 \\
       | sed -u 's/^/[capture] /' | tee -a "$log"
     code=${{PIPESTATUS[0]}}
@@ -460,6 +481,62 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
     echo "[scheduled] scored series: $series_before -> $after row(s), written back to the bucket" \\
       | tee -a "$log"
   }}
+  capture_ran=0 stocks_etag="" stocks_kept=0 stocks_before=0 stocks_err="$HOME/.sis-stocks.err"
+  stocks_failed() {{
+    local detail="" note="${{2:-}}"
+    [ -n "$note" ] || note="the bucket's copy is unchanged"
+    detail=$(tail -n 1 "$stocks_err" 2>/dev/null | tail -c 300)
+    [ -n "$detail" ] && detail=": $detail"
+    echo "[scheduled] stocks trace: $1$detail; $note" | tee -a "$log"
+    if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
+      aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \
+          --subject "sis: the stocks trace was not kept" \
+          --message "Run {run_id}: $1$detail. $note. The loop's run goes on." >/dev/null 2>&1 \
+        || echo "[scheduled] stocks trace: the page could not be sent" | tee -a "$log"
+    fi
+  }}
+  fetch_stocks() {{
+    if ! poetry run python -c "{_STOCKS_MODULES}" >/dev/null 2>&1; then return 0; fi
+    mkdir -p "$(dirname {STOCKS_PATH})"
+    if ! stocks_etag=$(aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key {STOCKS_KEY} \
+        --query ETag --output text 2>"$stocks_err"); then
+      stocks_etag=""
+      if grep -qE "Not Found|404" "$stocks_err"; then stocks_kept=1
+      else stocks_failed "could not read the bucket's copy"; fi
+    elif ! aws s3api get-object --bucket "$ARTIFACTS_BUCKET" --key {STOCKS_KEY} \
+        --if-match "$stocks_etag" {STOCKS_PATH} >/dev/null 2>"$stocks_err"; then
+      stocks_failed "could not fetch it"
+    else
+      stocks_kept=1 stocks_before=$(wc -l < {STOCKS_PATH})
+    fi
+  }}
+  keep_stocks() {{
+    local after issues
+    [ "$stocks_kept" = 1 ] && [ "$capture_ran" = 1 ] || return 0
+    if [ ! -f {STOCKS_PATH} ]; then
+      : > "$stocks_err"; stocks_failed "nothing was captured"; return 0
+    fi
+    after=$(wc -l < {STOCKS_PATH})
+    if [ "$after" -le "$stocks_before" ]; then
+      : > "$stocks_err"; stocks_failed "nothing was captured ($after lines kept)"; return 0
+    fi
+    if ! issues=$(poetry run python -c "{_STOCKS_READ_BACK}" 2>"$stocks_err"); then
+      stocks_failed "it does not read back after the capture"; return 0
+    fi
+    if [ -n "$stocks_etag" ]; then set -- --if-match "$stocks_etag"
+    else set -- --if-none-match '*'; fi
+    if ! aws s3api put-object --bucket "$ARTIFACTS_BUCKET" --key {STOCKS_KEY} \
+        --body {STOCKS_PATH} "$@" >/dev/null 2>"$stocks_err"; then
+      stocks_failed "could not write it back"; return 0
+    fi
+    echo "[scheduled] stocks trace: $stocks_before -> $after lines, written back to the bucket" \
+      | tee -a "$log"
+    if [ -n "$issues" ]; then
+      : > "$stocks_err"
+      stocks_failed "capture reported $issues" "what it accepted was kept and written back"
+    fi
+  }}
+  fetch_stocks
   fetch_series
   # What the bucket's series held is earlier runs' rows (OMNI-251).
   poetry run python -m sis.artifact_sync mark {SERIES_PATH.rsplit("/", 1)[-1]} >/dev/null 2>&1 \\
@@ -467,6 +544,7 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
       | tee -a "$log"
   capture_trace{also}
   keep_series
+  keep_stocks
 fi
 """
 
@@ -474,15 +552,25 @@ fi
 # Sensor discovery's state, kept in the bucket between ephemeral boxes
 # (OMNI-321): the worklist, the researched and read ledgers, the ranked
 # candidates and the discovered sources' traces. Local dir -> bucket prefix.
-DISCOVERY_DIRS = (("runtime/discovery", "discovery/state"),
+# The staged contract change (OMNI-349) comes first, so a write-back cut short
+# leaves a staged change the ledger lacks, which is only staged again.
+DISCOVERY_DIRS = (("runtime/contract_staging", "discovery/staging"),
+                  ("runtime/discovery", "discovery/state"),
                   ("runtime/sensor_traces/discovered", "discovery/traces/discovered"),
                   ("runtime/sensor_traces/text", "discovery/traces/text"))
-_DISCOVERY_MODULES = "import sis.research, sis.scout, sis.text_signals"
-# In order: text signals before the scout, which ranks their flags too.
+# NotYet marks a release whose adoption never replaces a change under review.
+_DISCOVERY_MODULES = ("import sis.research, sis.scout, sis.text_signals; "
+                      "from sis.adoption import NotYet")
+# On the box a column is only ever staged: a human promotes it.
+_ADOPT_MODE = "--policy-sensor-adoption human"
+# In order: text signals before the scout, which ranks their flags too; the
+# verdict on the last column before the next one is staged.
 DISCOVERY_STEPS = (("sis.discovery", "worklist", "worklist"),
                    ("sis.research", "run", "research"),
                    ("sis.text_signals", "run", "text"),
-                   ("sis.scout", "run", "scout"))
+                   ("sis.scout", "run", "scout"),
+                   ("sis.adoption", f"settle {_ADOPT_MODE}", "settle"),
+                   ("sis.adoption", f"stage {_ADOPT_MODE}", "stage"))
 # What discovery adds to after the loop's last sync: the log, the spend and its
 # own model calls.
 _RESYNCED = ("loop.log", "episodic.jsonl", "episodic_state.json", "llm_calls.jsonl")
@@ -496,10 +584,12 @@ def discovery_lines(contract: str, run_id: str,
     (SIGTERM, Ctrl-C, the run's time limit) or HOLDING line since the run's
     start marker, so a box being taken down never starts paid research.
     Worklist, research, text signals and scout run in that order on the
-    contract (the scout ranks the text flags too), each one's failure a log
-    line, never the run's. Their state is fetched from the bucket first and
-    written back after, so a new box neither re-proposes a source nor pays
-    twice for a document. If the state cannot be fetched, nothing runs: this
+    contract (the scout ranks the text flags too), then the adoption step
+    settles the last sensor column and stages the next for a human's review
+    (OMNI-349); each one's failure is a log line, never the run's. Their
+    state is fetched from the bucket first and written back after, so a new
+    box neither re-proposes a source, pays twice for a document nor replaces
+    a change under review. If the state cannot be fetched, nothing runs: this
     box alone would start from empty. A failed write-back pages. The log and
     the spend state are synced to the run's folder again afterwards, since
     the loop's own last sync came before discovery. Spend comes out of the

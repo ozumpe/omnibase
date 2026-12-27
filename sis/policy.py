@@ -141,6 +141,10 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # How a predictor is shown a replay and how its error is computed
     # (OMNI-36): a loop able to edit it could grade its own forecasts.
     "sis/prediction_error.py",
+    # Which actors of the world are modelled, their targets and their own
+    # thresholds (OMNI-356): they decide what LLM budget is spent on and when,
+    # so a loop able to edit them could start its own cycles, or stop them.
+    "sis/modelled_actors.py",
     "sis/cost.py",            # spend accounting that feeds the brakes
     # The brakes themselves (OMNI-87): which brake trips, how much a failed
     # cycle adds to the streak, whether an attempt fits the hard cap. A loop

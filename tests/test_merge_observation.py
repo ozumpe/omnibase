@@ -33,11 +33,16 @@ def canary(handles):  # type: ignore[no-untyped-def]
     pr = ray.get(ws.open_pr.remote(branch, "OMNI-15 test", "code", "runtime/target.py"))
     ray.get(handles["DevOps"].canary.remote(pr.id, 0.001))
     yield pr
-    ray.get(sm.set_slot.remote("green", None))
-    ray.get(sm.set_pending_pr.remote(None))
+    _free_every_slot(sm)
     # Decided, as a human would: an agent PR left open now holds every later
     # test's loop, which is exactly the point of OMNI-136.
     _mark_closed(handles, pr.id)
+
+
+def _free_every_slot(sm) -> None:  # type: ignore[no-untyped-def]
+    for contract in ray.get(sm.deployments.remote()):
+        ray.get(sm.set_slot.remote("green", None, contract))
+        ray.get(sm.set_pending_pr.remote(None, contract))
 
 
 def _deployment(handles):  # type: ignore[no-untyped-def]
@@ -382,6 +387,46 @@ def test_the_loop_waits_until_every_open_pr_is_decided(handles) -> None:  # type
     assert _consulted(handles)
 
 
+def test_two_contracts_prs_both_survive_a_restart(handles, tmp_path, monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    # OMNI-357: each PR has its own slot, so the second is restored beside the
+    # first. Holding per contract is off here: the loop waits for both.
+    store = _durable(monkeypatch, tmp_path)
+    prs = {}
+    for contract in ("sum_of_divisors", "sort"):
+        branch = ray.get(handles["Workspace"].create_branch.remote(
+            f"feature/two-{contract}", "develop")).name
+        prs[contract] = str(ray.get(handles["Workspace"].open_pr.remote(
+            branch, f"Optimise {contract}: 1 step (OMNI-1)", "code", "runtime/target.py")).id)
+        org.remember_pending_pr(store, {
+            "status": "verified_awaiting_human_merge", "pr_id": prs[contract],
+            "contract": contract, "canary": {"version": f"{branch}@{prs[contract]}"}},
+            repo="o/r")
+
+    line = org.restore_pending_pr(handles, store, repo="o/r")
+
+    assert line is not None and line.count("HOLDING") == 2
+    held = ray.get(handles["SelfModel"].deployments.remote())
+    assert {c: held[c]["pending_pr"] for c in prs} == prs
+
+    _mark_merged(handles, prs["sum_of_divisors"])
+    assert not _consulted(handles), "the loop proposed while the other PR was still open"
+    held = ray.get(handles["SelfModel"].deployments.remote())
+    assert held["sum_of_divisors"]["live_version"] and not held["sort"]["live_version"]
+    assert held["sort"]["pending_pr"] == prs["sort"]
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == [prs["sort"]]
+
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
+    monkeypatch.setenv("SIS_CONTRACT", "sum_of_divisors")
+    assert _consulted(handles), "sort's PR held a run of sum_of_divisors"
+    held = ray.get(handles["SelfModel"].deployments.remote())
+    assert held["sort"]["pending_pr"] == prs["sort"]
+
+    _mark_closed(handles, prs["sort"])
+    monkeypatch.setenv("SIS_CONTRACT", "sort")
+    assert _consulted(handles)
+    assert not org.remembered_prs(store)
+
+
 # --- a cycle that did not verify its PR closes it (OMNI-70, L22) -------------
 
 
@@ -410,7 +455,7 @@ def test_a_verified_cycle_leaves_its_pr_for_a_human(handles) -> None:  # type: i
         assert not ray.get(handles["Workspace"].get_pr.remote(pr_id, None)).closed
     finally:
         _mark_closed(handles, pr_id)
-        ray.get(handles["SelfModel"].set_pending_pr.remote(None))
+        _free_every_slot(handles["SelfModel"])
 
 
 def test_a_close_that_fails_is_no_cycle_failure() -> None:
@@ -489,8 +534,7 @@ def _durable(monkeypatch, tmp_path):  # type: ignore[no-untyped-def]
 
 def _forget_in_memory(handles) -> None:  # type: ignore[no-untyped-def]
     """What a fresh process's SelfModel holds about the last run's PR: nothing."""
-    ray.get(handles["SelfModel"].set_slot.remote("green", None))
-    ray.get(handles["SelfModel"].set_pending_pr.remote(None))
+    _free_every_slot(handles["SelfModel"])
 
 
 def _consulted(handles) -> bool:  # type: ignore[no-untyped-def]

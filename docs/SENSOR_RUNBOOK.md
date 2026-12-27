@@ -13,6 +13,11 @@ The weekly AWS run (Thursdays) captures EIA's Wednesday release into the bucket'
 capture leaves it unchanged, pages you over SNS, and the run carries on. A
 missed week is not lost: the next capture records it.
 
+The same download also fills `traces/eia_stocks.jsonl` (OMNI-328): regional
+gasoline and crude stocks, which no model reads. The first run on a release
+that has it creates it, with EIA's whole history. A failure there pages you
+and touches nothing else.
+
 The same run keeps the scored error series in the bucket's
 `series/episodic_scored.jsonl` (OMNI-232): fetched before the capture, so the
 box scores only new weeks and revisions and the model-error trigger judges the
@@ -72,9 +77,14 @@ next weekly run scores those weeks again, which does no harm.
 
 - Downloads EIA's bulk file `PET.zip` (about 56 MB, no key), sanitises the
   declared series and appends to `runtime/sensor_traces/eia.jsonl`.
+- Takes the regional stocks from the same download into
+  `runtime/sensor_traces/eia_stocks.jsonl` (about 9 MB; `--no-stocks` skips
+  it). To keep a hand capture of it, fetch it and write it back as above with
+  `--key traces/eia_stocks.jsonl`.
 - Derives the refinery-outage flags into `runtime/sensor_traces/events.jsonl`
   (`--no-events` skips it).
-- Scores the live predictor on newly scorable weeks into the episodic error
+- Scores every modelled actor's live predictor (`sis/modelled_actors.py`), and
+  the run's own contract's, on newly scorable weeks into the episodic error
   series, `runtime/episodic_scored.jsonl` (`--no-score` skips it).
 - Prints received, appended, reconstructed and refused counts.
 - **Exit 0:** no problem reported. **Exit 1:** a refusal, a missing series or a
@@ -92,6 +102,19 @@ next weekly run scores those weeks again, which does no harm.
 | `PET.EMM_EPMRR_PTE_NUS_DPG.W` | US retail price | $/gal |
 | `PET.EER_EPMRR_PF4_Y05LA_DPG.D` | Los Angeles RBOB spot, daily (**licensed**) | $/gal |
 | `PET.W_NA_YUP_R50_PER.W` | PADD 5 refinery utilisation (events only) | % |
+
+The regional stocks (`EIA_STOCK_SERIES`, OMNI-328) are all in thousand
+barrels, for the week ending Friday, and public. A replay knows a week that was
+backfilled from the Thursday after it, 5 p.m. Eastern.
+
+| Stocks | Series |
+|---|---|
+| Total gasoline | U.S., PADD 1 to 5, and PADD 1A, 1B and 1C |
+| Crude outside the SPR | U.S., PADD 1 to 5, and Cushing, Oklahoma (part of PADD 2) |
+| Crude in the SPR | U.S. |
+
+They stay out of `EIA_SERIES`, because each series there is an input of the
+exams built from it. Using one in a model is a decision of its own.
 
 **The LA spot price is Thomson Reuters' data.** Model it, never publish its
 values: not in git, a PR, a ticket or a public log. The trace is gitignored,
@@ -357,8 +380,10 @@ poetry run python -m sis.scout run --contract ca_price_wholesale
   `discovery.scout_max_fetches` and `discovery.scout_max_fetches_per_source`.
   A failing source is a skip; nothing is adopted here.
 
-Adopting a ranked series as a model input (OMNI-325) is designed, not built:
-`docs/SENSOR_ADOPTION.md`.
+Adopting a ranked series as a model input is the next step
+(`python -m sis.adoption`, OMNI-325): it stages the series as a new column of
+the contract's fixture for your review. The weekly AWS run does this after the
+scout when it runs with `--discovery` (OMNI-349). See `docs/SENSOR_ADOPTION.md`.
 
 ## Text sources to dated flags (OMNI-326)
 

@@ -38,7 +38,7 @@ import logging
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sis import brakes
 from sis.operator import (
@@ -48,6 +48,9 @@ from sis.operator import (
     append_audit,
     local_operator,
 )
+
+if TYPE_CHECKING:
+    from sis.episodic import EpisodicStore
 
 ACTIONS = ("status", "pause", "resume", "reset-breaker", "holdout", "futility",
            "reset-futility")
@@ -165,6 +168,31 @@ def holdout_lines() -> list[str]:
     return lines or ["no registered contract has held-out backtests"]
 
 
+def saved_deployment_lines(store: EpisodicStore) -> list[str]:
+    """One line per modelled actor from the remembered PRs, when no loop runs (OMNI-357)."""
+    from sis import org
+    from sis.self_model import deployment_lines
+
+    # What is live is a running loop's knowledge; a waiting PR is remembered.
+    return deployment_lines({
+        str(r.get("contract") or ""): {"pending_pr": r["pr_id"],
+                                       "slots": {"green": r.get("version")}}
+        for r in org.remembered_prs(store)})
+
+
+def live_deployment_lines(namespace: str) -> list[str]:
+    """One line per modelled actor from the running SelfModel (OMNI-357). Never raises."""
+    import ray
+
+    from sis.self_model import SELF_MODEL_NAME, deployment_lines
+
+    try:
+        model: Any = ray.get_actor(SELF_MODEL_NAME, namespace=namespace)
+        return deployment_lines(ray.get(model.deployments.remote()))
+    except Exception as exc:  # noqa: BLE001 - the brakes' status above still stands
+        return [f"deployments not read ({type(exc).__name__})"]
+
+
 def futility_lines() -> list[str]:
     """Where each registered contract's futility stop stands (OMNI-228). Read-only."""
     from sis import episodic, futility, holdout
@@ -251,7 +279,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if decided.method is None:
         print(decided.message, file=sys.stderr if decided.refused else sys.stdout)
         if args.action == "status":
-            print("\n".join(holdout_lines()))
+            print("\n".join(live_deployment_lines(NAMESPACE) + holdout_lines()))
         return 1 if decided.refused else 0
 
     if decided.method == "pause":
@@ -314,7 +342,7 @@ def _offline(action: str, reason: str, *, unreachable: str) -> int:
             print(f"no loop is running; saved state: {describe(before)}")
             print(decided.message, file=sys.stderr if decided.refused else sys.stdout)
             if action == "status":
-                print("\n".join(holdout_lines()))
+                print("\n".join(saved_deployment_lines(store) + holdout_lines()))
             return 1 if decided.refused else 0
         after = offline_state(decided.method, before, reason)
         if not store.save_state("ceo", after):

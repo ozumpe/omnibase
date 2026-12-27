@@ -14,8 +14,9 @@ import datetime
 import pytest
 
 from sis import twin_view, viewer
+from sis.modelled_actors import CALIFORNIA
 from sis.ports import Reading
-from sis.prediction_error import CALIFORNIA, Question, Report, Step
+from sis.prediction_error import Question, Report, Step
 from sis.twin_view import RECORDED, SIMULATED, STOCKS, US, Forecast, Timeline
 
 ET = viewer.EASTERN

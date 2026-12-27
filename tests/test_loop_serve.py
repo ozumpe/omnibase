@@ -64,11 +64,13 @@ def test_retire_canary_releases_the_gate(handles) -> None:  # type: ignore[no-un
     # Without a release the gate is a trap: green is set on canary deploy and
     # nothing else ever clears it, so the loop idles forever after cycle one.
     ray.get(handles["SelfModel"].set_slot.remote("green", "feature/x@1"))
-    assert loop.canary_in_flight(ray.get(handles["SelfModel"].deployment.remote()))
+    # This canary's own slot: a cycle earlier in this module left another
+    # contract's canary waiting, which this release must not free (OMNI-357).
+    assert loop.canary_in_flight(ray.get(handles["SelfModel"].deployment.remote("")))
 
     ray.get(handles["DevOps"].retire_canary.remote("feature/x@1"))
 
-    assert loop.canary_in_flight(ray.get(handles["SelfModel"].deployment.remote())) is None
+    assert loop.canary_in_flight(ray.get(handles["SelfModel"].deployment.remote(""))) is None
 
 
 def test_serve_can_opt_out_of_the_gate(handles) -> None:  # type: ignore[no-untyped-def]

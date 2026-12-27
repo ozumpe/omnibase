@@ -23,8 +23,9 @@ import pytest
 
 from sis import config, prediction_error, twin_view, viewer
 from sis.adapters_real import EIA_RULES, eia_period, eia_published
+from sis.modelled_actors import CALIFORNIA
 from sis.paths import PROJECT_ROOT
-from sis.prediction_error import CALIFORNIA, Question
+from sis.prediction_error import Question
 from sis.sensor_trace import Fetched, capture_lines
 
 UNIT = "Dollars per Gallon"
