@@ -866,8 +866,8 @@ def _command(args: argparse.Namespace, name: str, backtests: Sequence[Backtest])
 __all__ = ["ADOPTED", "AUTO", "HUMAN", "LEDGER", "PASSED", "PROMOTED", "REJECTED", "REVERTED",
            "SETTING", "STAGED", "TEXT_TRACES", "TRACES", "Change", "NotYet", "Record", "Staged",
            "auto_promote", "awaiting", "closed", "conclude", "contract_files", "fixture_digest",
-           "live", "main", "mode", "pick", "read_ledger", "revert", "series_input", "settle", "settle_staged",
-           "stage", "staged_verdict", "verdict", "verified", "weeks_key"]
+           "live", "main", "mode", "pick", "read_ledger", "revert", "series_input", "settle",
+           "settle_staged", "stage", "staged_verdict", "verdict", "verified", "weeks_key"]
 
 
 if __name__ == "__main__":
