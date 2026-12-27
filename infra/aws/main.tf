@@ -85,6 +85,9 @@ resource "aws_iam_role_policy" "least" {
           "${aws_s3_bucket.artifacts.arn}/series/*",
           # Sensor discovery's state between boxes (OMNI-321, --discovery).
           "${aws_s3_bucket.artifacts.arn}/discovery/*",
+          # Re-drafted fixtures, each under its own digest (OMNI-215). Every
+          # reader checks them against the private.json in git.
+          "${aws_s3_bucket.artifacts.arn}/fixtures/*",
         ]
       },
       {

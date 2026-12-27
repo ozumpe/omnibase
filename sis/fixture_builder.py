@@ -46,7 +46,7 @@ from __future__ import annotations
 
 import datetime
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -187,6 +187,11 @@ def _dump(value: Any) -> str:
 
 
 _digest = sha256_hex
+
+
+def trace_digest(lines: Iterable[Mapping[str, Any]]) -> str:
+    """The canonical sha256 of trace *lines*, as a fixture's README records it."""
+    return _digest("".join(_dump(dict(line)) for line in lines))
 
 
 def _absent_record(item: Absent) -> dict[str, Any]:
@@ -427,7 +432,7 @@ def _readme(lines: Sequence[Mapping[str, Any]], calendar: ReleaseCalendar, quest
                           f"sha256 `{source.get('sha256')}`, {source.get('url')}")
     attributions = sorted({str(dict(line.get("provenance") or {}).get("attribution"))
                            for line in captures} - {"None"})
-    trace = _digest("".join(_dump(dict(line)) for line in lines))
+    trace = trace_digest(lines)
     return "".join([
         f"# `{name}`: recorded fixture ({spec_ref})\n\n",
         f"Built by `scripts/build_fixture.py` from a sensor trace. **{len(episodes)} "

@@ -464,7 +464,8 @@ aws s3 cp runtime/sensor_traces/eia.jsonl \
 
 On the laptop, fetch it into `runtime/sensor_traces/eia.jsonl` and build the
 fixture there ("Build a fixture" in `docs/SENSOR_RUNBOOK.md`). The
-instance role writes only under `runs/`, `traces/` and `series/` (OMNI-246);
+instance role writes only under `runs/`, `traces/`, `series/`, `discovery/` and
+`fixtures/` (OMNI-246, OMNI-215);
 it reads the whole bucket.
 
 ### 6. While it runs (box, a second session)
@@ -582,6 +583,29 @@ on your Mac** (`tofu -chdir=infra/aws apply -var create_instance=false`) if its
 last apply is older than v0.12.0: the box's role gains write access
 to `discovery/*`.
 
+**Re-draft an approved fixture (`--redraft ca_price_wholesale`, OMNI-215).** Off
+unless asked for, ephemeral boxes only. Before the loop starts, the box drafts
+the next rotation of the held-out weeks and an AWS document signs it. The run's
+report says what came of it: `not-due` with the week that makes enough, a refusal
+with its reason, or the command that takes the attestation into `specs/`. The run
+goes on either way. The draft waits in the bucket under
+`fixtures/<name>/<sha256 of its private.json>/`, and later boxes fetch the weeks
+from there, so nothing is synced by hand.
+
+Before the first one, once, on your Mac:
+
+1. Apply the base stack from the release that has it, and attach the new runner
+   policy ([both below](#setting-up-or-changing-the-documents-and-the-policy)).
+   It adds a KMS key, about $1 a month.
+2. Save the key's public half and merge it through a pull request. Until it is on
+   develop, every attestation is refused:
+   ```bash
+   tofu -chdir=infra/aws output -raw fixture_signer_public_key > specs/fixture_signer.pem
+   ```
+
+What to do with an attestation:
+[SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#rotate-the-held-out-weeks-omni-225).
+
 **Setting up ephemeral runs (once, laptop).** Split the stack in two: the base
 stays yours, the box becomes the task's.
 
@@ -602,14 +626,15 @@ stays yours, the box becomes the task's.
 
 #### What the keys can do (OMNI-249)
 
-They hold no shell and can launch nothing themselves. The base stack has two
+They hold no shell and can launch nothing themselves. The base stack has three
 SSM documents (`infra/aws/run_documents.tf`), and the policy lets the keys start
-those two and no other:
+those and no other:
 
 | Document | What it does | What the caller picks |
 |---|---|---|
 | `sis-first-run-launch-box` | launches the box (`infra/aws/launch_box.py`), as the role `sis-first-run-launcher` | a release tag and the run id |
-| `sis-first-run-box-step` | runs one step on the box, as root (`infra/aws/box_step.sh`): `boot`, `start`, `tail` or `interrupt` | the step, the run id, and for `start` flags such as `--contract=roman`, in a charset without shell characters |
+| `sis-first-run-box-step` | runs one step on the box, as root (`infra/aws/box_step.sh`): `boot`, `start`, `tail`, `interrupt` or `redraft` | the step, the run id, and for `start` and `redraft` flags such as `--contract=roman`, in a charset without shell characters |
+| `sis-first-run-attest-fixture` | has the box re-draft an approved fixture and signs it (`infra/aws/attest_fixture.py`), as the role `sis-first-run-attester` | the fixture and the run id |
 
 - **Why a launch document.** IAM has no condition on user data. Whoever may call
   `ec2:RunInstances` with the box's role can boot a machine whose user data
@@ -637,7 +662,7 @@ those two and no other:
   a box a scheduled run built, never one you built; read the artifacts bucket,
   which includes the licensed private fixtures. They can't write to it.
 
-A run whose keys can't see both documents is refused (exit 3): the base stack is
+A run whose keys can't see the first two documents is refused (exit 3): the base stack is
 older than v0.12.0, or the user has another policy.
 
 #### Setting up or changing the documents and the policy

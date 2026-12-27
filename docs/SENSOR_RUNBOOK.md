@@ -220,6 +220,26 @@ When the held-out judgements run out (`python -m sis.admin holdout`), or earlier
 
 The new weeks become the held-out set and the old ones join the training split.
 
+**Or let the weekly run do it (OMNI-215).** With `--redraft ca_price_wholesale`
+([AWS_RUN.md](AWS_RUN.md#scheduled-runs-omni-168-omni-169)) the box drafts the
+rotation and AWS signs it, so nobody reviews the files or syncs them. On a
+checkout of develop, with keys that can read the bucket:
+
+```bash
+poetry run python scripts/adopt_fixture.py --attestation runtime/attestations/<file>.json
+```
+
+Then open a PR with `specs/`. CI checks the signature again, and you merge it. The
+box refuses, and says why, when:
+
+- there are too few fresh weeks (`not-due`): nothing to do;
+- EIA revised a value the new weeks show: the next run picks it up;
+- the approved fixture no longer rebuilds, or the series differ: rotate by hand
+  as above, and find out why first.
+
+A new fixture, or a new series in this one, is never signed for. You review it,
+its licence included.
+
 ### Training split (OMNI-205)
 
 ```bash

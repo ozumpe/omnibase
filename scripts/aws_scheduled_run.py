@@ -18,6 +18,12 @@ the box's own copy of this script (``box start|tail|interrupt``). The keys hold
 no shell and can launch nothing themselves. Where the documents can't be seen
 (an older base stack or runner policy), the run is refused.
 
+With ``--redraft FIXTURE`` a third document, ``<name>-attest-fixture``, first has
+the box re-draft that approved fixture and signs what it drafted (OMNI-215):
+before the loop starts, with a key neither these keys nor the box can use. The
+attestation lands in ``runtime/attestations/``; ``scripts/adopt_fixture.py``
+takes it from there. A re-draft that fails or is not due never ends the run.
+
 Two ways to have a box (``--box``):
 
 - ``stopped`` (OMNI-168): a box a human built with ``infra/aws`` and left
@@ -196,6 +202,10 @@ def exit_marker(run_id: str) -> str:
 # on a script that is newer than the box. Each is sent inline.
 # --------------------------------------------------------------------------
 
+# Where the box puts a re-draft in the bucket, each under its private.json's sha256.
+REDRAFTS = "fixtures"
+
+
 def private_fixture_lines(contract: str, end: str) -> str:
     """Shell that fetches *contract*'s private fixtures and checks them (OMNI-177, L62).
 
@@ -225,6 +235,12 @@ def private_fixture_lines(contract: str, end: str) -> str:
   aws s3 sync "s3://$ARTIFACTS_BUCKET/{spec}/private/" {spec}/private/ \\
       --only-show-errors 2>"$HOME/.sis-private.err" \\
     || refuse "could not fetch {spec}/private/ from the artifacts bucket: \\
+$(tr '\\n' ' ' < "$HOME/.sis-private.err" | tail -c 400)"
+  # A re-drafted set (OMNI-215) is under its index's own digest instead.
+  digest=$(sha256sum {spec}/private.json | cut -c 1-64)
+  aws s3 sync "s3://$ARTIFACTS_BUCKET/{REDRAFTS}/{spec.removeprefix("specs/")}/$digest/private/" \\
+      {spec}/private/ --only-show-errors 2>"$HOME/.sis-private.err" \\
+    || refuse "could not fetch {spec}'s re-drafted weeks from the artifacts bucket: \\
 $(tr '\\n' ' ' < "$HOME/.sis-private.err" | tail -c 400)"
   (cd {spec} && jq -r '{digests}' private.json \\
       | sha256sum --check --strict --quiet) >"$HOME/.sis-private.err" 2>&1 \\
@@ -877,6 +893,64 @@ def interrupt_commands() -> list[str]:
     ]
 
 
+REDRAFT_PATH = "/home/ubuntu/sis-redraft.sh"
+
+
+def redraft_script(fixture: str, run_id: str) -> str:
+    """What ``ubuntu`` runs for the redraft step (OMNI-215): draft, upload, state.
+
+    The files go to the bucket under the new index's digest, so nothing is
+    overwritten, and the last line printed is the statement to sign. Values
+    never reach the output: ``scripts/redraft_fixture.py`` prints none.
+    """
+    return f"""#!/bin/bash
+# Written by scripts/aws_scheduled_run.py (OMNI-215) for run {run_id}. No secrets.
+set -o pipefail
+no() {{ echo "SIS_REDRAFT refused $1"; exit 1; }}
+cd ~/omnibase || no "no clone"
+work=$(mktemp -d) || no "no scratch directory"
+trap 'rm -rf "$work"' EXIT
+why() {{ tr '\n' ' ' < "$work/err" | tail -c 400; }}
+[ -n "${{ARTIFACTS_BUCKET:-}}" ] || no "ARTIFACTS_BUCKET is not set"
+git diff --quiet HEAD || no "the clone was changed"
+release=$(git describe --tags --exact-match 2>"$work/err") || no "not a release: $(why)"
+aws s3 cp "s3://$ARTIFACTS_BUCKET/{TRACE_KEY}" "$work/eia.jsonl" --only-show-errors \
+  2>"$work/err" || no "could not fetch the trace: $(why)"
+timeout 240 poetry run python scripts/redraft_fixture.py --fixture {fixture} \
+  --trace "$work/eia.jsonl" --out "$work/out" --run-id {run_id} --release "$release" \
+  >"$work/said" 2>"$work/err"
+code=$?
+said=$(grep '^SIS_REDRAFT ' "$work/said" | tail -n 1)
+[ -n "$said" ] || no "the draft ended with code $code: $(why)"
+case "$said" in
+  "SIS_REDRAFT drafted "*) ;;
+  *) echo "$said"; exit "$code" ;;
+esac
+aws s3 cp --recursive "$work/out/files/" \
+  "s3://$ARTIFACTS_BUCKET/{REDRAFTS}/{fixture}/${{said##* }}/" --only-show-errors \
+  2>"$work/err" || no "could not upload the draft: $(why)"
+echo "$said"
+echo "SIS_STATEMENT $(cat "$work/out/statement.json")"
+"""
+
+
+def redraft_commands(fixture: str, run_id: str) -> list[str]:
+    """Shell lines (run as root) of the redraft step. Refuses once a loop is there."""
+    if not _CONTRACT.match(fixture):
+        raise ValueError(f"fixture {fixture!r} is not a contract name")
+    if not _RUN_ID.match(run_id):
+        raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
+    return [
+        "set -eu",
+        f"if [ -e {RUNNER_PATH} ] || pgrep -f 'python.*main.py' >/dev/null; then "
+        "echo 'SIS_REDRAFT refused a loop was started on this box'; exit 3; fi",
+        f"cat > {REDRAFT_PATH} <<'SIS_REDRAFT_EOF'\n{redraft_script(fixture, run_id)}"
+        "SIS_REDRAFT_EOF",
+        f"chown ubuntu:ubuntu {REDRAFT_PATH} && chmod 700 {REDRAFT_PATH}",
+        f"exec sudo -iu ubuntu bash -l {REDRAFT_PATH}",
+    ]
+
+
 class Step(enum.Enum):
     """What the driver may have the box do; the box-step document's own list."""
 
@@ -884,14 +958,16 @@ class Step(enum.Enum):
     START = "start"
     TAIL = "tail"
     INTERRUPT = "interrupt"
+    REDRAFT = "redraft"     # sent by the attest-fixture document, never by the driver
 
 
 # The steps ``box <step>`` knows. The box-step document (infra/aws/box_step.sh)
 # looks for this line in the box's copy of the script, which is a release's.
-BOX_STEPS = (Step.START, Step.TAIL, Step.INTERRUPT)
+BOX_STEPS = (Step.START, Step.TAIL, Step.INTERRUPT, Step.REDRAFT)
 
 
-def step_commands(step: Step, run_id: str = "", cfg: RunConfig | None = None) -> list[str]:
+def step_commands(step: Step, run_id: str = "", cfg: RunConfig | None = None,
+                  fixture: str = "") -> list[str]:
     """The shell of one of :data:`BOX_STEPS`, for the box to run."""
     if step not in BOX_STEPS:
         raise ValueError(f"{step.value} is the document's own step (infra/aws/box_step.sh)")
@@ -899,6 +975,8 @@ def step_commands(step: Step, run_id: str = "", cfg: RunConfig | None = None) ->
         return tail_commands(run_id)
     if step is Step.INTERRUPT:
         return interrupt_commands()
+    if step is Step.REDRAFT:
+        return redraft_commands(fixture, run_id)
     if cfg is None:
         raise ValueError("the start step needs the run's settings")
     return start_commands(cfg)
@@ -940,13 +1018,14 @@ def box_options(cfg: RunConfig) -> str:
     return options
 
 
-def run_step_here(step: Step, run_id: str, cfg: RunConfig | None = None) -> int:
+def run_step_here(step: Step, run_id: str, cfg: RunConfig | None = None,
+                  fixture: str = "") -> int:
     """On the box: run *step*'s shell, its output to SSM through ours.
 
     From a file, as SSM runs its own: as an argument, the start step's text
     would hold ``main.py`` and its ``pgrep`` would find itself.
     """
-    script = "\n".join(step_commands(step, run_id, cfg)) + "\n"
+    script = "\n".join(step_commands(step, run_id, cfg, fixture)) + "\n"
     with tempfile.TemporaryDirectory(prefix="sis-step-") as tmp:
         path = pathlib.Path(tmp) / "step.sh"
         path.write_text(script, encoding="utf-8")
@@ -1224,6 +1303,56 @@ def step_document(name: str) -> str:
     return f"{name}-box-step"
 
 
+def attest_document(name: str) -> str:
+    return f"{name}-attest-fixture"
+
+
+ATTESTATIONS = pathlib.Path(__file__).resolve().parent.parent / "runtime" / "attestations"
+ATTEST_S = 420   # the attest step's timeoutSeconds (run_documents.tf)
+
+
+def ask_for_redraft(box: Box, fixture: str, run_id: str, directory: pathlib.Path,
+                    every_s: float = 5) -> str:
+    """Have *fixture* re-drafted on the box and signed; say in one line what came of it.
+
+    The attest-fixture document asks the box and signs (OMNI-215); an
+    attestation is written into *directory*. Never raises but for
+    :class:`Terminated`: the run is worth having without a re-draft. An
+    execution not seen to end is cancelled by nothing here: the document signs
+    only while no loop was started, so the start that follows ends its chance.
+    """
+    head = f"re-draft of {fixture}:"
+    try:
+        execution = str(box.ssm.start_automation_execution(
+            DocumentName=attest_document(box.name), DocumentVersion=DEFAULT_VERSION,
+            Parameters={"Fixture": [fixture], "RunId": [run_id]})["AutomationExecutionId"])
+        waited = 0.0
+        while waited < ATTEST_S + 60:
+            box.sleep(every_s)
+            waited += every_s
+            now = box.ssm.get_automation_execution(
+                AutomationExecutionId=execution)["AutomationExecution"]
+            status = str(now["AutomationExecutionStatus"])
+            if status == "Success":
+                break
+            if status not in ("Pending", "InProgress", "Waiting"):
+                why = str(now.get("FailureMessage", ""))[-600:]
+                return f"{head} failed ({status}): {why}"
+        else:
+            return f"{head} did not finish in time"
+        outputs = now.get("Outputs") or {}
+        said = str((outputs.get("attest.Outcome") or ["no answer"])[0])
+        signed = str((outputs.get("attest.Attestation") or ["none"])[0])
+        if signed == "none":
+            return f"{head} {said}"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{fixture}-{run_id}.json"
+        path.write_text(signed, encoding="utf-8")
+        return f"{head} {said}, signed; next: scripts/adopt_fixture.py --attestation {path}"
+    except Exception as exc:  # noqa: BLE001 - reported; the run goes on without it
+        return f"{head} failed: {type(exc).__name__}: {str(exc)[:600]}"
+
+
 def documents_ready(ssm: Any, name: str) -> bool:
     """Whether both documents are there for this caller.
 
@@ -1424,6 +1553,7 @@ class Outcome:
     lines: list[str] = dataclasses.field(default_factory=list)
     error: str | None = None
     gone_word: str = "stopped"
+    redraft: str | None = None   # what came of the re-draft, if one was asked for
 
 
 # Log polls that may fail in a row before the watch gives up (OMNI-266): an SSM
@@ -1475,12 +1605,16 @@ def _wind_down(box: Box, cfg: RunConfig, out: Outcome, text: str, *, grace_s: fl
 def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float = 900,
              poll_s: float = 60, clock: Callable[[], float] = time.monotonic,
              say: Callable[[str], None] = print,
-             lifecycle: Lifecycle | None = None, term_grace_s: float = TERM_GRACE_S) -> Outcome:
+             lifecycle: Lifecycle | None = None, term_grace_s: float = TERM_GRACE_S,
+             redraft: str | None = None,
+             attestations: pathlib.Path = ATTESTATIONS) -> Outcome:
     """Bring the box up, run the loop, stop the loop, take the box down: always the last.
 
     A transient failure to read the log is retried (:data:`POLL_RETRIES`). On
     :class:`Terminated` (SIGTERM, see :func:`trap_sigterm`) a started loop is
     stopped and given *term_grace_s* to sync before the box is taken down.
+    *redraft* names a fixture to have re-drafted and signed before the loop
+    starts (:func:`ask_for_redraft`), whatever comes of it.
     """
     life = lifecycle or StoppedBox()
     out = Outcome(gone_word=life.gone_word)
@@ -1497,6 +1631,9 @@ def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float 
             say(f"[scheduled] bringing the box up for run {cfg.run_id}")
             life.bring_up(box)
             say(f"[scheduled] {box.instance_id} is up")
+            if redraft is not None:
+                out.redraft = ask_for_redraft(box, redraft, cfg.run_id, attestations)
+                say(f"[scheduled] {out.redraft}")
             status, stdout = box.step(Step.START, cfg.run_id, cfg)
             if "SIS_STARTED" not in stdout:
                 out.error = f"the loop did not start ({status}): {stdout.strip()[-500:]}"
@@ -1562,6 +1699,8 @@ def report(cfg: RunConfig, out: Outcome) -> str:
             f"loop synced to S3: {'yes' if out.state.synced else 'NO'}; "
             f"instance {out.gone_word}: "
             f"{'yes' if out.instance_stopped else 'NO, take it down by hand'}"]
+    if out.redraft:
+        head.append(out.redraft)
     if out.interrupted:
         head.append("the loop was interrupted (a hold or the time limit)")
     if out.abandoned:
@@ -1628,6 +1767,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--limit-minutes", type=float, default=60,
                      help="the run's whole time; with --discovery it must cover the loop "
                           "and --discovery-minutes")
+    run.add_argument("--redraft", metavar="FIXTURE", default=None,
+                     help="ephemeral: before the loop starts, have the box re-draft this "
+                          "approved private fixture and sign it (OMNI-215)")
     run.add_argument("--dry-run", action="store_true",
                      help="print what would be sent to the box; call no AWS API")
     run.add_argument("--box", choices=("stopped", "ephemeral"), default="stopped",
@@ -1644,10 +1786,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         one.add_argument("--run-id", required=True)
         if known is Step.START:
             add_run_options(one)
+        if known is Step.REDRAFT:
+            one.add_argument("--fixture", required=True)
     args = parser.parse_args(argv)
 
     if args.command == "box":
         asked = Step(args.step)
+        if asked is Step.REDRAFT:
+            return run_step_here(asked, args.run_id, None, args.fixture)
         return run_step_here(asked, args.run_id,
                              run_config(args, args.run_id) if asked is Step.START else None)
 
@@ -1656,6 +1802,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cfg.discovery and args.limit_minutes < cfg.discovery_minutes + 30:
             parser.error(f"--limit-minutes {args.limit_minutes:g} leaves the loop less than 30 "
                          f"minutes before --discovery-minutes {cfg.discovery_minutes}")
+        if args.redraft is not None and not _CONTRACT.match(args.redraft):
+            parser.error(f"--redraft {args.redraft!r} is not a fixture's name")
+        if args.redraft is not None and args.box != "ephemeral":
+            parser.error("--redraft needs --box ephemeral: only a box that has never run a "
+                         "loop is signed for")
         life: Lifecycle = StoppedBox()
         if args.box == "ephemeral":
             try:
@@ -1669,6 +1820,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                       f"RepoRef={life.repo_ref} RunId={life.run_id}")
             print(f"# through the documents (OMNI-249): {step_document(args.name)} "
                   f"Step=start RunId={cfg.run_id} Options={box_options(cfg)}")
+            if args.redraft is not None:
+                print(f"# first (OMNI-215): {attest_document(args.name)} "
+                      f"Fixture={args.redraft} RunId={cfg.run_id}")
             print("\n".join(start_commands(cfg)))
             return 0
         ec2, ssm = _clients(args.region)
@@ -1681,7 +1835,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         box = Box(ec2, ssm, name=args.name)
         trap_sigterm()
         try:
-            out = run_once(box, cfg, limit_s=args.limit_minutes * 60, lifecycle=life)
+            out = run_once(box, cfg, limit_s=args.limit_minutes * 60, lifecycle=life,
+                           redraft=args.redraft)
         except Refused as exc:
             print(f"[scheduled] refused: {exc}", file=sys.stderr)
             return 3

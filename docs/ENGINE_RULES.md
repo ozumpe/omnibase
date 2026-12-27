@@ -770,7 +770,8 @@ touch the code a rule is about. History (what changed when) belongs in
     stops as futile (`sis/futility.py`, OMNI-228), what the
     proposer's workbench may reach and spend (`sis/workbench.py`, OMNI-206),
     the contract-author approval gate
-    (`sis/contract_author.py`), the door to the public landing page
+    (`sis/contract_author.py`), which signed re-draft of a fixture may pass it
+    (`sis/fixture_attestation.py`, OMNI-215), the door to the public landing page
     (`sis/site_export.py`, OMNI-229: only public series, a rejection's
     verdict without its reason, and never a line of a run's log),
     `specs/` (the exam itself — oracles, acceptance tests, domain laws, backtest
@@ -804,7 +805,7 @@ touch the code a rule is about. History (what changed when) belongs in
     rewrite the spend cap" is inert only because `classify` checks the guardrail
     list first. Asserted in `tests/test_config.py`.
 - **The one write path into `specs/` is human-approved** (bar one sensor
-  column, below) (`sis/contract_author.py`,
+  column and a signed re-draft, below) (`sis/contract_author.py`,
   OMNI-21/26): a spec drafts into `runtime/contract_staging/` (loop-writable, no
   gate reads it), and `promote()` raises `RequiresHumanApproval` with no
   override. **What is promoted is what was reviewed** (OMNI-68): staging writes
@@ -834,6 +835,20 @@ touch the code a rule is about. History (what changed when) belongs in
   weeks in the episodic log (`staged_weeks`), and the holdout budget counts it
   by them even when the column is dropped. A model that passed waits beside
   the ledger; no branch or PR is opened for it.
+  The other exception is a signed re-draft (OMNI-215): `promote_attested()`
+  takes a rotation (the approved fixture's question and series over newer
+  weeks) without a review. The weekly AWS box drafts it before its loop starts
+  (`scripts/redraft_fixture.py`), and refuses unless the trace still starts with
+  the approved fixture's lines, those rebuild the committed `private.json` byte
+  for byte, and EIA's file, downloaded again, agrees with every value the new
+  weeks show. An SSM document signs the digests (`infra/aws/attest_fixture.py`)
+  with a KMS key that only its own role may use, and only for a box never told to
+  start its loop, so the loop has no path to a signature. `sis/fixture_attestation.py`
+  checks the signature against `specs/fixture_signer.pem` and checks again what
+  `specs/` can show: the same series, target and training start, every week newer
+  than the old set, enough weeks, no other file. A brand-new fixture, a new
+  input or a missing key is refused and stops at a human, licence check included.
+  A human still merges the PR.
 - Branches: `feature/*` → `develop` → `main`. Never push to `develop`/`main` directly
   (see workflow below).
 - Secrets: `secrets.local.yml` (gitignored) locally; AWS Secrets Manager in cloud

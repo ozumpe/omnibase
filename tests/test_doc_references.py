@@ -33,6 +33,7 @@ _ALLOWED = {
     ("docs/AWS_RUN.md", "infra/aws/terraform.tfvars"),
     ("docs/AWS_RUN.md", "infra/aws/scheduled_runner_policy.local.json"),   # gitignored, rendered
     ("docs/CLASS2_CONTRACT.md", "contract.gates()"),
+    ("docs/ENGINE_RULES.md", "specs/fixture_signer.pem"),   # a human adds it (OMNI-215)
 }
 
 

@@ -1,14 +1,17 @@
 # --------------------------------------------------------------------------
 # What the scheduled run's keys may do (OMNI-249, L57). They hold neither a
 # shell on the box nor ec2:RunInstances with the box's role, since either one
-# reads the run's secret. They may start two documents, both fixed here:
+# reads the run's secret. They may start three documents, all fixed here:
 #
 #   <prefix>-launch-box  launches the one box, as the launcher role below, from
 #                        a release tag of the repository (launch_box.py);
 #   <prefix>-box-step    runs one named step of the box's own copy of
-#                        scripts/aws_scheduled_run.py (box_step.sh).
+#                        scripts/aws_scheduled_run.py (box_step.sh);
+#   <prefix>-attest-fixture  has the box re-draft an approved fixture before its
+#                        loop starts and signs what it drafted, as the attester
+#                        role below (attest_fixture.py, OMNI-215).
 #
-# The keys can change neither document. The policy that limits them to these is
+# The keys can change none of them. The policy that limits them to these is
 # scheduled_runner_policy.template.json.
 # --------------------------------------------------------------------------
 
@@ -142,6 +145,10 @@ resource "terraform_data" "box_step" {
   input = sha256(local.box_step)
 }
 
+resource "terraform_data" "attest_fixture" {
+  input = sha256(local.attest_fixture)
+}
+
 resource "aws_ssm_document" "launch_box" {
   name            = "${var.name_prefix}-launch-box"
   document_type   = "Automation"
@@ -162,6 +169,17 @@ resource "aws_ssm_document" "box_step" {
 
   lifecycle {
     replace_triggered_by = [terraform_data.box_step]
+  }
+}
+
+resource "aws_ssm_document" "attest_fixture" {
+  name            = "${var.name_prefix}-attest-fixture"
+  document_type   = "Automation"
+  document_format = "JSON"
+  content         = local.attest_fixture
+
+  lifecycle {
+    replace_triggered_by = [terraform_data.attest_fixture]
   }
 }
 
@@ -216,6 +234,49 @@ locals {
     outputs = ["launch.InstanceId"]
   })
 
+  attest_fixture = jsonencode({
+    schemaVersion = "0.3"
+    description   = "Have the scheduled run's box re-draft an approved fixture, and sign it (OMNI-215)."
+    # Fixed, not a parameter: the caller picks no role.
+    assumeRole = aws_iam_role.attester.arn
+    parameters = {
+      Fixture = {
+        type           = "String"
+        description    = "The approved private fixture to re-draft"
+        allowedPattern = "^[a-z_][a-z0-9_]{0,63}$"
+      }
+      RunId = {
+        type           = "String"
+        description    = "The run whose box drafts it"
+        allowedPattern = local.run_id
+      }
+    }
+    mainSteps = [{
+      name           = "attest"
+      action         = "aws:executeScript"
+      timeoutSeconds = 420
+      onFailure      = "Abort"
+      isEnd          = true
+      inputs = {
+        Runtime = "python3.12"
+        Handler = "attest"
+        Script  = file("${path.module}/attest_fixture.py")
+        InputPayload = {
+          Fixture      = "{{ Fixture }}"
+          RunId        = "{{ RunId }}"
+          Name         = var.name_prefix
+          StepDocument = aws_ssm_document.box_step.name
+          KeyId        = aws_kms_key.fixture_signer.arn
+        }
+      }
+      outputs = [
+        { Name = "Outcome", Selector = "$.Payload.Outcome", Type = "String" },
+        { Name = "Attestation", Selector = "$.Payload.Attestation", Type = "String" },
+      ]
+    }]
+    outputs = ["attest.Outcome", "attest.Attestation"]
+  })
+
   box_step = jsonencode({
     schemaVersion = "2.2"
     description   = "One named step of a scheduled run on its box (OMNI-249)."
@@ -223,7 +284,7 @@ locals {
       Step = {
         type          = "String"
         description   = "Which step"
-        allowedValues = ["boot", "start", "tail", "interrupt"]
+        allowedValues = ["boot", "start", "tail", "interrupt", "redraft"]
       }
       RunId = {
         type           = "String"
@@ -235,7 +296,7 @@ locals {
         # Flags for the box's own argument parser, which knows and bounds each
         # one. The charset is what keeps them from being shell.
         type           = "String"
-        description    = "start: --flag=value pairs, separated by single spaces"
+        description    = "start, redraft: --flag=value pairs, separated by single spaces"
         default        = ""
         allowedPattern = "^(--[a-z][a-z-]*(=[A-Za-z0-9._:/@-]+)?( --[a-z][a-z-]*(=[A-Za-z0-9._:/@-]+)?)*)?$"
         maxChars       = 1000

@@ -315,6 +315,20 @@ def test_a_private_fixture_is_fetched_and_checked_before_the_run(tmp_path: pathl
     assert (private / "2020-01-13.fixture.json").read_bytes() == _EPISODES["2020-01-13"]
 
 
+def test_a_redrafted_fixtures_weeks_come_from_their_own_folder(tmp_path: pathlib.Path) -> None:
+    # OMNI-215: the box that drafted them may write only under fixtures/.
+    home = _box(tmp_path, uploaded=_EPISODES, indexed=_EPISODES)
+    index = home / "omnibase" / "specs" / "ca_price_wholesale" / "private.json"
+    digest = hashlib.sha256(index.read_bytes()).hexdigest()
+    bucket = tmp_path / "bucket"
+    new = bucket / "fixtures" / "ca_price_wholesale" / digest
+    new.mkdir(parents=True)
+    (bucket / "specs" / "ca_price_wholesale" / "private").rename(new / "private")
+    code, log, _ = _run_box(tmp_path, home)
+    assert code == 0, log
+    assert "2 episode(s) fetched and checked against private.json" in log
+
+
 @pytest.mark.parametrize("uploaded, bucket, says", [
     (None, "the-bucket", "No such file or directory"),
     ({"2020-01-06": _EPISODES["2020-01-06"]}, "the-bucket", "does not match private.json"),
@@ -1135,13 +1149,14 @@ def test_the_box_writes_only_where_a_run_writes() -> None:
     write = base.split('Sid    = "WriteRunArtifacts"')[1].split("Sid")[0]
     assert re.search(r'Action = "s3:PutObject"', write)
     keys = set(re.findall(r'artifacts\.arn\}/([^"]*)"', write))
-    assert keys == {"runs/*", "traces/*", "series/*", "discovery/*"}
+    assert keys == {"runs/*", "traces/*", "series/*", "discovery/*", "fixtures/*"}
+    assert sr.REDRAFTS == "fixtures"   # OMNI-215
     assert sr.TRACE_KEY.startswith("traces/") and sr.SERIES_KEY.startswith("series/")
     read = base.split('Sid      = "ReadArtifacts"')[1].split("Sid")[0]
     assert "PutObject" not in read
 
 
-def test_the_runner_policy_reaches_the_box_only_through_the_two_documents() -> None:
+def test_the_runner_policy_reaches_the_box_only_through_the_documents() -> None:
     # OMNI-249 (L57): AWS-RunShellScript was a root shell on a box whose role
     # reads the secret, and RunInstances with that role a box with any user_data.
     import json
@@ -1165,17 +1180,20 @@ def test_the_runner_policy_reaches_the_box_only_through_the_two_documents() -> N
 
     ssm = "arn:aws:ssm:us-east-1:012345678901"
     launch, step = sr.launch_document(sr.DEFAULT_NAME), sr.step_document(sr.DEFAULT_NAME)
+    attest = sr.attest_document(sr.DEFAULT_NAME)   # OMNI-215
     assert [r for r in resources("ssm:SendCommand") if ":ssm:" in r] == [f"{ssm}:document/{step}"]
     assert set(resources("ssm:StartAutomationExecution")) == {
         f"{ssm}:automation-definition/{launch}:$DEFAULT", f"{ssm}:document/{launch}",
+        f"{ssm}:automation-definition/{attest}:$DEFAULT", f"{ssm}:document/{attest}",
         f"{ssm}:automation-execution/*"}
     # SendCommand has no ssm:DocumentVersion condition, and one there would deny
     # every step; what keeps an old version away is that none exists.
     assert "ssm:DocumentVersion" not in json.dumps(policy)
-    # The launcher role, to SSM only: never the box's own role, never to EC2.
-    [passed] = grants["iam:PassRole"]
-    assert passed["Resource"].endswith(":role/sis-first-run-launcher")
-    assert passed["Condition"]["StringEquals"]["iam:PassedToService"] == "ssm.amazonaws.com"
+    # The documents' own roles, to SSM only: never the box's own role, never to EC2.
+    assert [p["Resource"].rpartition(":role/")[2] for p in grants["iam:PassRole"]] == [
+        "sis-first-run-launcher", "sis-first-run-attester"]
+    for passed in grants["iam:PassRole"]:
+        assert passed["Condition"]["StringEquals"]["iam:PassedToService"] == "ssm.amazonaws.com"
     for action in ("ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances",
                    "ssm:SendCommand"):
         for st in grants[action]:

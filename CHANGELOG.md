@@ -13,6 +13,19 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-215: the weekly AWS box can re-draft an approved fixture and have it signed,
+  so a rotation needs no review by hand (`aws_scheduled_run.py run --redraft`,
+  off by default). It drafts before the loop starts, checks the approved fixture
+  still rebuilds byte for byte and that EIA's file agrees, and an SSM document
+  signs with a KMS key neither the box nor the run's keys can use
+  (`infra/aws/fixture_signer.tf`). `scripts/adopt_fixture.py` promotes it
+  through `sis/fixture_attestation.py` (new, FORBIDDEN), which refuses a new
+  fixture, a new series or any other file. Needs the base stack applied, the new
+  runner policy, and the public key in `specs/fixture_signer.pem`; without the key
+  every attestation is refused. A human still merges the PR.
+- OMNI-215: the wholesale fixture's recipe names its six series. It took every series the trace
+  holds, so the next rotation would have added PADD 5 refinery utilisation, which
+  the approved fixture does not show.
 - OMNI-332: the landing page has a fourth tab, "Sensors & Lag": how old each
   kind of figure is when we first see it, beside the release date a backfill
   assumes; how many series we hold for each level from nation to city; and

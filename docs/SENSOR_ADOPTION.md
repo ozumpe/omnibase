@@ -200,7 +200,8 @@ each episode only the series the contract declares. A model that reads a new
 series cannot be judged on it until the fixture also carries that series,
 with each value's `known_at`, so that no episode shows a value before it was
 published. Rebuilding the fixture writes `specs/`, and today only the
-human-approved promote path may do that (`sis/contract_author.py`, OMNI-215).
+human-approved promote path may do that (`sis/contract_author.py`). A signed
+re-draft (OMNI-215) shows the approved series only, so it never adds one.
 
 ## Proposed flow
 
