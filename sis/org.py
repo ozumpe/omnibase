@@ -1741,7 +1741,10 @@ def run_cycle(
             for ref, number in pending.items():
                 made = _take(number, ref)
                 trip = _neutral()
+                # Being told to stop explains itself; its own failure does not.
+                failed = made.failure not in (None, "stopped")
                 _keep(_record({"status": episodic.NOT_JUDGED,
+                               **(verdict.carried(made.reason, "proposer") if failed else {}),
                                "spec_id": str(plan["spec_id"]), "story_id": story_id,
                                "candidate_sha": made.sha,
                                "breaker_bug_id": _breaker_alarm(trip)}, made.cost_usd))

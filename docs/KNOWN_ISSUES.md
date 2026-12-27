@@ -85,6 +85,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-366] **L104** — `test_a_dead_proposer_costs_its_own_reservation_only` failed when Ray reported the death later than the other candidate's 2 seconds, and a death noticed that late was recorded at its whole reservation with no reason; the tests now wait for the event, and the row names the failure
 - [OMNI-365] **L103** — a proposal that met `proposer.workbench_spend_usd` was retried once at a larger output limit, which made it dearer, and the breaker then said to raise the output limits; it is no longer retried, and each message names the limit that was met
 - [OMNI-249] **L57** — the scheduled run's AWS keys had a root shell on the box, and could launch one with any user data and the box's role, so they could read every run credential; they now start two fixed SSM documents and nothing else, tried on AWS on 2026-12-25
 - [OMNI-202] **L74** — `sis/canary.py` and `sis/metrics.py` were STRICT, though the FORBIDDEN `develop` judge takes its verdict from them, so a human approving an engine change could loosen it unawares; both are FORBIDDEN, with `sis/paths.py` (where the exam's files are) and `sis/loadgen.py` (which drives Serve canary inputs), and a test walks what every FORBIDDEN module imports
@@ -497,3 +498,4 @@ None open.
 [OMNI-344]: https://olafzumpe.atlassian.net/browse/OMNI-344
 [OMNI-347]: https://olafzumpe.atlassian.net/browse/OMNI-347
 [OMNI-365]: https://olafzumpe.atlassian.net/browse/OMNI-365
+[OMNI-366]: https://olafzumpe.atlassian.net/browse/OMNI-366

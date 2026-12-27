@@ -909,7 +909,8 @@ touch the code a rule is about. History (what changed when) belongs in
   proposal is in. The first to pass every gate gets the one PR. The others are
   told to stop before their next model call or workbench run and are recorded as `not_judged`:
   their cost is charged, they are neither a failure nor an acceptance, and they
-  use no held-out judgement.
+  use no held-out judgement. One whose proposal failed by itself, or whose
+  process died (it costs its whole reservation), is recorded with that reason.
   - The CEO reserves each proposal and one review as separate entries, all or
     none (`CEO.reserve_slots`). An outcome replaces its own entry, and the
     review's too once its cost includes one. An entry worth $0 stays until the
