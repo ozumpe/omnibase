@@ -14,9 +14,10 @@ capture leaves it unchanged, pages you over SNS, and the run carries on. A
 missed week is not lost: the next capture records it.
 
 The same download also fills `traces/eia_stocks.jsonl` (OMNI-328): regional
-gasoline and crude stocks, which no model reads. The first run on a release
-that has it creates it, with EIA's whole history. A failure there pages you
-and touches nothing else.
+gasoline and crude stocks, and `traces/eia_supply.jsonl` (OMNI-329): monthly
+movements between regions and the U.S. supply balance. No model reads either.
+The first run on a release that has one creates it, with EIA's whole history. A
+failure there pages you and touches nothing else.
 
 The same run keeps the scored error series in the bucket's
 `series/episodic_scored.jsonl` (OMNI-232): fetched before the capture, so the
@@ -81,6 +82,9 @@ next weekly run scores those weeks again, which does no harm.
   `runtime/sensor_traces/eia_stocks.jsonl` (about 9 MB; `--no-stocks` skips
   it). To keep a hand capture of it, fetch it and write it back as above with
   `--key traces/eia_stocks.jsonl`.
+- Takes the monthly movements and supply balance from it into
+  `runtime/sensor_traces/eia_supply.jsonl` (about 3 MB; `--no-supply` skips
+  it), kept by hand the same way with `--key traces/eia_supply.jsonl`.
 - Derives the refinery-outage flags into `runtime/sensor_traces/events.jsonl`
   (`--no-events` skips it).
 - Scores every modelled actor's live predictor (`sis/modelled_actors.py`), and
@@ -113,7 +117,22 @@ backfilled from the Thursday after it, 5 p.m. Eastern.
 | Crude outside the SPR | U.S., PADD 1 to 5, and Cushing, Oklahoma (part of PADD 2) |
 | Crude in the SPR | U.S. |
 
-They stay out of `EIA_SERIES`, because each series there is an input of the
+The supply series (`EIA_SUPPLY_SERIES`, OMNI-329) are the Petroleum Supply
+Monthly's, crude oil and products together, in thousand barrels a month, public:
+
+| Monthly | Series |
+|---|---|
+| Receipts by pipeline, tanker, barge and rail | 17 pairs of PADDs: `MTTMXPaPb1` is what PADD a received from PADD b |
+| U.S. balance | field production, biofuel plants, refinery output and input, imports, exports, stock change, EIA's adjustment, product supplied |
+
+A month is dated at its last day. EIA publishes it on the last working day of
+the second month after, so a replay knows a backfilled month 65 days after it
+ended. EIA also revises months later, a year at a time, and the bulk file keeps
+only the latest figure: **a backfilled month is the revised one**, not what was
+first published. A backtest that needs first figures can't use the backfill.
+EIA leaves out some months in which a small pair moved nothing.
+
+Both stay out of `EIA_SERIES`, because each series there is an input of the
 exams built from it. Using one in a model is a decision of its own.
 
 **The LA spot price is Thomson Reuters' data.** Model it, never publish its
@@ -449,7 +468,7 @@ readings = sensor.read(datetime(2026, 10, 1, tzinfo=timezone.utc),
 ## Times
 
 - `event_time` is EIA's period date at midnight New York time. Stocks are weeks
-  ending Friday; retail prices are Monday dates.
+  ending Friday; retail prices are Monday dates; a month is its last day.
 - A first capture backfills history marked `reconstructed: true`, with
   `known_at` estimated: Thursday 17:00 ET for stocks, Wednesday 17:00 ET for
   retail, spot prices the first Thursday at least three days later at 17:00 ET.

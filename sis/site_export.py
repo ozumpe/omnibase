@@ -20,6 +20,8 @@ could publish its own exam, or a licensed value.
   EIA's public retail survey, read for the page alone, never the trace.
 - **The stocks panel shows only its own places** (:data:`STOCK_PLACES`,
   OMNI-328): EIA's public weekly stocks.
+- **The supply card shows only its own flows and totals** (:data:`FLOWS`,
+  :data:`BALANCE`, OMNI-329): EIA's public monthly figures.
 - **Every field is named here.** Nothing from a record is copied through
   wholesale, so a field added to the episodic log later stays private until
   someone adds it below.
@@ -39,6 +41,7 @@ from sis.adapters_real import (
     EIA_PUBLIC_SERIES,
     EIA_SERIES,
     EIA_STOCK_SERIES,
+    EIA_SUPPLY_SERIES,
     eia_attribution,
     read_eia_bulk,
 )
@@ -664,15 +667,120 @@ def check_stocks(data: Mapping[str, Any]) -> None:
         raise ExportRefused(f"{', '.join(unknown)}: not a stock series")
 
 
-# --- what both take from EIA's bulk file -----------------------------------------
+# --- the supply card (OMNI-329) ------------------------------------------------------
+#
+# What moved between the five regions in a month, and where the country's oil
+# came from and went. Crude and products together, EIA's own monthly figures.
+# Values go out as EIA states them; the page works out the refinery gain, the
+# totals and the changes on the year.
 
-# Weeks read per series: enough for the page, with room for a missing week.
-_WEEKS_READ = max(WEEKS_MAPPED, WEEKS_STOCKED) + 8
+REGIONS: Mapping[int, str] = {1: "East Coast", 2: "Midwest", 3: "Gulf Coast",
+                              4: "Rocky Mountain", 5: "West Coast"}
+# Every pair EIA has a series for: series -> (from, to), as PADD numbers.
+FLOWS: Mapping[str, tuple[int, int]] = {
+    f"PET.MTTMXP{to}P{source}1.M": (source, to)
+    for source, to in ((2, 1), (3, 1), (5, 1), (1, 2), (3, 2), (4, 2), (5, 2), (1, 3), (2, 3),
+                       (4, 3), (5, 3), (2, 4), (3, 4), (1, 5), (2, 5), (3, 5), (4, 5))}
+
+
+@dataclass(frozen=True)
+class BalanceItem:
+    """One total of the national balance. ``sign`` is +1 for supply and -1 for its use."""
+
+    key: str
+    sign: int
+
+
+BALANCE: Mapping[str, BalanceItem] = {
+    "PET.MTTFPUS1.M": BalanceItem("field_production", 1),
+    "PET.MTTIMUS1.M": BalanceItem("imports", 1),
+    "PET.M_EP00_YNP_NUS_MBBL.M": BalanceItem("biofuels", 1),
+    "PET.MTTRPUS1.M": BalanceItem("refinery_output", 1),
+    "PET.MTTRIUS1.M": BalanceItem("refinery_input", -1),
+    "PET.MTTUA_NUS_1.M": BalanceItem("adjustment", 1),
+    "PET.MTTUPUS1.M": BalanceItem("product_supplied", -1),
+    "PET.MTTEXUS1.M": BalanceItem("exports", -1),
+    "PET.MTTSCUS1.M": BalanceItem("stock_change", -1),
+}
+# The latest month and the same month a year before it.
+MONTHS_SUPPLIED = 13
+# Thousand barrels the totals may miss each other by: EIA rounds each one.
+# Every month from 2009 to 2026-09 closed within 3.
+BALANCE_TOLERANCE = 10
+
+
+def supply_card(readings: Iterable[Reading], *, generated_at: str, attribution: str,
+                months_shown: int = MONTHS_SUPPLIED) -> dict[str, Any]:
+    """The card's data: the latest *months_shown* months of every flow and total.
+
+    Months are product supplied's own, dated at their last day. A flow EIA gave
+    no figure for shows nothing. A month whose totals are incomplete or do not
+    add up is refused: the card says they do.
+    """
+    latest: dict[tuple[str, datetime.date], Reading] = {}
+    for reading in readings:
+        if reading.series not in FLOWS and reading.series not in BALANCE:
+            raise ExportRefused(f"{reading.series}: not a supply series, so the card never "
+                                "shows it")
+        key = (reading.series, reading.event_time.date())
+        held = latest.get(key)
+        if held is None or reading.known_at >= held.known_at:
+            latest[key] = reading
+    shown = sorted(month for series, month in latest
+                   if series == "PET.MTTUPUS1.M")[-months_shown:]
+    if not shown:
+        raise ExportRefused("no U.S. product supplied, so the card has no months to show")
+
+    def values(series: str) -> list[int | None]:
+        found = [latest.get((series, month)) for month in shown]
+        return [None if r is None else round(r.value) for r in found]
+
+    data: dict[str, Any] = {
+        "generated_at": generated_at,
+        "attribution": attribution,
+        "unit": "Thousand Barrels",
+        "what": "Crude oil and petroleum products, the month's total",
+        "months": [month.isoformat() for month in shown],
+        "flows": [{"series": series, "from": source, "to": to, "values": values(series)}
+                  for series, (source, to) in FLOWS.items()],
+        "regions": {str(number): name for number, name in REGIONS.items()},
+        "balance": [{"series": series, "key": item.key, "values": values(series)}
+                    for series, item in BALANCE.items()],
+    }
+    check_supply(data)
+    return data
+
+
+def check_supply(data: Mapping[str, Any]) -> None:
+    """Refuse card data naming another series, or whose totals do not add up."""
+    check_public(data)
+    rows = [*data.get("flows", ()), *data.get("balance", ())]
+    unknown = sorted(str(row.get("series")) for row in rows
+                     if row.get("series") not in EIA_SUPPLY_SERIES
+                     or (row["series"] not in FLOWS and row["series"] not in BALANCE))
+    if unknown:
+        raise ExportRefused(f"{', '.join(unknown)}: not a supply series")
+    totals = {row["series"]: row["values"] for row in data["balance"]}
+    for index, month in enumerate(data["months"]):
+        parts = {series: totals[series][index] if series in totals else None
+                 for series in BALANCE}
+        absent = sorted(series for series, value in parts.items() if value is None)
+        if absent:
+            raise ExportRefused(f"{month}: no figure for {', '.join(absent)}")
+        gap = sum(BALANCE[series].sign * int(value or 0) for series, value in parts.items())
+        if abs(gap) > BALANCE_TOLERANCE:
+            raise ExportRefused(f"{month}: supply and its use differ by {gap} thousand barrels")
+
+
+# --- what all of them take from EIA's bulk file -------------------------------------
+
+# Values read per series: enough for the page, with room for a missing week or month.
+_VALUES_READ = max(WEEKS_MAPPED, WEEKS_STOCKED) + 8
 
 
 def bulk_readings(bulk: pathlib.Path, fetched_at: datetime.datetime,
                   declared: Collection[str], rules: SourceRules) -> tuple[list[Reading], str]:
-    """The *declared* series' recent weeks, through the door, and the attribution EIA asks for.
+    """The *declared* series' recent values, through the door, and the attribution EIA asks for.
 
     Each value is taken as known when it was fetched: the page shows what is
     out now, and no replay reads it.
@@ -686,7 +794,7 @@ def bulk_readings(bulk: pathlib.Path, fetched_at: datetime.datetime,
     for series in fetched:
         dated = [(period, value) for period, value in series.values
                  if isinstance(period, datetime.datetime)]
-        recent = sorted(dated, key=lambda pair: pair[0])[-_WEEKS_READ:]
+        recent = sorted(dated, key=lambda pair: pair[0])[-_VALUES_READ:]
         result = sanitise([{"series": series.series, "value": value,
                             "event_time": period.isoformat(), "known_at": known_at,
                             "unit": series.unit} for period, value in recent], rules)
@@ -698,14 +806,14 @@ def bulk_readings(bulk: pathlib.Path, fetched_at: datetime.datetime,
     return out, eia_attribution(updated, fetched_at)
 
 
-def check_fresh(weeks: list[str], now: datetime.datetime, max_age_days: int) -> None:
-    """Refuse page data whose newest week is more than *max_age_days* before *now* (OMNI-319).
+def check_fresh(dates: list[str], now: datetime.datetime, max_age_days: int) -> None:
+    """Refuse page data whose newest date is more than *max_age_days* before *now* (OMNI-319).
 
     A scheduled refresh that keeps deploying the same old week would look
     alive; failing makes the job red, so a human hears of it.
     """
-    newest = datetime.date.fromisoformat(weeks[-1])
+    newest = datetime.date.fromisoformat(dates[-1])
     age = (now.date() - newest).days
     if age > max_age_days:
-        raise ExportRefused(f"the newest week, {newest}, is {age} days old "
+        raise ExportRefused(f"the newest figure, for {newest}, is {age} days old "
                             f"(more than {max_age_days}): has EIA stopped publishing?")

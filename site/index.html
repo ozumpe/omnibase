@@ -172,6 +172,33 @@
         </div>
         <p class="note stocks-note">Million barrels in storage at the end of the week. Indented rows are part of the row above them. Each line has its own scale. Changes on the week and the year are worked out here from EIA's levels. The forecast on this page does not read these numbers. <span id="stocks-source"></span></p>
       </div>
+
+      <div class="card" id="supply">
+        <div class="card-head">
+          <div>
+            <h2>Where the oil moves</h2>
+            <p class="headline" id="supply-headline">Loading…</p>
+          </div>
+          <span class="chip mono sky" id="supply-month">EIA monthly supply</span>
+        </div>
+        <div class="supply-grid">
+          <div>
+            <svg id="supply-map" role="img" aria-labelledby="supply-headline"></svg>
+            <details class="data-table"><summary>Show every flow</summary>
+              <div class="table-wrap"><table class="feed-table stocks-table"><thead><tr><th>From</th><th class="keep">To</th><th class="num">Moved</th><th class="num">Year</th></tr></thead><tbody id="supply-flows"></tbody></table></div>
+            </details>
+          </div>
+          <div class="table-wrap">
+            <table class="feed-table stocks-table balance-table">
+              <thead><tr><th>Where it came from</th><th class="keep">Size</th><th class="num">Month</th><th class="num">Year</th></tr></thead>
+              <tbody id="balance-into"></tbody>
+              <thead><tr><th>Where it went</th><th class="keep">Size</th><th class="num">Month</th><th class="num">Year</th></tr></thead>
+              <tbody id="balance-out"></tbody>
+            </table>
+          </div>
+        </div>
+        <p class="note stocks-note">Million barrels in the month, crude oil and petroleum products together, by pipeline, tanker, barge and rail. Arrows are as wide as the flow; one under a million barrels is only in the table. Year is the change from the same month a year before. The adjustment is what EIA needs for its own totals to agree. EIA publishes a month about two months after it ends. The forecast on this page does not read these numbers. <span id="supply-source"></span></p>
+      </div>
     </section>
 
     <!-- TAB 3: attempts, cost and loop -->
@@ -241,11 +268,12 @@
 
   <footer>
     <p>Open defects are listed in <a data-href="docs/KNOWN_ISSUES.md">KNOWN_ISSUES</a>.</p>
-    <p class="small">Prices: U.S. Energy Information Administration, weekly retail regular gasoline. Stocks: the same agency, Weekly Petroleum Status Report. Map shapes: U.S. Census Bureau via us-atlas (ISC). Licensed data the engine uses for modelling is never shown here. Run records read <span data-field="generated_at">–</span>. Apache 2.0.</p>
+    <p class="small">Prices: U.S. Energy Information Administration, weekly retail regular gasoline. Stocks: the same agency, Weekly Petroleum Status Report. Movements and supply: the same agency, Petroleum Supply Monthly. Map shapes: U.S. Census Bureau via us-atlas (ISC). Licensed data the engine uses for modelling is never shown here. Run records read <span data-field="generated_at">–</span>. Apache 2.0.</p>
   </footer>
   <script src="tabs.js"></script>
   <script src="app.js"></script>
   <script src="map.js"></script>
   <script src="stocks.js"></script>
+  <script src="supply.js"></script>
 </body>
 </html>

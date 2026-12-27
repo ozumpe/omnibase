@@ -130,14 +130,16 @@ touch the code a rule is about. History (what changed when) belongs in
   `runtime/sensor_traces/eia.jsonl`, in D12's capture format
   (`sis/sensor_trace.py`, POLICY-FORBIDDEN). From the same download it fills a
   second trace, `eia_stocks.jsonl` (`EIA_STOCK_SERIES`, OMNI-328): gasoline and
-  crude stocks by region, at Cushing and in the SPR. No model or exam reads it,
-  and its failure never fails the capture. `read()` answers from the trace
+  crude stocks by region, at Cushing and in the SPR; and a third,
+  `eia_supply.jsonl` (`EIA_SUPPLY_SERIES`, OMNI-329): monthly movements between
+  PADDs and the U.S. supply balance. No model or exam reads either, and their
+  failure never fails the capture. `read()` answers from the trace
   alone, through the door again; `absent()` shows what EIA stated no value
   for, so a value it later blanks is visible as withdrawn. A changed value is
   a new line with a later `known_at`, never an overwrite. The first capture of a series backfills
   it, each `known_at` reconstructed from EIA's release schedule and marked
-  `reconstructed`: Thursday 17:00 ET for Friday stocks, Wednesday 17:00 ET for
-  Monday prices, after both the 2022 rule (Monday, Tuesday after a holiday) and
+  `reconstructed`: Thursday 17:00 ET for Friday stocks, 65 days after a month's end for
+  a monthly figure, Wednesday 17:00 ET for Monday prices, after both the 2022 rule (Monday, Tuesday after a holiday) and
   today's (Tuesday, Wednesday after a holiday; Tuesday was a day early, OMNI-161).
   That schedule is wrong for an irregular delay: the stocks
   for the week ending 2022-06-17 came out 12 days later, and the prices for

@@ -13,6 +13,14 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-329: monthly movements of crude and products between the five PADDs and
+  the U.S. supply balance (26 public EIA series, `EIA_SUPPLY_SERIES`, from the
+  Petroleum Supply Monthly). The weekly capture takes them from the same
+  download into their own trace, `eia_supply.jsonl`, kept in the bucket like the
+  stocks'; no model or exam reads it. A month is dated at its last day and taken
+  as known 65 days later. The landing page's map tab has a "Where the oil moves"
+  card with flow arrows and the balance (`scripts/export_supply.py`,
+  `site/data/supply.json`); totals that don't add up are refused.
 - OMNI-350: a candidate can be judged on a staged sensor column before `specs/`
   is written (`python -m sis.staged_exam judge`, `sis/staged_exam.py`,
   FORBIDDEN). The change is checked first, as before an automatic promotion,

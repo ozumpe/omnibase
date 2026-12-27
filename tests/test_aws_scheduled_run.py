@@ -1,6 +1,7 @@
 """Tests for scripts/aws_scheduled_run.py — a scheduled AWS run (OMNI-168, no AWS calls)."""
 
 import dataclasses
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -211,6 +212,9 @@ case "$*" in
     if [ -z "${FAKE_NO_STOCKS:-}" ] && [ -z "${FAKE_STOCKS_FAILED:-}" ]; then
       echo '{"kind": "capture"}' >> runtime/sensor_traces/eia_stocks.jsonl
     fi
+    if [ -z "${FAKE_NO_SUPPLY:-}" ] && [ -z "${FAKE_SUPPLY_FAILED:-}" ]; then
+      echo '{"kind": "capture"}' >> runtime/sensor_traces/eia_supply.jsonl
+    fi
     for _ in $(seq "${FAKE_SCORED:-0}"); do
       echo '{"target": "LA", "actual": 4.321}' >> runtime/episodic_scored.jsonl
     done
@@ -236,6 +240,9 @@ case "$*" in
     if [ -n "${FAKE_STOCKS_ISSUES:-}" ]; then echo "$FAKE_STOCKS_ISSUES"; fi ;;
   *"run python -c"*EIA_STOCKS_TRACE*)
     if [ -n "${FAKE_NO_STOCKS:-}" ]; then exit 1; fi ;;
+  *"run python -c"*EIA_SUPPLY_RULES*) ;;
+  *"run python -c"*EIA_SUPPLY_TRACE*)
+    if [ -n "${FAKE_NO_SUPPLY:-}" ]; then exit 1; fi ;;
   *"run python -c"*)
     if [ -n "${FAKE_UNREADABLE:-}" ]; then echo "TraceRefused: line 3 is not JSON" >&2; exit 1; fi
     echo "$(wc -l < "$trace") readings and 0 stated absences read back" ;;
@@ -468,7 +475,7 @@ def test_the_first_run_seeds_the_stocks_trace_and_the_next_appends(tmp_path: pat
     kept = tmp_path / "bucket" / _STOCKS_KEY
     assert code == 0 and kept.read_bytes().count(b"\n") == 1, log
     assert "stocks trace: 0 -> 1 lines, written back to the bucket" in log
-    (home / "omnibase" / sr.STOCKS_PATH).unlink()              # the next box starts empty
+    (home / "omnibase" / sr.STOCKS.path).unlink()              # the next box starts empty
     code, log, calls = _run_box(tmp_path, home, contract="roman", extra=_TOPIC)
     assert code == 0 and kept.read_bytes().count(b"\n") == 2, log
     assert "sns publish" not in calls
@@ -518,6 +525,59 @@ def test_stocks_with_capture_issues_write_back_and_page(tmp_path: pathlib.Path) 
     assert kept.read_bytes().count(b"\n") == 2
     assert "capture reported 2 refused, 1 missing" in log
     assert calls.count("sns publish") == 1
+
+
+# --- so does the monthly supply trace (OMNI-329) ---------------------------------
+
+
+def test_the_supply_trace_is_kept_beside_the_stocks(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    for lines in (1, 2):
+        code, log, calls = _run_box(tmp_path, home, contract="roman", extra=_TOPIC)
+        assert code == 0, log
+        for side in sr.SIDE_TRACES:
+            kept = tmp_path / "bucket" / side.key
+            assert kept.read_bytes().count(b"\n") == lines, log
+            (home / "omnibase" / side.path).unlink()
+            assert f"{side.name} trace: {lines - 1} -> {lines} lines" in log
+    assert "sns publish" not in calls
+
+
+@pytest.mark.parametrize("extra, pages", [({"FAKE_NO_SUPPLY": "1"}, 0),
+                                          ({"FAKE_SUPPLY_FAILED": "1"}, 1)],
+                         ids=["older-release", "capture-failed"])
+def test_a_supply_trace_that_is_not_captured_leaves_the_stocks_kept(
+        tmp_path: pathlib.Path, extra: dict[str, str], pages: int) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    trace = _seed(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra={**_TOPIC, **extra})
+    assert code == 0, log
+    assert (tmp_path / "bucket" / sr.STOCKS.key).exists()
+    assert not (tmp_path / "bucket" / sr.SUPPLY.key).exists()
+    assert calls.count("sns publish") == pages
+    assert trace.read_bytes().count(b"\n") == 4 and "main.py --contract roman" in calls
+
+
+def test_a_side_traces_read_back_reports_what_its_capture_refused(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    # The inline script itself, on a real trace: the fake box only answers for it.
+    import sis.adapters_real as eia
+    from sis.sensor_trace import Fetched, append, capture_lines
+
+    trace = tmp_path / "eia_supply.jsonl"
+    fetched = [Fetched("PET.MTTUPUS1.M", "Thousand Barrels",
+                       [(eia.eia_month("202609"), 618_346), (eia.eia_month("202608"), 5.0e9)])]
+    append(trace, lambda prior: capture_lines(
+        prior, fetched, eia.EIA_SUPPLY_RULES, capture="eia-20261227T000000Z-ab",
+        fetched_at=datetime.datetime(2026, 12, 27, tzinfo=datetime.UTC),
+        published=lambda name, period: eia.eia_published(name, period, eia.EIA_SUPPLY_SERIES),
+        provenance={}))
+    monkeypatch.setattr(eia, "EIA_SUPPLY_TRACE", trace)
+    exec(compile(sr.SUPPLY.read_back, "read_back", "exec"), {})  # noqa: S102 - our own text
+    said = capsys.readouterr().out.strip()
+    assert said == f"1 refused, {len(eia.EIA_SUPPLY_SERIES) - 1} missing"
 
 
 # --- the scored error series outlives the box (OMNI-232) -----------------------

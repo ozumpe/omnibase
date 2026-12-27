@@ -178,6 +178,24 @@ main { max-width: 80rem; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1
 .stocks-table .spark circle { fill: #fff; }
 .stocks-note { margin-top: .85rem; }
 
+/* movements and the supply balance (OMNI-329) */
+.supply-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 1.25rem; align-items: start; }
+#supply-map { width: 100%; height: auto; display: block; }
+#supply-map .regions path { stroke: var(--panel-solid); stroke-width: .6; }
+#supply-map .padd-1, #supply-map .padd-3, #supply-map .padd-5 { fill: #1e293b; }
+#supply-map .padd-2, #supply-map .padd-4 { fill: #2b3a52; }
+#supply-map .padd-4 { fill: #243047; }
+#supply-map .flow path { fill: none; stroke: var(--sky); }
+#supply-map .flow polygon { fill: var(--sky); }
+#supply-map .flow { opacity: .72; }
+#supply-map .flow:hover { opacity: 1; }
+#supply-map text { fill: #fff; font: 600 17px "JetBrains Mono", ui-monospace, monospace; text-anchor: middle; paint-order: stroke; stroke: #020617; stroke-width: 4px; pointer-events: none; }
+#supply-map .region-name { font: 600 16px Inter, system-ui, sans-serif; fill: var(--muted); }
+.balance-table .bar-cell { width: 34%; vertical-align: middle; }
+.balance-table .bar-cell i { display: block; height: .7rem; border-radius: 0 3px 3px 0; background: var(--sky); }
+.balance-table .bar-cell i.out { background: var(--indigo); }
+.balance-table .total th[scope="row"], .balance-table .total td { color: #fff; font-weight: 650; border-bottom: 0; }
+
 /* attempts table */
 .table-wrap { overflow-x: auto; }
 .feed-table { width: 100%; border-collapse: collapse; font-size: .8rem; text-align: left; }
@@ -246,7 +264,7 @@ footer { max-width: 80rem; margin: 0 auto; padding: .5rem 1.25rem 3rem; color: v
 @media (max-width: 1023px) {
   .span-7, .span-5 { grid-column: 1 / -1; }
   .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .stocks-grid { grid-template-columns: minmax(0, 1fr); }
+  .stocks-grid, .supply-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
   .top { position: static; }
@@ -267,6 +285,7 @@ footer { max-width: 80rem; margin: 0 auto; padding: .5rem 1.25rem 3rem; color: v
   .tabs button { flex: 1 1 auto; }
   .ranking li { grid-template-columns: minmax(0, 1fr) 4.2rem 3.4rem 3rem; }
   .ranking .kind { display: none; }
-  .stocks-table .spark, .stocks-table th:nth-child(2) { display: none; }
+  #supply-map text, #supply-map .region-name { font-size: 19px; }
+  .stocks-table .spark, .stocks-table th:nth-child(2):not(.keep) { display: none; }
   .stocks-table th { white-space: normal; }
 }
