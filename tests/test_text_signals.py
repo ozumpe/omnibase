@@ -374,3 +374,29 @@ def test_default_text_output_limit_covers_thinking_within_spend_cap() -> None:
     worst = text_signals.call_bound_usd(len(shown), bounds.output_tokens,
                                         llm.DEFAULT_ANTHROPIC_MODEL)
     assert worst <= bounds.spend_usd
+
+
+def test_contracts_judged_on_one_fixture_share_its_text_schema(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-371: the weekly run names ca_price_wholesale_dist, which has no entry.
+    from sis.contract import REGISTERED_CONTRACTS, FeatureContract
+    from sis.holdout import fixture_home
+
+    monkeypatch.setitem(text_signals.TEXT_ADAPTERS, SOURCE, Adapter({}))
+    (tmp_path / f"{SOURCE}.jsonl").write_text("", encoding="utf-8")
+    homes = {f"specs/{name}": schema for name, schema in text_signals.SCHEMAS.items()}
+    shared = {c.name: homes[home] for c in REGISTERED_CONTRACTS
+              if isinstance(c, FeatureContract) and c.training is not None
+              and (home := fixture_home(c.backtests)) in homes}
+    assert {CONTRACT, f"{CONTRACT}_dist"} <= set(shared)
+    for name, schema in shared.items():
+        assert text_signals.schema_for(name) is schema
+        text_signals.signals(name, client=FakeModel({}), fetch=Fetcher({}), adapters={},
+                             approved={}, seen=tmp_path / "seen", bounds=BOUNDS)
+        [(rules, _)] = scout.text_traces(name, approved(), tmp_path).values()
+        assert rules == schema.rules(SOURCE)
+    # Another contract still has none.
+    for other in ("roman", "sort", "no_such_contract"):
+        assert text_signals.schema_for(other) is None
+        with pytest.raises(text_signals.TextRefused, match="no text schema"):
+            text_signals.signals(other, client=FakeModel({}), fetch=Fetcher({}))

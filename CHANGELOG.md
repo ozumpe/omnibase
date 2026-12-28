@@ -13,6 +13,9 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-371 (L108): text signals and the scout find the text schema of the contract
+  whose fixture a contract is judged on, so the weekly run's
+  `ca_price_wholesale_dist` is no longer refused. No text source is approved yet.
 - OMNI-368 (L105): `scripts/build_fixture.py` refuses, by name, a draft that would
   lose a series the promoted fixture shows, such as an adopted sensor column. A
   rotation used to drop it in silence. `--drop-series` loses one on purpose. If a

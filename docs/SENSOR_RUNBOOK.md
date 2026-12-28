@@ -462,7 +462,8 @@ poetry run python -m sis.text_signals run --contract ca_price_wholesale
 - Only approved sources with a text adapter in
   `sis.text_signals.TEXT_ADAPTERS` are read; none is written yet.
 - The model sees each document escaped and quoted as data, with no tools, and
-  answers in the contract's fixed schema (`SCHEMAS`: kinds, regions). Code
+  answers in the contract's fixed schema (`SCHEMAS`: kinds, regions; contracts
+  judged on one fixture share it, so `ca_price_wholesale_dist` works too). Code
   keeps an event only if its quote is word for word in the document, names
   the kind's keywords and does not read as an instruction, and its date is
   not after the publication.

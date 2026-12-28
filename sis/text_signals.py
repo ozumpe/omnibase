@@ -44,7 +44,8 @@ researcher's; ``discovery.text_max_documents`` per run and
 A source needs a text adapter in :data:`TEXT_ADAPTERS` (which pages to fetch
 and how to split them into dated documents); none is written yet: each comes
 after its licence is approved. Schemas are per contract
-(:data:`SCHEMAS`), so other domains can reuse the pipeline.
+(:data:`SCHEMAS`, shared by contracts judged on one fixture:
+:func:`schema_for`), so other domains can reuse the pipeline.
 
 This module is STRICT.
 """
@@ -153,6 +154,19 @@ SCHEMAS: dict[str, Schema] = {
         regions=("california", "west_coast", "us"),
     ),
 }
+
+
+def schema_for(contract: str) -> Schema | None:
+    """The text schema for *contract*: its own, else that of the contract it shares a
+    held-out fixture with (``ca_price_wholesale_dist`` has ``ca_price_wholesale``'s)."""
+    from sis.contract import REGISTERED_CONTRACTS
+    from sis.holdout import fixture_home
+
+    if contract in SCHEMAS:
+        return SCHEMAS[contract]
+    homes = {c.name: fixture_home(c.backtests) for c in REGISTERED_CONTRACTS}
+    home = homes.get(contract)
+    return None if home is None else SCHEMAS.get(pathlib.PurePosixPath(home).name)
 
 
 @dataclass(frozen=True)
@@ -488,7 +502,7 @@ def signals(contract: str, *, client: llm.LLMClient, fetch: Callable[[str], str]
     *outcome*, when given, is filled in place, so the caller's ``finally``
     charges every call's cost even if this raises.
     """
-    schema = SCHEMAS.get(contract)
+    schema = schema_for(contract)
     if schema is None:
         raise TextRefused(f"{contract}: no text schema")
     adapters = TEXT_ADAPTERS if adapters is None else adapters
@@ -530,7 +544,7 @@ def run(contract: str, *, fetch: Callable[[str], str], client: llm.LLMClient | N
     """One run: the spend reserved under the hard cap first, what was spent charged after."""
     from sis import brakes, episodic, run_lock
 
-    if contract not in SCHEMAS:
+    if schema_for(contract) is None:
         raise TextRefused(f"{contract}: no text schema")
     bounds = kwargs.pop("bounds", None) or Bounds.from_config()
     # Copyright / no-stored-text rule: never store raw third-party documents in llm_calls.jsonl.
@@ -576,7 +590,7 @@ def main(argv: Sequence[str] | None = None) -> int:
 __all__ = ["SCHEMAS", "SEEN", "SYSTEM_PROMPT", "TEXT_ADAPTERS", "TRACES", "Bounds", "Document",
            "Flag", "Outcome", "Schema", "TextRefused", "TextSourceAdapter", "call_bound_usd",
            "extract", "main", "mark_seen", "parse_flags", "prompt", "read_seen", "report", "run",
-           "signals", "week_end", "weekly"]
+           "schema_for", "signals", "week_end", "weekly"]
 
 
 if __name__ == "__main__":

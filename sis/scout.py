@@ -394,7 +394,7 @@ def text_traces(contract: str, approved: Mapping[str, sensor_sources.ApprovedSou
     """The approved text sources' flag traces that exist for *contract*."""
     from sis import text_signals
 
-    schema = text_signals.SCHEMAS.get(contract)
+    schema = text_signals.schema_for(contract)
     if schema is None:
         return {}
     out: dict[str, tuple[SourceRules, pathlib.Path]] = {}
