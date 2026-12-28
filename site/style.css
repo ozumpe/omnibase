@@ -196,6 +196,10 @@ main { max-width: 80rem; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1
 .supply-grid .balance-table { table-layout: fixed; }
 .supply-grid .balance-table thead .keep { width: 34%; }
 .supply-grid .balance-table thead .num { width: 15%; }
+@media (max-width: 640px) {
+  .supply-grid .balance-table thead .keep { width: 24%; }
+  .supply-grid .balance-table thead .num { width: 22%; }
+}
 .balance-table .bar-cell i { display: block; height: .7rem; border-radius: 0 3px 3px 0; background: var(--sky); }
 .balance-table .bar-cell i.out { background: var(--indigo); }
 .balance-table .total th[scope="row"], .balance-table .total td { color: #fff; font-weight: 650; border-bottom: 0; }
