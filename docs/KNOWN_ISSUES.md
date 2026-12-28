@@ -85,6 +85,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-368] **L105** — `build_fixture.py --rotate`, `--training` and a plain build left an adopted sensor column out of the new draft without saying so, so the merged model would have been judged without an input it reads; a draft that loses a series the promoted fixture shows is now refused by name unless `--drop-series` names it
 - [OMNI-366] **L104** — `test_a_dead_proposer_costs_its_own_reservation_only` failed when Ray reported the death later than the other candidate's 2 seconds, and a death noticed that late was recorded at its whole reservation with no reason; the tests now wait for the event, and the row names the failure
 - [OMNI-365] **L103** — a proposal that met `proposer.workbench_spend_usd` was retried once at a larger output limit, which made it dearer, and the breaker then said to raise the output limits; it is no longer retried, and each message names the limit that was met
 - [OMNI-249] **L57** — the scheduled run's AWS keys had a root shell on the box, and could launch one with any user data and the box's role, so they could read every run credential; they now start two fixed SSM documents and nothing else, tried on AWS on 2026-12-25
@@ -499,3 +500,4 @@ None open.
 [OMNI-347]: https://olafzumpe.atlassian.net/browse/OMNI-347
 [OMNI-365]: https://olafzumpe.atlassian.net/browse/OMNI-365
 [OMNI-366]: https://olafzumpe.atlassian.net/browse/OMNI-366
+[OMNI-368]: https://olafzumpe.atlassian.net/browse/OMNI-368

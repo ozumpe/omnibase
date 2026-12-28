@@ -13,6 +13,12 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-368 (L105): `scripts/build_fixture.py` refuses, by name, a draft that would
+  lose a series the promoted fixture shows, such as an adopted sensor column. A
+  rotation used to drop it in silence. `--drop-series` loses one on purpose. If a
+  column was added on the current weeks and the private episodes are missing here,
+  the build is refused until they are synced. No column has been adopted yet, so
+  no build changes today.
 - OMNI-215: the weekly AWS box can re-draft an approved fixture and have it signed,
   so a rotation needs no review by hand (`aws_scheduled_run.py run --redraft`,
   off by default). It drafts before the loop starts, checks the approved fixture

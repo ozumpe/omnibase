@@ -41,6 +41,11 @@ committed held-out weeks (``specs/<fixture>/private.json``) unless ``--last``
 says otherwise: adding fresh weeks to a judged set would restart its count on
 data the loop has seen judged, so only ``--rotate`` takes them.
 
+The recipe names a fixture's own series, not a column sensor adoption added
+since (``sis.adoption``). So every build is compared with the promoted files,
+and one that would lose a series they show is refused by name (OMNI-368)
+unless ``--drop-series`` names it.
+
 A calendar signed by CI (``checked_by`` ``CI, sources sha256:…``, OMNI-190) is
 checked again here, offline, against the saved sources it names
 (``scripts/draft_release_calendar.py check``): a claim that does not hold is
@@ -62,7 +67,7 @@ import datetime
 import json
 import pathlib
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -79,7 +84,12 @@ from sis import (  # noqa: E402
     sensor_trace,  # noqa: E402
 )
 from sis.adapters_real import EIA_PUBLIC_SERIES, EIA_RULES, EIA_TRACE  # noqa: E402
-from sis.backtest import PRIVATE_INDEX, PRIVATE_INDEX_SCHEMA, TRAINING_FILE  # noqa: E402
+from sis.backtest import (  # noqa: E402
+    PRIVATE_INDEX,
+    PRIVATE_INDEX_SCHEMA,
+    TRAINING_FILE,
+    sha256_hex,
+)
 from sis.clock import parse_event_time  # noqa: E402
 from sis.contract_author import ContractDraft, stage  # noqa: E402
 from sis.fixture_builder import (  # noqa: E402
@@ -89,6 +99,7 @@ from sis.fixture_builder import (  # noqa: E402
     build,
     build_training,
 )
+from sis.fixture_columns import LINEAGE_FILE, read_lineage, series_shown  # noqa: E402
 from sis.modelled_actors import of_contract  # noqa: E402
 from sis.paths import SPECS_DIR  # noqa: E402
 from sis.sensor_input import SourceRules  # noqa: E402
@@ -182,6 +193,72 @@ def _committed_weeks(name: str) -> tuple[datetime.date, ...]:
                              f"named for their weeks ({type(exc).__name__})") from None
 
 
+def _promoted_episodes(name: str) -> dict[str, str]:
+    """The fixture files of *name*'s promoted held-out episodes, by path, or {} if none.
+
+    A private one is gitignored, so it may be missing here, or be an older copy
+    than its index lists. That matters only if a column was added on these
+    weeks, which the git-tracked lineage says: then it is refused.
+    """
+    home = SPECS / name
+    if not (home / PRIVATE_INDEX).exists():
+        return {path.relative_to(home).as_posix(): path.read_text(encoding="utf-8")
+                for path in sorted((home / "backtests").glob("*_fixture.json"))}
+    weeks = [week.isoformat() for week in _committed_weeks(name)]
+    files: dict[str, str] = {}
+    stale: list[str] = []
+    for episode in json.loads((home / PRIVATE_INDEX).read_text(encoding="utf-8"))["episodes"]:
+        path = str(episode["fixture"])
+        try:
+            text = (home / path).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            stale.append(path)
+            continue
+        if sha256_hex(text) == episode["fixture_sha256"]:
+            files[path] = text
+        else:
+            stale.append(path)
+    lineage = home / LINEAGE_FILE
+    if stale and lineage.exists():
+        try:
+            changed = read_lineage(lineage.read_text(encoding="utf-8")).weeks
+        except ValueError as exc:
+            raise FixtureRefused(f"{lineage}: {exc}") from None
+        if changed == holdout.names_key(weeks):
+            raise FixtureRefused(
+                f"a sensor column was added to {name} on these held-out weeks, and "
+                f"{len(stale)} of its {len(weeks)} private episodes are missing or out of date "
+                f"here, so the build cannot tell whether it would lose one: fetch "
+                f"specs/{name}/private/ first (docs/SENSOR_RUNBOOK.md)")
+    return files
+
+
+def refuse_lost_series(name: str, files: Mapping[str, str], drop: Iterable[str] = ()) -> None:
+    """Refuse a draft (*files*) that loses a series *name*'s promoted files show (OMNI-368).
+
+    Episodes are compared with episodes and the training split with the training
+    split, each only if the draft has it. *drop* names the series a human means
+    to lose; one the draft does not lose is refused too, as a likely typo.
+    """
+    lost: set[str] = set()
+    episodes = {path: text for path, text in files.items() if path.endswith("_fixture.json")}
+    if episodes:
+        lost |= series_shown(_promoted_episodes(name)) - series_shown(episodes)
+    training = SPECS / name / TRAINING_FILE
+    if TRAINING_FILE in files and training.exists():
+        lost |= (series_shown({TRAINING_FILE: training.read_text(encoding="utf-8")})
+                 - series_shown({TRAINING_FILE: files[TRAINING_FILE]}))
+    meant = set(drop)
+    if unknown := meant - lost:
+        raise FixtureRefused(f"--drop-series {', '.join(sorted(unknown))}: this draft loses no "
+                             "such series")
+    if left := lost - meant:
+        raise FixtureRefused(
+            f"the promoted {name} shows {', '.join(sorted(left))}, which this draft would lose: "
+            "a model already merged may read it. An outage event series comes back with "
+            "--events; to lose a series on purpose, pass --drop-series with its name")
+
+
 def _answered(lines: list[dict[str, object]], target: str,
               timezone: datetime.tzinfo) -> list[datetime.date]:
     """Every week of *target* the trace holds a value for, in order, dated in the
@@ -265,6 +342,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="the last week predicted (default: the fixture's own, or the "
                              "last week the trace answers that the release calendar "
                              "still covers)")
+    parser.add_argument("--drop-series", action="append", default=[], metavar="SERIES",
+                        help="lose this series, which the promoted fixture shows and the "
+                             "draft does not (repeatable); without it such a draft is refused")
     args = parser.parse_args(argv)
     fixture = FIXTURES[args.fixture]
     try:
@@ -298,6 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         question = fixture.ask(last)
         draft = build(lines, EIA_RULES, calendar, question, name=args.fixture,
                       spec_ref=fixture.spec_ref, private=fixture.private)
+        refuse_lost_series(args.fixture, draft.files, args.drop_series)
     except (FixtureRefused, sensor_trace.TraceRefused) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
@@ -354,11 +435,13 @@ def draft_rotation(
     committed: tuple[datetime.date, ...], *, first: datetime.date | None = None,
     last: datetime.date | None = None,
     context: Sequence[tuple[Sequence[Mapping[str, Any]], SourceRules]] = (),
+    drop: Iterable[str] = (),
 ) -> RotationDraft:
     """A new held-out set of fresh weeks and the training split before it (OMNI-225).
 
     Raises :class:`FixtureRefused`, naming when there will be enough weeks if
-    that is what is missing.
+    that is what is missing, or a series the promoted fixture shows and the draft
+    would lose, unless *drop* names it.
     """
     if not fixture.private:
         raise FixtureRefused(f"{name} is public: only a private fixture's held-out "
@@ -402,9 +485,10 @@ def draft_rotation(
     clash = set(held.files) & set(training.files)
     if clash:
         raise FixtureRefused(f"the held-out and training drafts both write {sorted(clash)}")
+    files = {**held.files, **training.files}
+    refuse_lost_series(name, files, drop)
     return RotationDraft(
-        ContractDraft(name=name, spec_ref=fixture.spec_ref,
-                      files={**held.files, **training.files}),
+        ContractDraft(name=name, spec_ref=fixture.spec_ref, files=files),
         plan, question, first, tuple(episodes), tuple(dropped))
 
 
@@ -413,7 +497,8 @@ def _stage_rotation(args: argparse.Namespace, lines: list[dict[str, object]],
                     committed: tuple[datetime.date, ...]) -> int:
     """Stage :func:`draft_rotation`'s draft for a human's review."""
     made = draft_rotation(args.fixture, lines, calendar, fixture, committed,
-                          first=args.first, last=args.last, context=_context(args))
+                          first=args.first, last=args.last, context=_context(args),
+                          drop=args.drop_series)
     staged = stage(made.draft)
     built = sum(1 for name in staged.files if name.endswith("_fixture.json"))
     print(made.plan.describe())
@@ -456,6 +541,7 @@ def _stage_training(args: argparse.Namespace, lines: list[dict[str, object]],
     draft = build_training(lines, EIA_RULES, calendar, fixture.question, first=first,
                            name=args.fixture, spec_ref=fixture.spec_ref,
                            context=_context(args))
+    refuse_lost_series(args.fixture, draft.files, args.drop_series)
     staged = stage(draft)
     print(f"staged {staged.name}: training split from {first}, known before the first "
           f"held-out question ({fixture.question.first}), in {staged.directory}")

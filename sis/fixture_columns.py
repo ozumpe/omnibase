@@ -280,6 +280,17 @@ def _episode_file(path: str) -> bool:
     return path.endswith(("_fixture.json", "_expect.json"))
 
 
+@_refusing
+def series_shown(files: Mapping[str, str]) -> frozenset[str]:
+    """Every series the episodes and the training split among *files* show. Pure."""
+    states = [state for path, text in files.items() if path.endswith("_fixture.json")
+              for state in _load(text)["args"]]
+    if TRAINING in files:
+        states.append(_load(files[TRAINING])["state"])
+    return frozenset(str(record["series"]) for state in states
+                     for record in [*state["readings"], *state.get("absent", [])])
+
+
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
@@ -440,4 +451,4 @@ def read_lineage(text: str) -> Lineage:
 
 __all__ = ["LINEAGE_FILE", "LINEAGE_SCHEMA", "PRIVATE_INDEX", "TRAINING", "Lineage", "add_column",
            "add_column_to_contract", "check_contract_change", "is_private", "lineage_after",
-           "only_new_column", "read_lineage", "refuse_public"]
+           "only_new_column", "read_lineage", "refuse_public", "series_shown"]
