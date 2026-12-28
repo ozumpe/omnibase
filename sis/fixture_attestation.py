@@ -100,7 +100,8 @@ class Statement:
             body = json.loads(text)
         except (ValueError, RecursionError):
             raise _refuse("the statement is not JSON") from None
-        if not isinstance(body, dict) or body.pop("schema", None) != STATEMENT_SCHEMA \
+        if not isinstance(body, dict) \
+                or not _is_schema(body.pop("schema", None), STATEMENT_SCHEMA) \
                 or body.pop("kind", None) != KIND:
             raise _refuse(f"not a schema-{STATEMENT_SCHEMA} {KIND} statement")
         if set(body) != set(cls.__dataclass_fields__):
@@ -124,6 +125,11 @@ class Statement:
         return statement
 
 
+def _is_schema(value: object, schema: int) -> bool:
+    """Whether *value* is the number *schema*. JSON's ``true`` is not: Python calls it 1."""
+    return type(value) is int and value == schema
+
+
 def attestation_text(statement: str, signature: str) -> str:
     """The attestation as a file: the signed line as it is, and its base64 signature."""
     return json.dumps({"schema": STATEMENT_SCHEMA, "statement": statement,
@@ -132,7 +138,7 @@ def attestation_text(statement: str, signature: str) -> str:
 
 def verify(attestation: str, public_key: str) -> Statement:
     """The statement in *attestation*, if *public_key* (PEM, P-256) signed it."""
-    from cryptography.exceptions import InvalidSignature
+    from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
     from cryptography.hazmat.primitives import hashes
     from cryptography.hazmat.primitives.asymmetric import ec
     from cryptography.hazmat.primitives.serialization import load_pem_public_key
@@ -142,19 +148,19 @@ def verify(attestation: str, public_key: str) -> Statement:
     except (ValueError, RecursionError):
         raise _refuse("the attestation is not JSON") from None
     if not isinstance(body, dict) or set(body) != {"schema", "statement", "signature"} \
-            or body["schema"] != STATEMENT_SCHEMA \
+            or not _is_schema(body["schema"], STATEMENT_SCHEMA) \
             or not isinstance(body["statement"], str) or not isinstance(body["signature"], str):
         raise _refuse(f"not a schema-{STATEMENT_SCHEMA} attestation")
     try:
         key = load_pem_public_key(public_key.encode("utf-8"))
-    except ValueError:
+    except (ValueError, UnsupportedAlgorithm):
         raise _refuse("the trusted key is not a PEM public key") from None
     if not isinstance(key, ec.EllipticCurvePublicKey) or not isinstance(key.curve, ec.SECP256R1):
         raise _refuse("the trusted key is not a P-256 key")
     try:
         key.verify(base64.b64decode(body["signature"], validate=True),
                    body["statement"].encode("utf-8"), ec.ECDSA(hashes.SHA256()))
-    except (InvalidSignature, binascii.Error, ValueError):
+    except (InvalidSignature, UnsupportedAlgorithm, binascii.Error, ValueError):
         raise _refuse("the signature is not the trusted key's over this statement") from None
     return Statement.parse(body["statement"])
 
@@ -181,7 +187,8 @@ def _index(text: str, whose: str) -> list[dict[str, str]]:
     try:
         body = json.loads(text)
         episodes = body["episodes"]
-        whole = set(body) == {"schema", "episodes"} and body["schema"] == PRIVATE_INDEX_SCHEMA
+        whole = set(body) == {"schema", "episodes"} \
+            and _is_schema(body["schema"], PRIVATE_INDEX_SCHEMA)
         for episode in episodes:
             week = date.fromisoformat(episode["name"]).isoformat()
             stem = f"{PRIVATE_DIR}/backtests/{week}"
@@ -225,6 +232,10 @@ def check_redraft(statement: Statement, old: Mapping[str, str], new: Mapping[str
     what only the private episodes show (that the committed weeks still rebuild,
     byte for byte) is the box's word, and so the signature's.
     """
+    # Not at the top: both import sis.contract_author, which imports this module.
+    from sis.adapters_real import EIA_RULES
+    from sis.fixture_builder import ReleaseCalendar
+
     name = statement.fixture
     if PRIVATE_INDEX not in old or TRAINING_FILE not in old or "README.md" not in old:
         raise _refuse(f"{name!r} has no approved private fixture in specs/: a new fixture is "
@@ -264,12 +275,11 @@ def check_redraft(statement: Statement, old: Mapping[str, str], new: Mapping[str
         raise _refuse(f"{name}: the training split shows another target, start or series "
                       "than the approved one")
     try:
-        calendar = json.loads(new["release_calendar.json"])
-        checked = {key: calendar[key] for key in ("checked_by", "checked_on")}
-    except (ValueError, KeyError, TypeError, RecursionError):
+        calendar = ReleaseCalendar.parse(new["release_calendar.json"])
+        checked = {"checked_by": calendar.checked_by, "checked_on": calendar.checked_on}
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
         checked = {}
-    if not all(isinstance(v, str) and v.strip() for v in checked.values()) or not checked \
-            or now["calendar"] != checked:
+    if not checked or now["calendar"] != checked:
         raise _refuse(f"{name}: the release calendar is unchecked, or not the training split's")
     if now["held_out_from"] != fresh[0].isoformat():
         raise _refuse(f"{name}: the training split is not the one before {fresh[0]}")
@@ -277,7 +287,7 @@ def check_redraft(statement: Statement, old: Mapping[str, str], new: Mapping[str
         (Path(scratch) / TRAINING_FILE).write_text(new[TRAINING_FILE], encoding="utf-8")
         try:
             check_training(
-                load_training(TRAINING_FILE, root=Path(scratch)),
+                load_training(TRAINING_FILE, root=Path(scratch), licensed=EIA_RULES.licensed),
                 tuple(Backtest(name=week.isoformat(), fixture="-", expect="-")
                       for week in fresh), contract=name)
         except ValueError as exc:

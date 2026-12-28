@@ -272,9 +272,124 @@ def test_an_approved_fixture_that_no_longer_rebuilds_is_refused(world: World) ->
 def test_a_value_eia_now_gives_differently_is_refused(world: World) -> None:
     with pytest.raises(FixtureRefused, match="1 period.*2022-11-14"):
         world.redraft(ca={"2022-11-14": 9.99})
-    # An old period no new week shows is not this draft's business.
+    # Nor one that only the training split shows, months before the new weeks' own
+    # year: the approved fixture starts 5 September, so this one shows from 3 January.
+    with pytest.raises(FixtureRefused, match="1 period.*2022-01-07"):
+        world.redraft(stocks={"2022-01-07": 27001.0})
+    # An old period nothing in the draft shows is not its business.
     statement, _ = world.redraft(stocks={"2021-06-11": 27001.0})
     assert statement.episodes == 11
+
+
+# --- a trace the loop tampered with -------------------------------------------------------
+#
+# The box's role, and so the loop, can write the bucket's trace. Each forgery is
+# a trace whose chain holds and whose history is the approved one.
+
+
+def _capture(world: World, when: str, values: list[Fetched]) -> None:
+    lines = [json.loads(line) for line in world.trace.read_text().splitlines()]
+    more = capture_lines(lines, values, EIA_RULES, capture=f"eia-{when}",
+                         fetched_at=datetime.datetime.fromisoformat(when),
+                         published=eia_published, provenance={"sha256": "cd" * 32})
+    world.trace.write_text("".join(json.dumps(line, sort_keys=True) + "\n"
+                                   for line in [*lines, *more]))
+
+
+def test_two_captures_that_cancel_out_are_refused(world: World) -> None:
+    # The first shows the new weeks an invented value, the second restores EIA's.
+    _capture(world, "2026-10-16T00:00:00+00:00", _values(ca={"2022-11-14": 9.99}))
+    _capture(world, "2026-10-17T00:00:00+00:00", _values())
+    with pytest.raises(FixtureRefused, match="1 period.*does not hold now.*2022-11-14"):
+        world.redraft()
+
+
+def test_invented_training_history_is_refused(world: World) -> None:
+    # Before the first new week's own year of lookback, so only training.json has it.
+    _capture(world, "2026-10-16T00:00:00+00:00", _values(ca={"2022-01-10": 9.99}))
+    with pytest.raises(FixtureRefused, match="otherwise.*2022-01-10"):
+        world.redraft()
+    _capture(world, "2026-10-17T00:00:00+00:00", _values())
+    with pytest.raises(FixtureRefused, match="does not hold now.*2022-01-10"):
+        world.redraft()
+
+
+def _line(series: str, period: str, known: str, *, value: float = 1.0,
+          reconstructed: bool = False) -> dict[str, Any]:
+    return {"kind": "reading", "series": series, "value": value, "reconstructed": reconstructed,
+            "event_time": f"{period}T00:00:00-04:00", "known_at": known}
+
+
+def _check(held: list[dict[str, Any]], now: list[dict[str, Any]], approved: int = 0) -> None:
+    question = replace(bf.FIXTURES[NAME], first=D("2026-10-05")).ask(D("2026-10-12"))
+    rd.check_against_source(held, approved, now, question, D("2026-01-05"))
+
+
+@pytest.mark.parametrize("series, period, too_soon, soonest", [
+    (LA, "2026-10-05", "2026-10-04T23:59:00-04:00", "2026-10-05T00:00:00-04:00"),
+    # Friday's stocks on the Wednesday; Monday's spot price on the Wednesday, a day
+    # before the schedule's own upper bound, as the live trace has it.
+    (STOCKS, "2026-10-02", "2026-10-06T12:00:00-04:00", "2026-10-07T10:30:00-04:00"),
+    (SPOT, "2026-10-05", "2026-10-06T12:00:00-04:00", "2026-10-07T14:24:00-04:00"),
+    (SPOT, "2026-10-07", "2026-10-08T12:00:00-04:00", "2026-10-14T14:24:00-04:00")])
+def test_a_value_known_before_eia_can_have_released_it_is_refused(
+        series: str, period: str, too_soon: str, soonest: str) -> None:
+    now = [_line(series, period, "2026-12-28T00:00:00-05:00")]
+    _check([_line(series, period, soonest)], now)
+    with pytest.raises(FixtureRefused, match="known before EIA"):
+        _check([_line(series, period, too_soon)], now)
+    # A series already watched is never backfilled; the approved history was.
+    marked = [_line(series, period, soonest, reconstructed=True)]
+    with pytest.raises(FixtureRefused, match="known before EIA"):
+        _check(marked, now)
+    _check(marked, now, approved=1)
+
+
+def test_a_trace_that_leaves_out_or_invents_a_period_is_refused() -> None:
+    at = "2026-10-08T00:00:00-04:00"
+    both = [_line(LA, "2026-09-28", at), _line(LA, "2026-10-05", at)]
+    with pytest.raises(FixtureRefused, match="lacks 1 period.*2026-10-05"):
+        _check(both[:1], both)
+    with pytest.raises(FixtureRefused, match="otherwise.*2026-10-05"):
+        _check(both, both[:1])
+    # The last week's own newest periods may wait for the week's capture.
+    _check(both, [*both, _line(LA, "2026-10-12", at)])
+
+
+def test_an_episode_that_shows_the_answers_own_release_is_refused() -> None:
+    def episode(as_of: str, *readings: dict[str, Any]) -> dict[str, str]:
+        return {"private/backtests/2026-10-12_fixture.json": json.dumps(
+            {"args": [{"as_of": as_of, "readings": list(readings), "absent": []}]})}
+
+    at = "2026-10-13T12:00:00-04:00"
+    rd.check_no_answer_shown(episode(at, _line(LA, "2026-10-05", at),
+                                     _line(SPOT, "2026-10-12", at)), CA)
+    with pytest.raises(FixtureRefused, match="release that answers it"):
+        rd.check_no_answer_shown(episode(at, _line(LA, "2026-10-12", at)), CA)
+    with pytest.raises(FixtureRefused, match="after its answer was due"):
+        rd.check_no_answer_shown(episode("2026-10-15T12:00:00-04:00"), CA)
+
+
+def test_a_true_is_no_schema_and_a_link_is_no_destination(
+        world: World, tmp_path: pathlib.Path) -> None:
+    statement, files = world.redraft()
+    body = json.loads(_sign(statement.text()))
+    _refused(world, _public(files), json.dumps({**body, "schema": True}), "not a schema-1")
+    public = {**_public(files), "private.json": files["private.json"].replace(
+        '"schema": 1', '"schema": true')}
+    _refused(world, public, _signed_for(statement, public), "not an index")
+    calendar = json.loads(files["release_calendar.json"])
+    for bad in ({**calendar, "schema": 2}, {**calendar, "checked_by": " "}):
+        public = {**_public(files), "release_calendar.json": json.dumps(bad)}
+        _refused(world, public, _signed_for(statement, public), "calendar is unchecked")
+    # Refused before the attestation is written, not after.
+    elsewhere = tmp_path / "elsewhere.json"
+    (world.home / "training.json").rename(elsewhere)
+    (world.home / "training.json").symlink_to(elsewhere)
+    with pytest.raises((ValueError, OSError)):
+        contract_author.promote_attested(_public(files), _sign(statement.text()),
+                                         specs_dir=world.specs)
+    assert not (world.specs / fa.ATTESTATIONS_DIR).exists()
 
 
 def test_a_series_the_approved_fixture_does_not_show_is_refused(
@@ -444,6 +559,14 @@ def test_the_adoption_script_fetches_only_the_public_files_and_audits(
 # --- the signer -------------------------------------------------------------------------
 
 
+def _told(step: str, command: str = "c-x", *, by_tag: bool = False, box: str = "i-0",
+          document: str = "sis-first-run-box-step") -> dict[str, Any]:
+    """One command as ssm:ListCommands gives it. Sent by tag, it names no instance."""
+    return {"CommandId": command, "DocumentName": document, "Parameters": {"Step": [step]},
+            "InstanceIds": [] if by_tag else [box],
+            "Targets": [{"Key": "tag:Name", "Values": ["sis-first-run"]}] if by_tag else []}
+
+
 class _AWS:
     """EC2, SSM and KMS as attest_fixture.py sees them."""
 
@@ -451,9 +574,17 @@ class _AWS:
         InvocationDoesNotExist = KeyError
 
     def __init__(self, output: str, *, status: str = "Success", boxes: int = 1,
-                 told: tuple[str, ...] = ("boot",), started_meanwhile: bool = False) -> None:
-        self.output, self.status, self.boxes = output, status, boxes
-        self.told, self.meanwhile = list(told), started_meanwhile
+                 told: tuple[dict[str, Any], ...] = (), ran: tuple[str, ...] = (),
+                 meanwhile: dict[str, Any] | None = None, errors: str = "",
+                 age_h: float = 0.5, restarted_h: float | None = None) -> None:
+        self.output, self.status, self.boxes, self.errors = output, status, boxes, errors
+        self.told = [_told("boot", "c-boot"), *told]
+        self.ran, self.meanwhile = ["c-boot", *ran], meanwhile
+        now = datetime.datetime.now(datetime.UTC)
+        launched = now - datetime.timedelta(hours=age_h)
+        started = launched if restarted_h is None else now - datetime.timedelta(hours=restarted_h)
+        self.box = {"LaunchTime": started,
+                    "BlockDeviceMappings": [{"Ebs": {"AttachTime": launched}}]}
         self.signed: list[bytes] = []
         self.sent: list[dict[str, Any]] = []
 
@@ -464,25 +595,39 @@ class _AWS:
         asked = {f["Name"]: f["Values"] for f in Filters}
         assert asked["tag:sis:run-id"] == [RUN]
         assert asked["tag:sis:created-by"] == ["scheduled-run"]
-        return {"Reservations": [{"Instances": [{"InstanceId": f"i-{n}"}
+        return {"Reservations": [{"Instances": [{**self.box, "InstanceId": f"i-{n}"}
                                                 for n in range(self.boxes)]}]}
 
-    def list_commands(self, **asked: Any) -> dict[str, Any]:
-        assert asked["InstanceId"] == "i-0"
-        page = int(asked.get("NextToken") or 0)   # one command a page
-        found = [{"DocumentName": "sis-first-run-box-step", "Parameters": {"Step": [step]}}
-                 for step in self.told[page:page + 1]]
-        more = str(page + 1) if page + 1 < len(self.told) else None
-        return {"Commands": found, **({"NextToken": more} if more else {})}
+    def _page(self, key: str, found: list[dict[str, Any]], token: Any) -> dict[str, Any]:
+        at = int(token or 0)   # one entry a page
+        more = {"NextToken": str(at + 1)} if at + 1 < len(found) else {}
+        return {key: found[at:at + 1], **more}
+
+    def list_commands(self, *, Filters: list[dict[str, str]], MaxResults: int,  # noqa: N803
+                      NextToken: str | None = None) -> dict[str, Any]:  # noqa: N803
+        [since] = Filters   # lower case, unlike EC2's
+        assert since["key"] == "InvokedAfter"
+        launched = self.box["BlockDeviceMappings"][0]["Ebs"]["AttachTime"]
+        assert datetime.datetime.fromisoformat(since["value"]) < launched
+        return self._page("Commands", self.told, NextToken)
+
+    def list_command_invocations(self, *, InstanceId: str, MaxResults: int,  # noqa: N803
+                                 NextToken: str | None = None) -> dict[str, Any]:  # noqa: N803
+        assert InstanceId == "i-0"
+        return self._page("CommandInvocations",
+                          [{"CommandId": c} for c in self.ran], NextToken)
 
     def send_command(self, **kw: Any) -> dict[str, Any]:
         self.sent.append(kw)
+        self.told.append(_told("redraft", "c"))
+        self.ran.append("c")
         if self.meanwhile:
-            self.told.append("start")
+            self.told.append(self.meanwhile)
         return {"Command": {"CommandId": "c"}}
 
     def get_command_invocation(self, **_: Any) -> dict[str, Any]:
-        return {"Status": self.status, "StandardOutputContent": self.output}
+        return {"Status": self.status, "StandardOutputContent": self.output,
+                "StandardErrorContent": self.errors}
 
     def sign(self, **kw: Any) -> dict[str, Any]:
         assert kw["MessageType"] == "RAW" and kw["SigningAlgorithm"] == "ECDSA_SHA_256"
@@ -516,8 +661,17 @@ def test_what_the_signer_signs_is_what_the_promotion_takes(
 
 
 @pytest.mark.parametrize("aws, why", [
-    ({"told": ("boot", "tail", "start")}, "already told to start"),
-    ({"started_meanwhile": True}, "already told to start"),
+    ({"told": (_told("start"),)}, "told more than to boot"),
+    ({"told": (_told("tail"),)}, "told more than to boot"),
+    ({"told": (_told("start", by_tag=True),)}, "told more than to boot"),
+    ({"told": (_told("boot", document="AWS-RunShellScript"),)}, "told more than to boot"),
+    ({"told": (_told("redraft"),)}, "told more than to boot"),   # another re-draft at once
+    ({"meanwhile": _told("start")}, "told more than to boot"),
+    ({"meanwhile": _told("start", by_tag=True)}, "told more than to boot"),
+    ({"ran": ("c-old",)}, "ran more than its boot step"),   # sent before the list starts
+    ({"age_h": 3}, "older than 2 hours"),
+    ({"age_h": 24 * 40, "restarted_h": 0.1}, "stopped and started"),
+    ({"age_h": 1, "restarted_h": 0.1}, "stopped and started"),
     ({"boxes": 0}, "0 running boxes"), ({"boxes": 2}, "2 running boxes")])
 def test_a_box_whose_loop_may_have_run_is_never_signed_for(
         world: World, monkeypatch: pytest.MonkeyPatch, aws: dict[str, Any], why: str) -> None:
@@ -526,6 +680,34 @@ def test_a_box_whose_loop_may_have_run_is_never_signed_for(
     with pytest.raises(RuntimeError, match=why):
         _attest(fake, monkeypatch)
     assert fake.signed == []
+
+
+def test_another_boxs_commands_do_not_stop_the_signer(
+        world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    statement, _ = world.redraft()
+    aws = _AWS(_said(statement), told=(_told("start", box="i-9"),))
+    assert _attest(aws, monkeypatch)["Attestation"] != "none"
+
+
+def test_the_attester_may_make_the_signers_calls() -> None:
+    for call in ("ListCommands", "ListCommandInvocations", "GetCommandInvocation"):
+        assert f'"ssm:{call}"' in (INFRA / "fixture_signer.tf").read_text()
+
+
+def test_the_signer_says_why_a_step_failed_before_its_script(
+        world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    aws = _AWS("", status="Failed", errors="mktemp: No space\n left on device\n")
+    assert _attest(aws, monkeypatch)["Outcome"] == (
+        "refused the redraft step ended Failed: mktemp: No space left on device")
+
+
+def test_the_signer_takes_no_name_with_a_line_break(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "boto3", aws := _AWS(""))
+    for fixture, run in ((NAME + "\n", RUN), (NAME, RUN + "\n")):
+        with pytest.raises(RuntimeError, match="not a fixture's name"):
+            signer.attest({"Fixture": fixture, "RunId": run, "Name": "sis-first-run",
+                           "StepDocument": "sis-first-run-box-step", "KeyId": "k"}, None)
+    assert aws.sent == []
 
 
 def test_a_draft_that_is_not_due_or_failed_is_not_signed(
@@ -643,7 +825,15 @@ def test_a_draft_the_box_did_not_finish_is_never_stated(
 def test_the_redraft_step_refuses_once_a_loop_was_started() -> None:
     commands = sr.redraft_commands(NAME, RUN)
     assert sr.RUNNER_PATH in commands[1] and "exit 3" in commands[1]
-    for bad in ("x; id", "../x", "X"):
+    # ubuntu, and so the loop, can remove the runner script; the mark is root's.
+    assert f"[ -e {sr.STARTED_MARK} ]" in commands[1]
+    start = sr.start_commands(sr.RunConfig(contract=NAME, run_id=RUN, budget_usd=1.0))
+    [mark] = [n for n, line in enumerate(start) if line.endswith(sr.STARTED_MARK)]
+    assert "-m 600 -o root" in start[mark]
+    assert mark < next(n for n, line in enumerate(start) if "tmux new-session" in line)
+    with pytest.raises(ValueError, match="run id"):
+        sr.redraft_commands(NAME, RUN + "\n")
+    for bad in ("x; id", "../x", "X", NAME + "\n"):
         with pytest.raises(ValueError, match="contract name"):
             sr.redraft_commands(bad, RUN)
 
@@ -687,4 +877,19 @@ def test_the_run_keeps_the_attestation_and_never_fails_for_one(tmp_path: pathlib
     assert "failed (Failed): why" in ask(_Automation("Failed"))
     assert "did not finish" in ask(_Automation("InProgress"))
     assert "failed: AttributeError" in ask(object())
+
+    class Flaky(_Automation):
+        left = 0
+
+        def get_automation_execution(self, **kw: Any) -> dict[str, Any]:
+            self.left -= 1
+            if self.left >= 0:
+                raise OSError("connection reset")
+            return super().get_automation_execution(**kw)
+
+    flaky = Flaky(attestation="none", outcome="not-due 3 of 13")
+    flaky.left = sr.POLL_RETRIES - 1   # the box may still be drafting: ask again
+    assert "not-due 3 of 13" in ask(flaky)
+    flaky.left = sr.POLL_RETRIES
+    assert "connection reset" in ask(flaky)
     assert len(list((tmp_path / "kept").iterdir())) == 1

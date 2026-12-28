@@ -11,8 +11,8 @@ Usage:
 
 ``--trace`` is the exams' trace, which holds a licensed series: keep it out of
 git. The stocks and supply traces are read from beside it if they are there.
-Exits 1, writing nothing, if a trace is refused or holds fewer captures than
-the page already shows.
+Exits 1, writing nothing, if a trace is refused, or if the traces hold fewer
+captures, or fewer watched values of any feed, than the page already shows.
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ import datetime
 import json
 import pathlib
 import sys
+from typing import Any
 
 # Allow running as a plain script: put the repo root (parent of scripts/) on the path.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
@@ -41,10 +42,25 @@ DEFAULT_OUT = pathlib.Path(__file__).resolve().parent.parent / "site" / "data" /
 BESIDE = ((EIA_STOCKS_TRACE.name, EIA_STOCK_RULES), (EIA_SUPPLY_TRACE.name, EIA_SUPPLY_RULES))
 
 
-def _captures_shown(held: pathlib.Path) -> int:
+def refuse_a_shorter_record(data: dict[str, Any], held: pathlib.Path) -> None:
+    """Refuse *data* if the page's file shows more than it does: a trace is older or missing."""
     if not held.exists():
-        return 0
-    return int(json.loads(held.read_text(encoding="utf-8"))["captures"]["count"])
+        return
+    page = json.loads(held.read_text(encoding="utf-8"))
+    count, shown = data["captures"]["count"], page["captures"]["count"]
+    if count < shown:
+        raise ExportRefused(f"{count} capture(s), fewer than the {shown} already shown: "
+                            "this is an older trace")
+
+    def watched(view: dict[str, Any]) -> dict[str, int]:
+        return {feed["name"]: (feed["seen"] or {"values": 0})["values"] for feed in view["feeds"]}
+
+    now = watched(data)
+    fewer = [f"{name} ({now[name]} of {before})" for name, before in watched(page).items()
+             if name in now and now[name] < before]
+    if fewer:
+        raise ExportRefused(f"fewer watched values than the page shows: {', '.join(fewer)}. Put "
+                            f"{', '.join(name for name, _ in BESIDE)} beside the trace")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -59,10 +75,7 @@ def main(argv: list[str] | None = None) -> int:
         beside = [first_seen(sensor_trace.load(args.trace.with_name(name)), rules)
                   for name, rules in BESIDE]
         data = sensors_view(eia, beside, generated_at=now.isoformat(timespec="seconds"))
-        shown = _captures_shown(args.out)
-        if data["captures"]["count"] < shown:
-            raise ExportRefused(f"{data['captures']['count']} capture(s), fewer than the "
-                                f"{shown} already shown: this is an older trace")
+        refuse_a_shorter_record(data, args.out)
     except (ExportRefused, sensor_trace.TraceRefused) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1

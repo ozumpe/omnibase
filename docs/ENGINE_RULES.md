@@ -839,11 +839,14 @@ touch the code a rule is about. History (what changed when) belongs in
   takes a rotation (the approved fixture's question and series over newer
   weeks) without a review. The weekly AWS box drafts it before its loop starts
   (`scripts/redraft_fixture.py`), and refuses unless the trace still starts with
-  the approved fixture's lines, those rebuild the committed `private.json` byte
-  for byte, and EIA's file, downloaded again, agrees with every value the new
-  weeks show. An SSM document signs the digests (`infra/aws/attest_fixture.py`)
-  with a KMS key that only its own role may use, and only for a box never told to
-  start its loop, so the loop has no path to a signature. `sis/fixture_attestation.py`
+  the approved fixture's lines and those rebuild the committed `private.json` byte
+  for byte. The lines after them are not trusted, since the loop's role can write
+  the bucket: EIA's file, downloaded again, must give every value they add to the
+  new weeks or the training split, none dated before EIA can have released it, and
+  no week may show a price from the release that answers it. An SSM document signs
+  the digests (`infra/aws/attest_fixture.py`) with a KMS key that only its own role
+  may use, and only for a box at most two hours old, never stopped, and told
+  nothing but its boot step, so the loop has no path to a signature. `sis/fixture_attestation.py`
   checks the signature against `specs/fixture_signer.pem` and checks again what
   `specs/` can show: the same series, target and training start, every week newer
   than the old set, enough weeks, no other file. A brand-new fixture, a new

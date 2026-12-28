@@ -192,6 +192,10 @@ main { max-width: 80rem; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1
 #supply-map text { fill: #fff; font: 600 17px "JetBrains Mono", ui-monospace, monospace; text-anchor: middle; paint-order: stroke; stroke: #020617; stroke-width: 4px; pointer-events: none; }
 #supply-map .region-name { font: 600 16px Inter, system-ui, sans-serif; fill: var(--muted); }
 .balance-table .bar-cell { width: 34%; vertical-align: middle; }
+/* Two tables under each other, so their bars share one scale. */
+.supply-grid .balance-table { table-layout: fixed; }
+.supply-grid .balance-table thead .keep { width: 34%; }
+.supply-grid .balance-table thead .num { width: 15%; }
 .balance-table .bar-cell i { display: block; height: .7rem; border-radius: 0 3px 3px 0; background: var(--sky); }
 .balance-table .bar-cell i.out { background: var(--indigo); }
 .balance-table .total th[scope="row"], .balance-table .total td { color: #fff; font-weight: 650; border-bottom: 0; }

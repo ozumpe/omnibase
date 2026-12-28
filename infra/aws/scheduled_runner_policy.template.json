@@ -45,7 +45,10 @@
       "Effect": "Allow",
       "Action": ["ec2:StartInstances", "ec2:StopInstances"],
       "Resource": "arn:aws:ec2:us-east-1:${account_id}:instance/*",
-      "Condition": {"StringEquals": {"aws:ResourceTag/Name": "sis-first-run"}}
+      "Condition": {
+        "StringEquals": {"aws:ResourceTag/Name": "sis-first-run"},
+        "StringNotEquals": {"aws:ResourceTag/sis:created-by": "scheduled-run"}
+      }
     },
     {
       "Sid": "TerminateOnlyAScheduledRunsBox",

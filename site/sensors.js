@@ -29,7 +29,8 @@
 
   function drawLag(feeds) {
     const shown = feeds.filter((f) => f.assumed);
-    const end = 10 * Math.ceil(Math.max(...shown.map((f) => Math.max(f.assumed[1], f.seen ? f.seen.max : 0))) / 10);
+    const most = Math.max(...shown.map((f) => Math.max(f.assumed[1], f.seen ? f.seen.max : 0)));
+    const step = most > 40 ? 20 : 10, end = step * Math.ceil(most / step);
     const chart = el("lag-chart");
     chart.replaceChildren();
     for (const f of shown) {
@@ -47,7 +48,7 @@
       chart.append(line);
     }
     const axis = node("div", { class: "lag-track lag-axis", "aria-hidden": "true" });
-    for (let d = 0; d <= end; d += end > 40 ? 20 : 10) {
+    for (let d = 0; d <= end; d += step) {
       const tick = node("span", {}, String(d));
       tick.style.left = `${(100 * d) / end}%`;
       axis.append(tick);

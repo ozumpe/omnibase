@@ -69,9 +69,13 @@ DEFAULT_NAME = "sis-first-run"  # infra/aws variables.tf name_prefix, the instan
 DEFAULT_SECRET_ID = "sis/first-run/credentials"  # infra/aws variables.tf secret_name
 TMUX_SESSION = "sis"
 RUNNER_PATH = "/home/ubuntu/sis-scheduled-run.sh"
+# Root's own note that a loop was started here: ubuntu, and so the loop, can't
+# remove it. A box that has it never re-drafts a fixture (OMNI-215).
+STARTED_MARK = "/var/lib/sis-loop-started"
 LOG_PATH = "/home/ubuntu/omnibase/runtime/loop.log"
 
-# Every value that reaches a shell line is checked against one of these first.
+# Every value that reaches a shell line is checked against one of these first,
+# with fullmatch: `$` alone also takes a line break after the last character.
 _CONTRACT = re.compile(r"^[a-z_][a-z0-9_]{0,63}$")
 _RUN_ID = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
 _SECRET_ID = re.compile(r"^[A-Za-z0-9/_+=.@-]{1,512}$")
@@ -155,11 +159,11 @@ class RunConfig:
         return tuple(dict.fromkeys(roles))
 
     def __post_init__(self) -> None:
-        if not _CONTRACT.match(self.contract):
+        if not _CONTRACT.fullmatch(self.contract):
             raise ValueError(f"contract {self.contract!r} is not a contract name")
-        if not _RUN_ID.match(self.run_id):
+        if not _RUN_ID.fullmatch(self.run_id):
             raise ValueError(f"run id {self.run_id!r} is not YYYYMMDDTHHMMSSZ")
-        if not _SECRET_ID.match(self.secret_id):
+        if not _SECRET_ID.fullmatch(self.secret_id):
             raise ValueError(f"secret id {self.secret_id!r} is not a Secrets Manager name")
         if not 5 <= self.discovery_minutes <= 120:
             raise ValueError("discovery_minutes must be between 5 and 120")
@@ -180,7 +184,7 @@ class RunConfig:
                                  f"{', '.join(sorted(LLM_KEY_ENV))}")
         for role, model in (("proposer", self.proposer_model),
                             ("reviewer", self.reviewer_model)):
-            if model is not None and not _MODEL.match(model):
+            if model is not None and not _MODEL.fullmatch(model):
                 raise ValueError(f"{role} model {model!r} is not a model id")
 
 
@@ -220,7 +224,7 @@ def private_fixture_lines(contract: str, end: str) -> str:
     private index does nothing here. A contract judged on another's weeks
     (:data:`PRIVATE_SPEC`) fetches that one's.
     """
-    if not _CONTRACT.match(contract):
+    if not _CONTRACT.fullmatch(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
     spec = f"specs/{PRIVATE_SPEC.get(contract, contract)}"
     digests = ('.episodes[] | "\\(.fixture_sha256)  \\(.fixture)", '
@@ -447,9 +451,9 @@ def trace_lines(run_id: str, contract: str) -> str:
     OMNI-329) are kept in the same way, each seeded by the first run whose
     release captures it. A failure there pages and touches nothing else.
     """
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
-    if not _CONTRACT.match(contract):
+    if not _CONTRACT.fullmatch(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
     sides = "".join(_side_trace_functions(side, run_id) for side in SIDE_TRACES)
     fetch_sides = "".join(f"  fetch_{side.name}\n" for side in SIDE_TRACES)
@@ -650,9 +654,9 @@ def discovery_lines(contract: str, run_id: str,
     than a minute is skipped, so a slow server can't hold the run past its
     limit and cost it its exit marker.
     """
-    if not _CONTRACT.match(contract):
+    if not _CONTRACT.fullmatch(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
     fetch = "".join(f"""    mkdir -p {local}
     if ! aws s3 sync "s3://$ARTIFACTS_BUCKET/{prefix}/" {local}/ --only-show-errors \\
@@ -835,6 +839,7 @@ def start_commands(cfg: RunConfig) -> list[str]:
         "echo 'SIS_REFUSED: a loop is already running'; pgrep -af 'main.py'; exit 3; fi",
         f"if sudo -iu ubuntu tmux has-session -t {TMUX_SESSION} 2>/dev/null; then "
         f"echo 'SIS_REFUSED: tmux session {TMUX_SESSION} exists'; exit 3; fi",
+        f"install -m 600 -o root -g root /dev/null {STARTED_MARK}",
         f"cat > {RUNNER_PATH} <<'SIS_RUNNER_EOF'\n{script}SIS_RUNNER_EOF",
         f"chown ubuntu:ubuntu {RUNNER_PATH} && chmod 700 {RUNNER_PATH}",
         f"sudo -iu ubuntu tmux new-session -d -s {TMUX_SESSION} 'bash -l {RUNNER_PATH}'",
@@ -851,7 +856,7 @@ def tail_commands(run_id: str) -> list[str]:
     A tail alone dropped the marker once a run's log passed it, and the
     driver waited out its limit and grace for a loop that had stopped (M35).
     """
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
     kinds = [exit_marker(run_id), _STOPPED, _HOLDING, _SYNCED, _CRASHED]
     keys = "|".join(kinds)
@@ -891,9 +896,6 @@ def interrupt_commands() -> list[str]:
         f"sudo -iu ubuntu tmux send-keys -t {TMUX_SESSION} q 2>/dev/null || true",
         f"sudo -iu ubuntu tmux send-keys -t {TMUX_SESSION} C-c 2>/dev/null || true",
     ]
-
-
-REDRAFT_PATH = "/home/ubuntu/sis-redraft.sh"
 
 
 def redraft_script(fixture: str, run_id: str) -> str:
@@ -936,18 +938,21 @@ echo "SIS_STATEMENT $(cat "$work/out/statement.json")"
 
 def redraft_commands(fixture: str, run_id: str) -> list[str]:
     """Shell lines (run as root) of the redraft step. Refuses once a loop is there."""
-    if not _CONTRACT.match(fixture):
+    if not _CONTRACT.fullmatch(fixture):
         raise ValueError(f"fixture {fixture!r} is not a contract name")
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
     return [
         "set -eu",
-        f"if [ -e {RUNNER_PATH} ] || pgrep -f 'python.*main.py' >/dev/null; then "
+        f"if [ -e {STARTED_MARK} ] || [ -e {RUNNER_PATH} ] || "
+        "pgrep -f 'python.*main.py' >/dev/null; then "
         "echo 'SIS_REDRAFT refused a loop was started on this box'; exit 3; fi",
-        f"cat > {REDRAFT_PATH} <<'SIS_REDRAFT_EOF'\n{redraft_script(fixture, run_id)}"
+        # Root's own new file, which ubuntu may read and not change.
+        "script=$(mktemp /tmp/sis-redraft.XXXXXXXX)",
+        f"cat > \"$script\" <<'SIS_REDRAFT_EOF'\n{redraft_script(fixture, run_id)}"
         "SIS_REDRAFT_EOF",
-        f"chown ubuntu:ubuntu {REDRAFT_PATH} && chmod 700 {REDRAFT_PATH}",
-        f"exec sudo -iu ubuntu bash -l {REDRAFT_PATH}",
+        'chmod 644 "$script"',
+        'exec sudo -iu ubuntu bash -l "$script"',
     ]
 
 
@@ -1326,12 +1331,19 @@ def ask_for_redraft(box: Box, fixture: str, run_id: str, directory: pathlib.Path
         execution = str(box.ssm.start_automation_execution(
             DocumentName=attest_document(box.name), DocumentVersion=DEFAULT_VERSION,
             Parameters={"Fixture": [fixture], "RunId": [run_id]})["AutomationExecutionId"])
-        waited = 0.0
+        waited, failures = 0.0, 0
         while waited < ATTEST_S + 60:
             box.sleep(every_s)
             waited += every_s
-            now = box.ssm.get_automation_execution(
-                AutomationExecutionId=execution)["AutomationExecution"]
+            try:
+                now = box.ssm.get_automation_execution(
+                    AutomationExecutionId=execution)["AutomationExecution"]
+            except Exception:  # noqa: BLE001 - the box may still be drafting: ask again
+                failures += 1
+                if failures >= POLL_RETRIES:
+                    raise
+                continue
+            failures = 0
             status = str(now["AutomationExecutionStatus"])
             if status == "Success":
                 break
@@ -1377,7 +1389,7 @@ def default_repo_ref(variables: pathlib.Path = _VARIABLES) -> str:
     block = variables.read_text(encoding="utf-8").partition('variable "repo_ref"')[2]
     block = block.partition("\n}\n")[0]   # never a later variable's default
     found = re.search(r'^  default\s*=\s*"([^"]+)"$', block, re.M)
-    if found is None or not _RELEASE_TAG.match(found.group(1)):
+    if found is None or not _RELEASE_TAG.fullmatch(found.group(1)):
         raise RuntimeError(f"{variables} has no release tag as repo_ref's default")
     return found.group(1)
 
@@ -1437,9 +1449,9 @@ class LaunchedBox:
     SCRIPT_S = 300  # the launch step's timeoutSeconds (run_documents.tf)
 
     def __init__(self, run_id: str, repo_ref: str) -> None:
-        if not _RUN_ID.match(run_id):
+        if not _RUN_ID.fullmatch(run_id):
             raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
-        if not _RELEASE_TAG.match(repo_ref):
+        if not _RELEASE_TAG.fullmatch(repo_ref):
             raise Refused(f"repo ref {repo_ref!r} is not a release tag, and the launch "
                           "document builds a box from nothing else (OMNI-249); to run a "
                           "branch, build the box yourself (docs/AWS_RUN.md step 1)")
@@ -1802,7 +1814,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cfg.discovery and args.limit_minutes < cfg.discovery_minutes + 30:
             parser.error(f"--limit-minutes {args.limit_minutes:g} leaves the loop less than 30 "
                          f"minutes before --discovery-minutes {cfg.discovery_minutes}")
-        if args.redraft is not None and not _CONTRACT.match(args.redraft):
+        if args.redraft is not None and not _CONTRACT.fullmatch(args.redraft):
             parser.error(f"--redraft {args.redraft!r} is not a fixture's name")
         if args.redraft is not None and args.box != "ephemeral":
             parser.error("--redraft needs --box ephemeral: only a box that has never run a "

@@ -1016,6 +1016,11 @@ class EIASeries:
     # A series released once a week, whatever day its value describes: out on
     # the first such weekday (Monday 0) on or after period + ``release_days``.
     release_weekday: int | None = None
+    # The other bound, for a check that a time is possible at all (OMNI-215): no
+    # value is out before the start of this many days after its period, or of
+    # the first such weekday from then on. The period's own day by default.
+    soonest_days: int = 0
+    soonest_weekday: int | None = None
     # False for a series EIA licenses from a third party: it may be modelled,
     # and its raw values may not be redistributed (OMNI-163). A public fixture
     # never shows it.
@@ -1026,7 +1031,8 @@ def _weekly_stocks(low: float = 10_000.0, high: float = 60_000.0) -> EIASeries:
     # Weekly Petroleum Status Report: the week ending Friday, out on Wednesday
     # at 10:30 ET, or Thursday at noon in a holiday week. Taken as Thursday 5 p.m.
     return EIASeries(SeriesRule("Thousand Barrels", low, high,
-                                period=datetime.timedelta(days=7)), 6, datetime.time(17))
+                                period=datetime.timedelta(days=7)), 6, datetime.time(17),
+                     soonest_days=5)
 
 
 def _monthly(low: float, high: float) -> EIASeries:
@@ -1044,7 +1050,7 @@ def _weekly_utilisation() -> EIASeries:
     # stocks and the same release. A percentage of operable capacity; above 100
     # happens when capacity is restated late, so the range allows some room.
     return EIASeries(SeriesRule("Percent", 20.0, 115.0, period=datetime.timedelta(days=7)),
-                     6, datetime.time(17))
+                     6, datetime.time(17), soonest_days=5)
 
 
 def _weekly_retail() -> EIASeries:
@@ -1067,7 +1073,8 @@ def _daily_spot() -> EIASeries:
     # Thomson Reuters' data under licence to EIA ("Protected materials", checked
     # by Olaf on 2026-10-30): modelled here, never redistributed.
     return EIASeries(SeriesRule("Dollars per Gallon", 0.1, 15.0), 3, datetime.time(17),
-                     release_weekday=3, redistributable=False)
+                     release_weekday=3, soonest_days=1, soonest_weekday=2,
+                     redistributable=False)
 
 
 # EIA's own ids, as the bulk file writes them. A human adds a series here, with
@@ -1214,6 +1221,20 @@ def eia_published(series: str, period: datetime.datetime,
     if spec.release_weekday is not None:
         day += datetime.timedelta(days=(spec.release_weekday - day.weekday()) % 7)
     return datetime.datetime.combine(day, spec.release_at, tzinfo=EASTERN)
+
+
+def eia_soonest(series: str, period: datetime.datetime,
+                declared: Mapping[str, EIASeries] = EIA_SERIES) -> datetime.datetime:
+    """The earliest a value of *series* for *period* can have been out (:class:`EIASeries`).
+
+    A lower bound, where :func:`eia_published` is an upper one: a real capture
+    may see a Monday's spot price on the Wednesday, a day before the latter.
+    """
+    spec = declared[series]
+    day = period.astimezone(EASTERN).date() + datetime.timedelta(days=spec.soonest_days)
+    if spec.soonest_weekday is not None:
+        day += datetime.timedelta(days=(spec.soonest_weekday - day.weekday()) % 7)
+    return datetime.datetime.combine(day, datetime.time(), tzinfo=EASTERN)
 
 
 def eia_attribution(updated: Mapping[str, str | None], fetched_at: datetime.datetime) -> str:

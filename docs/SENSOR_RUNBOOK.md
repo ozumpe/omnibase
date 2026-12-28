@@ -105,8 +105,10 @@ series cover each level, and each series' unit and range. No value goes in.
   with the adapters. Describe a new series in `FEEDS` (`sis/site_export.py`).
 - Run it now and then for newer lags. The Pages workflow can't: its AWS role
   may not read a trace, because the EIA trace holds the licensed spot price.
-- For the bucket's trace, fetch it as above and pass `--trace`; it refuses a
-  trace with fewer captures than the page shows. Never commit the trace.
+- For the bucket's traces, fetch all three as above (`eia.jsonl`,
+  `eia_stocks.jsonl`, `eia_supply.jsonl`) into one folder and pass the first as
+  `--trace`. It refuses to write a page that shows fewer captures, or fewer
+  watched values of any feed, than the one there. Never commit a trace.
 
 ### Series captured
 
@@ -233,7 +235,11 @@ Then open a PR with `specs/`. CI checks the signature again, and you merge it. T
 box refuses, and says why, when:
 
 - there are too few fresh weeks (`not-due`): nothing to do;
-- EIA revised a value the new weeks show: the next run picks it up;
+- EIA revised a value the draft shows since the last capture: a later run sees it;
+- the trace holds, since the approved fixture, a value EIA's file no longer
+  gives, or one dated before EIA can have released it: rotate by hand as above.
+  An old vintage that EIA revised later is real history, but the box can't tell
+  it from an invented one;
 - the approved fixture no longer rebuilds, or the series differ: rotate by hand
   as above, and find out why first.
 

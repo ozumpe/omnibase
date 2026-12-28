@@ -68,7 +68,7 @@ import shutil
 import stat
 import sys
 import tempfile
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
@@ -626,6 +626,14 @@ def _write_contract(target: Path, content: dict[str, bytes], *, contract: str) -
     # and the private index goes last: a promotion cut short leaves the old
     # index, whose digests refuse the new files, and promoting again completes
     # it. The lineage goes first, so no cut hands judgements back (OMNI-325).
+    _check_destinations(target, content, contract=contract)
+    for relative in sorted(content, key=lambda r: (r == PRIVATE_INDEX, r != _LINEAGE, r)):
+        write_bytes_atomic(target / relative, content[relative])
+    _remove_superseded(target, set(content), contract=contract)
+
+
+def _check_destinations(target: Path, content: Iterable[str], *, contract: str) -> None:
+    """Refuse if writing *content* into *target* would go through a symlink."""
     for relative in content:
         destination = target / relative
         cur = target
@@ -635,9 +643,6 @@ def _write_contract(target: Path, content: dict[str, bytes], *, contract: str) -
                 raise ValueError(f"contract {contract!r}: destination {cur} is a symlink")
         if destination.is_symlink():
             raise ValueError(f"contract {contract!r}: destination {destination} is a symlink")
-    for relative in sorted(content, key=lambda r: (r == PRIVATE_INDEX, r != _LINEAGE, r)):
-        write_bytes_atomic(target / relative, content[relative])
-    _remove_superseded(target, set(content), contract=contract)
 
 
 def promote_attested(files: Mapping[str, str], attestation: str, *,
@@ -680,6 +685,7 @@ def promote_attested(files: Mapping[str, str], attestation: str, *,
     record = kept / f"{name}_{statement.first}.json"
     if kept.is_symlink() or record.is_symlink():
         raise ValueError(f"{record} is a symlink")
+    _check_destinations(target, files, contract=name)
     kept.mkdir(exist_ok=True)
     # First, so a promotion cut short leaves the evidence and an old index,
     # and running it again completes it.

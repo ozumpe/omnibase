@@ -22,7 +22,11 @@ release renames that heading to the new tag.
   through `sis/fixture_attestation.py` (new, FORBIDDEN), which refuses a new
   fixture, a new series or any other file. Needs the base stack applied, the new
   runner policy, and the public key in `specs/fixture_signer.pem`; without the key
-  every attestation is refused. A human still merges the PR.
+  every attestation is refused. A human still merges the PR. After review, before
+  the first use: the box checks every line the trace gained since the approval
+  against EIA's file and its release times, so a trace the loop edited is not
+  signed for; the signer allows only the boot step on a box under two hours old;
+  and the runner policy can no longer stop or start a scheduled run's own box.
 - OMNI-215: the wholesale fixture's recipe names its six series. It took every series the trace
   holds, so the next rotation would have added PADD 5 refinery utilisation, which
   the approved fixture does not show.

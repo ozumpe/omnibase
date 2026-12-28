@@ -1199,6 +1199,12 @@ def test_the_runner_policy_reaches_the_box_only_through_the_documents() -> None:
         for st in grants[action]:
             if "instance/*" in str(st["Resource"]):
                 assert "sis-first-run" in json.dumps(st["Condition"])   # only the tagged box
+    # A run's own box is never stopped and started again: it would outlive the 30
+    # days SSM remembers what it was told, which the signer asks (OMNI-215).
+    for action in ("ec2:StartInstances", "ec2:StopInstances"):
+        for st in grants[action]:
+            assert st["Condition"]["StringNotEquals"] == {
+                "aws:ResourceTag/sis:created-by": "scheduled-run"}
     [ends] = grants["ec2:TerminateInstances"]   # and never one a human built
     assert ends["Condition"]["StringEquals"]["aws:ResourceTag/sis:created-by"] == "scheduled-run"
 

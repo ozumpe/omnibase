@@ -66,9 +66,12 @@ resource "aws_iam_role_policy" "attester" {
     Version = "2012-10-17"
     Statement = [
       {
-        Sid      = "SeeTheBoxAndWhatItWasTold"
-        Effect   = "Allow"
-        Action   = ["ec2:DescribeInstances", "ssm:ListCommands", "ssm:GetCommandInvocation"]
+        Sid    = "SeeTheBoxAndWhatItWasTold"
+        Effect = "Allow"
+        Action = [
+          "ec2:DescribeInstances", "ssm:ListCommands", "ssm:ListCommandInvocations",
+          "ssm:GetCommandInvocation"
+        ]
         Resource = "*"
       },
       {

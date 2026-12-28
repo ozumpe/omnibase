@@ -182,6 +182,14 @@ def test_the_script_reads_the_traces_and_keeps_a_longer_record(
     data = json.loads(out.read_text(encoding="utf-8"))
     assert _feed(data, "stocks")["seen"]["median"] == 7.0
     held = out.read_bytes()
+    # The exams' trace alone would wipe the lag the stocks' trace showed.
+    (tmp_path / "eia_stocks.jsonl").rename(tmp_path / "away.jsonl")
+    capsys.readouterr()
+    assert export.main(args) == 1 and out.read_bytes() == held
+    assert "(0 of 1). Put eia_stocks.jsonl" in capsys.readouterr().err
+    (tmp_path / "away.jsonl").rename(tmp_path / "eia_stocks.jsonl")
+    assert export.main(args) == 0
+    held = out.read_bytes()
     write(trace, _capture([], datetime.datetime(2026, 12, 10, tzinfo=UTC), {_monday(7): VALUE}))
     capsys.readouterr()
     assert export.main(args) == 1 and out.read_bytes() == held

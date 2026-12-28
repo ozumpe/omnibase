@@ -5,15 +5,19 @@
 
 The box-step document's ``redraft`` step runs this before the box's loop
 starts. It drafts the same rotation ``build_fixture.py --rotate`` stages for a
-human, after three checks no reader of ``specs/`` can make for itself:
+human, after four checks no reader of ``specs/`` can make for itself:
 
 1. The trace's history is untouched: the lines the approved README names by
    their sha256 are still the trace's first lines, and rebuild the committed
    ``private.json`` byte for byte.
 2. The new weeks show the approved series and no other.
-3. EIA's own file, downloaded again now, agrees with every value the new weeks
-   show. One it has revised since the last capture stops the job; the week's
-   capture then records the revision, and the next run goes on from there.
+3. EIA's own file, downloaded again now, gives every value the trace added since
+   the approved fixture, in the new weeks and in the training split, and none is
+   dated before EIA can have released it. One EIA has revised since the last
+   capture stops the job until a capture records the revision; a superseded
+   vintage captured since the approval stops it until a human rotates by hand.
+4. No new week is asked about once its answer was due out, or shows a price from
+   the release that answers it.
 
 It writes the draft's files under ``DIR/files`` and the line to sign as
 ``DIR/statement.json``, and prints one of:
@@ -33,7 +37,6 @@ import argparse
 import datetime
 import json
 import pathlib
-import shutil
 import sys
 import tempfile
 from collections.abc import Callable, Mapping, Sequence
@@ -48,7 +51,16 @@ import build_fixture  # noqa: E402
 
 from sis import fixture_attestation as fa  # noqa: E402
 from sis import sensor_trace  # noqa: E402
-from sis.adapters_real import EIA_RULES, EIABulk, EIASensor, fetch_eia_bulk  # noqa: E402
+from sis.adapters_real import (  # noqa: E402
+    EASTERN,
+    EIA_RULES,
+    EIA_SERIES,
+    EIABulk,
+    EIASensor,
+    eia_published,
+    eia_soonest,
+    fetch_eia_bulk,
+)
 from sis.backtest import PRIVATE_INDEX, sha256_hex  # noqa: E402
 from sis.clock import parse_event_time  # noqa: E402
 from sis.fixture_builder import (  # noqa: E402
@@ -89,42 +101,115 @@ def check_reproduces(name: str, fixture: build_fixture.Fixture, history: Lines,
                              "trace it was built from")
 
 
-def changed_since(held: Lines, appended: Lines, question: Question) -> list[str]:
-    """What a fresh capture said differently about a period *question* can show. Pure.
+def fetched_now(fetch: Callable[[pathlib.Path], EIABulk]) -> tuple[Lines, str]:
+    """Every value EIA's file, downloaded now, gives, as trace lines, and its sha256."""
+    with tempfile.TemporaryDirectory(prefix="sis-redraft-") as scratch:
+        empty = pathlib.Path(scratch) / "eia.jsonl"
+        report = EIASensor(empty, fetch=fetch).capture()
+        lines = sensor_trace.load(empty)
+    if report.refused or report.missing:
+        raise FixtureRefused(f"EIA's file is not whole: {report.refused} value(s) refused, "
+                             f"{len(report.missing)} series missing")
+    [capture] = [line for line in lines if line["kind"] == "capture"]
+    return lines, str(capture["provenance"]["sha256"])
 
-    *appended* are the lines a capture of the publisher's file, taken now, adds
-    to *held*: new periods, which the draft does not show, and changed ones.
+
+def _date(line: Mapping[str, Any], key: str = "event_time") -> datetime.datetime:
+    return parse_event_time(str(line[key]), where=key)
+
+
+def _said(line: Mapping[str, Any]) -> tuple[str, object]:
+    return str(line["kind"]), line["value"] if line["kind"] == "reading" else line["marker"]
+
+
+def _named(periods: set[str]) -> str:
+    first = sorted(periods)
+    return f"{', '.join(first[:3])}{', …' if len(first) > 3 else ''}"
+
+
+def check_against_source(held: Lines, approved: int, now: Lines, question: Question,
+                         first: datetime.date) -> None:
+    """Refuse unless the trace says what EIA says, and said it no sooner than EIA did. Pure.
+
+    The first *approved* lines of *held* are the history a human approved. The
+    lines after them come from the bucket, which the loop's own role can write,
+    and the hash chain only shows that they agree with each other. So every one
+    in a period the draft can show, training split included (from *first*), must
+    - give the value EIA's file gives (*now*). A vintage EIA has since revised is
+      refused too: nothing here can tell it from an invented one;
+    - have been known no sooner than EIA can have released it
+      (:func:`sis.adapters_real.eia_soonest`), and not be marked reconstructed: a
+      series the trace already watched never is.
+    And the trace must hold, at EIA's present value, every period up to the last
+    question's own week.
     """
     shown = (question.inputs or frozenset()) | {question.target}
-    start = question.first - question.horizon - question.lookback
-    before = {(line["series"], line["event_time"]) for line in held if line["kind"] != "capture"}
-    return sorted({
-        f"{line['series']} {str(line['event_time'])[:10]}" for line in appended
-        if line["kind"] != "capture" and line["series"] in shown
-        and (line["series"], line["event_time"]) in before
-        and start <= parse_event_time(str(line["event_time"]), where="event_time").date()
-        <= question.last + datetime.timedelta(days=1)})
+    start = min(first, question.first - question.horizon - question.lookback)
+    end = question.last + datetime.timedelta(days=1)
 
+    def in_view(line: Mapping[str, Any]) -> bool:
+        return (line["kind"] != "capture" and line["series"] in shown
+                and start <= _date(line).astimezone(EASTERN).date() <= end)
 
-def compare_with_source(trace: pathlib.Path, held: Lines, question: Question,
-                        fetch: Callable[[pathlib.Path], EIABulk]) -> str:
-    """Refuse if EIA's file, fetched now, disagrees with the trace; return its sha256."""
-    with tempfile.TemporaryDirectory(prefix="sis-redraft-") as scratch:
-        copy = pathlib.Path(scratch) / "eia.jsonl"
-        shutil.copyfile(trace, copy)
-        report = EIASensor(copy, fetch=fetch).capture()
-        appended = sensor_trace.load(copy)[len(held):]
-    if report.refused or report.vanished or report.missing:
-        raise FixtureRefused(f"EIA's file is not whole: {report.refused} value(s) refused, "
-                             f"{report.vanished} vanished, {len(report.missing)} series missing")
-    changed = changed_since(held, appended, question)
-    if changed:
+    def name(line: Mapping[str, Any]) -> str:
+        return f"{line['series']} {str(line['event_time'])[:10]}"
+
+    source = {(line["series"], _date(line)): line for line in now if in_view(line)}
+    latest = {(line["series"], _date(line)): line for line in held if in_view(line)}
+    differs = {name(line) for key, line in latest.items()
+               if key not in source or _said(source[key]) != _said(line)}
+    if differs:
         raise FixtureRefused(
-            f"EIA now says otherwise than the trace for {len(changed)} period(s) the new weeks "
-            f"show ({', '.join(changed[:3])}{', …' if len(changed) > 3 else ''}); the next run "
-            "sees them once this week's capture has recorded them")
-    [capture] = [line for line in appended if line["kind"] == "capture"]
-    return str(capture["provenance"]["sha256"])
+            f"EIA now says otherwise than the trace for {len(differs)} period(s) the draft can "
+            f"show ({_named(differs)}); a later run sees them once a capture has recorded them")
+    asked = question.last - question.horizon
+    absent = {name(line) for key, line in source.items()
+              if key not in latest and _date(line).astimezone(EASTERN).date() <= asked}
+    if absent:
+        raise FixtureRefused(f"the trace lacks {len(absent)} period(s) EIA gives and the draft "
+                             f"can show ({_named(absent)})")
+    added = [line for line in held[approved:] if in_view(line)]
+    other = {name(line) for line in added
+             if _said(source[line["series"], _date(line)]) != _said(line)}
+    if other:
+        raise FixtureRefused(
+            f"since the approved fixture, the trace gave {len(other)} period(s) a value EIA's "
+            f"file does not hold now ({_named(other)}): revised since, or never EIA's. A human "
+            "looks at it and rotates by hand")
+    early = {name(line) for line in added if line["reconstructed"]
+             or _date(line, "known_at") < eia_soonest(str(line["series"]), _date(line))}
+    if early:
+        raise FixtureRefused(f"the trace says {len(early)} value(s) were known before EIA can "
+                             f"have released them ({_named(early)})")
+
+
+def check_no_answer_shown(files: Mapping[str, str], target: str) -> None:
+    """Refuse an episode asked once its answer was out, or showing the answer's own release. Pure.
+
+    The retail prices of a week come out together, so another city's price for
+    the week asked about all but gives California's. A trace whose captures are
+    whole never shows one; a trace that holds one series back would.
+    """
+    def release(series: str) -> tuple[object, ...]:
+        spec = EIA_SERIES[series]
+        return spec.release_days, spec.release_at, spec.release_weekday
+
+    for path, text in sorted(files.items()):
+        if not path.endswith("_fixture.json"):
+            continue
+        name = path.rsplit("/", 1)[-1].removesuffix("_fixture.json")
+        week = datetime.date.fromisoformat(name)
+        [state] = json.loads(text)["args"]
+        due = eia_published(target, datetime.datetime.combine(
+            week, datetime.time(), tzinfo=EASTERN))
+        if _date(state, "as_of") > due:
+            raise FixtureRefused(f"the question about {week} would be asked after its answer "
+                                 "was due out")
+        if any(release(str(r["series"])) == release(target)
+               and _date(r).astimezone(EASTERN).date() >= week
+               for r in [*state["readings"], *state["absent"]]):
+            raise FixtureRefused(f"the question about {week} would show a price from the "
+                                 "release that answers it")
 
 
 def redraft(name: str, trace: pathlib.Path, *, run_id: str, release: str,
@@ -148,11 +233,14 @@ def redraft(name: str, trace: pathlib.Path, *, run_id: str, release: str,
         raise FixtureRefused(f"no trace at {trace}")
     made = build_fixture.draft_rotation(
         name, lines, build_fixture.checked_calendar(calendar or fixture.calendar), fixture, weeks)
-    check_reproduces(name, fixture, approved_history(lines, readme),
+    history = approved_history(lines, readme)
+    check_reproduces(name, fixture, history,
                      ReleaseCalendar.parse((specs / "release_calendar.json")
                                            .read_text(encoding="utf-8")), weeks, committed)
-    source = compare_with_source(trace, lines, made.question, fetch)
     files = made.draft.files
+    check_no_answer_shown(files, made.question.target)
+    now, source = fetched_now(fetch)
+    check_against_source(lines, len(history), now, made.question, made.first)
     return fa.Statement(
         fixture=name, spec_ref=fixture.spec_ref, replaces=sha256_hex(committed),
         files={path: sha256_hex(files[path]) for path in sorted(fa.PUBLIC_FILES)},
