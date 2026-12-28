@@ -11,7 +11,7 @@ from typing import Any
 
 import pytest
 
-from sis import discovery, policy, scout, sensor_sources
+from sis import discovery, policy, scout, sensor_sources, sensor_trace
 from sis.adapters_real import HttpDataFetch
 from sis.backtest import TrainingSplit
 from sis.discovery import Entry
@@ -400,3 +400,93 @@ def test_a_source_with_licensed_series_is_private(tmp_path: pathlib.Path) -> Non
 
     summary = run(tmp_path, adapters={"example_index": Licensed()})
     assert summary.candidates and all(c.private for c in summary.candidates)
+
+
+# --- the direction in a real run (OMNI-369) --------------------------------------
+
+TARGET_RULES = SourceRules(source="test", series={
+    TARGET: SeriesRule(unit="USD", minimum=0.0, maximum=100.0)})
+
+
+class Directed(Adapter):
+    """Two series that follow the target in training, then part over the week forecast."""
+
+    rules = SourceRules(source="example_index", series={
+        name: SeriesRule(unit="index", minimum=0.0, maximum=1000.0)
+        for name in ("AGAINST", "WITH")})
+
+    def published(self, series: str, period: datetime.datetime) -> datetime.datetime:
+        return period + datetime.timedelta(days=2)
+
+
+def directed_pages() -> Fetcher:
+    def values(jump: float) -> list[tuple[str, float]]:
+        return [(week(i).isoformat(),
+                 500.0 + 20.0 * math.sin(i * 0.7) + (jump if i >= NEXT else 0.0))
+                for i in range(NEXT + 1)]
+
+    return Fetcher({LICENCE_URL: LICENCE_PAGE, DATA_URL: json.dumps(
+        {"AGAINST": values(-200.0), "WITH": values(200.0)})})
+
+
+def target_trace(tmp_path: pathlib.Path, *, move: float) -> pathlib.Path:
+    """The target's own captured trace: it moved by *move* over the week forecast."""
+    path = tmp_path / "target.jsonl"
+    fetched = [Fetched(series=TARGET, unit="USD",
+                       values=[(week(WEEK), 3.0), (week(NEXT), 3.0 + move)])]
+    sensor_trace.append(path, lambda prior: sensor_trace.capture_lines(
+        prior, fetched, TARGET_RULES, capture="t1", fetched_at=week(NEXT + 1),
+        published=lambda series, period: period + datetime.timedelta(days=1), provenance={}))
+    return path
+
+
+def run_directed(tmp_path: pathlib.Path, trace: pathlib.Path,
+                 rules: SourceRules = TARGET_RULES) -> scout.Summary:
+    return run(tmp_path, fetch=directed_pages(), adapters={"example_index": Directed()},
+               target_trace=trace, target_rules=rules)
+
+
+@pytest.mark.parametrize(("move", "first"), [(0.5, "WITH"), (-0.5, "AGAINST")])
+def test_a_run_scores_direction_from_the_targets_trace(tmp_path: pathlib.Path, move: float,
+                                                       first: str) -> None:
+    summary = run_directed(tmp_path, target_trace(tmp_path, move=move))
+    assert [(c.series == first, c.direction) for c in summary.candidates] == [(True, 1),
+                                                                             (False, -1)]
+    assert summary.candidates[0].score > summary.candidates[1].score
+    assert "direction unknown" not in scout.report(summary)
+
+
+def test_a_licensed_targets_move_is_never_shown(tmp_path: pathlib.Path) -> None:
+    """The sign of its move is derived from it, so the direction stays unknown."""
+    licensed = SourceRules(source="test", series=TARGET_RULES.series,
+                           licensed=frozenset({TARGET}))
+    summary = run_directed(tmp_path, target_trace(tmp_path, move=0.5), licensed)
+    assert len(summary.candidates) == 2 and all(c.direction == 0 for c in summary.candidates)
+    assert "direction unknown" in scout.report(summary) and "licensed" in scout.report(summary)
+
+
+def test_a_missing_or_broken_target_trace_says_the_direction_is_unknown(
+        tmp_path: pathlib.Path) -> None:
+    broken = tmp_path / "broken.jsonl"
+    broken.write_text("2.7182 is not json\n", encoding="utf-8")
+    for i, trace in enumerate((tmp_path / "nowhere.jsonl", broken)):
+        summary = run_directed(tmp_path / str(i), trace)
+        assert len(summary.candidates) == 2 and all(c.direction == 0 for c in summary.candidates)
+        assert "direction unknown" in scout.report(summary)
+        assert "2.7182" not in scout.report(summary)     # an error may quote a licensed value
+
+
+def test_the_command_reads_the_captured_eia_trace(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sis.adapters_real import EIA_RULES, EIA_TRACE
+
+    asked: dict[str, Any] = {}
+
+    def fake(contract: str, split: TrainingSplit, **kwargs: Any) -> scout.Summary:
+        asked.update(kwargs, target=split.target)
+        return scout.Summary()
+
+    monkeypatch.setattr(scout, "run", fake)
+    monkeypatch.setattr("sis.adapters_real.sns_pager", lambda: None)
+    assert scout.main(["run", "--contract", "ca_price_wholesale"]) == 0
+    assert asked["target_trace"] == EIA_TRACE and asked["target_rules"] is EIA_RULES
+    assert asked["target"] in EIA_RULES.series and asked["target"] not in EIA_RULES.licensed

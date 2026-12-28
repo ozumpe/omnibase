@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-369 (L106): the scout scores which way a series moved. It never read the
+  target's own move, so a series that moved the wrong way ranked as high as one
+  that explains the price, and could be staged first. The move now comes from the
+  captured EIA trace; when it cannot be known, the report says why. No source has
+  an adapter yet, so no ranking changes today.
 - OMNI-371 (L108): text signals and the scout find the text schema of the contract
   whose fixture a contract is judged on, so the weekly run's
   `ca_price_wholesale_dist` is no longer refused. No text source is approved yet.

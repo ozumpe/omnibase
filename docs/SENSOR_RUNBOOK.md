@@ -435,9 +435,12 @@ poetry run python -m sis.scout run --contract ca_price_wholesale
   **warns ahead** (it moved into the week, by values known then) or
   **explains after the fact** (it moved only over the week forecast). The
   two are listed apart; a late publication is never "warns ahead".
-- Score: moved, plus or minus half for direction (against the training
-  split's correlation with the target, when known), minus the share of
-  training weeks it moved alone. Ties break by name.
+- Score: moved, plus or minus half for direction (whether the move fits the
+  target's own move over the week forecast, by the training split's
+  correlation), minus the share of training weeks it moved alone. Ties break
+  by name. The target's move comes from `runtime/sensor_traces/eia.jsonl`;
+  when it is missing, unreadable or the target is licensed, the direction is
+  0 and the report says why.
 - Output: `runtime/discovery/candidates.jsonl` and a report of names, tags
   and scores, never a value. Fetches are capped by
   `discovery.scout_max_fetches` and `discovery.scout_max_fetches_per_source`.

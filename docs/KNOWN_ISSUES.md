@@ -85,6 +85,7 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-369] **L106** — the scout never scored direction, because no caller gave it the target's own moves, so a series that moved the wrong way ranked as high as one that explains the price, and each wrong try costs a held-out judgement; `sis.scout` now reads the target's move over the week forecast from its captured trace, and reports why when it cannot
 - [OMNI-371] **L108** — the text-signal step refused `ca_price_wholesale_dist`, the contract the weekly run names, and the scout ranked no text flags for it, because the schema was looked up by contract name alone; both now find the schema of the contract whose fixture it is judged on
 - [OMNI-368] **L105** — `build_fixture.py --rotate`, `--training` and a plain build left an adopted sensor column out of the new draft without saying so, so the merged model would have been judged without an input it reads; a draft that loses a series the promoted fixture shows is now refused by name unless `--drop-series` names it
 - [OMNI-366] **L104** — `test_a_dead_proposer_costs_its_own_reservation_only` failed when Ray reported the death later than the other candidate's 2 seconds, and a death noticed that late was recorded at its whole reservation with no reason; the tests now wait for the event, and the row names the failure
@@ -502,4 +503,5 @@ None open.
 [OMNI-365]: https://olafzumpe.atlassian.net/browse/OMNI-365
 [OMNI-366]: https://olafzumpe.atlassian.net/browse/OMNI-366
 [OMNI-368]: https://olafzumpe.atlassian.net/browse/OMNI-368
+[OMNI-369]: https://olafzumpe.atlassian.net/browse/OMNI-369
 [OMNI-371]: https://olafzumpe.atlassian.net/browse/OMNI-371
