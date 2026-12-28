@@ -356,16 +356,26 @@ def test_a_trace_that_leaves_out_or_invents_a_period_is_refused() -> None:
     _check(both, [*both, _line(LA, "2026-10-12", at)])
 
 
-def test_an_episode_that_shows_the_answers_own_release_is_refused() -> None:
+def test_an_episode_that_shows_what_came_out_with_its_answer_or_later_is_refused() -> None:
     def episode(as_of: str, *readings: dict[str, Any]) -> dict[str, str]:
         return {"private/backtests/2026-10-12_fixture.json": json.dumps(
             {"args": [{"as_of": as_of, "readings": list(readings), "absent": []}]})}
 
     at = "2026-10-13T12:00:00-04:00"
     rd.check_no_answer_shown(episode(at, _line(LA, "2026-10-05", at),
-                                     _line(SPOT, "2026-10-12", at)), CA)
-    with pytest.raises(FixtureRefused, match="release that answers it"):
-        rd.check_no_answer_shown(episode(at, _line(LA, "2026-10-12", at)), CA)
+                                     _line(STOCKS, "2026-10-02", at),
+                                     _line(SPOT, "2026-10-06", at)), CA)
+    # The same release, then the spot prices and the stocks released on the Wednesday
+    # after: a target dated late, but before its answer was due, would show them.
+    late = "2026-10-14T16:59:00-04:00"
+    for series, period in ((LA, "2026-10-12"), (SPOT, "2026-10-07"), (SPOT, "2026-10-13"),
+                           (STOCKS, "2026-10-09")):
+        gone = {**_line(series, period, late), "kind": "absent", "marker": "W"}
+        shown = episode(late, _line(series, period, late))
+        for files in (shown, {name: text.replace('"absent": []', f'"absent": [{json.dumps(gone)}]')
+                              for name, text in episode(late).items()}):
+            with pytest.raises(FixtureRefused, match="no sooner than its answer"):
+                rd.check_no_answer_shown(files, CA)
     with pytest.raises(FixtureRefused, match="after its answer was due"):
         rd.check_no_answer_shown(episode("2026-10-15T12:00:00-04:00"), CA)
 

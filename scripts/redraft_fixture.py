@@ -16,8 +16,8 @@ human, after four checks no reader of ``specs/`` can make for itself:
    dated before EIA can have released it. One EIA has revised since the last
    capture stops the job until a capture records the revision; a superseded
    vintage captured since the approval stops it until a human rotates by hand.
-4. No new week is asked about once its answer was due out, or shows a price from
-   the release that answers it.
+4. No new week is asked about once its answer was due out, or shows a value that
+   came out no sooner than its answer can have.
 
 It writes the draft's files under ``DIR/files`` and the line to sign as
 ``DIR/statement.json``, and prints one of:
@@ -54,7 +54,6 @@ from sis import sensor_trace  # noqa: E402
 from sis.adapters_real import (  # noqa: E402
     EASTERN,
     EIA_RULES,
-    EIA_SERIES,
     EIABulk,
     EIASensor,
     eia_published,
@@ -184,32 +183,28 @@ def check_against_source(held: Lines, approved: int, now: Lines, question: Quest
 
 
 def check_no_answer_shown(files: Mapping[str, str], target: str) -> None:
-    """Refuse an episode asked once its answer was out, or showing the answer's own release. Pure.
+    """Refuse an episode asked once its answer was out, or showing what came out no sooner. Pure.
 
     The retail prices of a week come out together, so another city's price for
-    the week asked about all but gives California's. A trace whose captures are
-    whole never shows one; a trace that holds one series back would.
+    the week asked about all but gives California's, and the spot prices and
+    stocks released that week tell of it too. A trace whose captures are whole
+    never shows one; a trace that dates the target late would.
     """
-    def release(series: str) -> tuple[object, ...]:
-        spec = EIA_SERIES[series]
-        return spec.release_days, spec.release_at, spec.release_weekday
-
     for path, text in sorted(files.items()):
         if not path.endswith("_fixture.json"):
             continue
         name = path.rsplit("/", 1)[-1].removesuffix("_fixture.json")
-        week = datetime.date.fromisoformat(name)
+        week = datetime.datetime.combine(datetime.date.fromisoformat(name), datetime.time(),
+                                         tzinfo=EASTERN)
         [state] = json.loads(text)["args"]
-        due = eia_published(target, datetime.datetime.combine(
-            week, datetime.time(), tzinfo=EASTERN))
-        if _date(state, "as_of") > due:
-            raise FixtureRefused(f"the question about {week} would be asked after its answer "
+        if _date(state, "as_of") > eia_published(target, week):
+            raise FixtureRefused(f"the question about {name} would be asked after its answer "
                                  "was due out")
-        if any(release(str(r["series"])) == release(target)
-               and _date(r).astimezone(EASTERN).date() >= week
+        soonest = eia_soonest(target, week)
+        if any(eia_soonest(str(r["series"]), _date(r)) >= soonest
                for r in [*state["readings"], *state["absent"]]):
-            raise FixtureRefused(f"the question about {week} would show a price from the "
-                                 "release that answers it")
+            raise FixtureRefused(f"the question about {name} would show a value that came out "
+                                 "no sooner than its answer can have")
 
 
 def redraft(name: str, trace: pathlib.Path, *, run_id: str, release: str,

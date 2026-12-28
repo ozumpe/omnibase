@@ -843,7 +843,7 @@ touch the code a rule is about. History (what changed when) belongs in
   for byte. The lines after them are not trusted, since the loop's role can write
   the bucket: EIA's file, downloaded again, must give every value they add to the
   new weeks or the training split, none dated before EIA can have released it, and
-  no week may show a price from the release that answers it. An SSM document signs
+  no week may show a value that came out no sooner than its answer can have. An SSM document signs
   the digests (`infra/aws/attest_fixture.py`) with a KMS key that only its own role
   may use, and only for a box at most two hours old, never stopped, and told
   nothing but its boot step, so the loop has no path to a signature. `sis/fixture_attestation.py`
