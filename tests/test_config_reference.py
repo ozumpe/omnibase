@@ -39,7 +39,7 @@ _CODE = ("sis", "scripts", "infra")
 # Not settings: markers in the scheduled runner's output, and a variable
 # sis/clock.py explains it does not have.
 _NOT_SETTINGS = {"SIS_BOOT", "SIS_REFUSED", "SIS_STARTED", "SIS_TAIL", "SIS_RUNNER_EOF",
-                 "SIS_CLOCK"}
+                 "SIS_REDRAFT", "SIS_REDRAFT_EOF", "SIS_STATEMENT", "SIS_CLOCK"}
 _VARIABLE = re.compile(r"\b(SIS_[A-Z][A-Z0-9_]*[A-Z0-9]|[A-Z]+_API_KEY)\b")
 
 

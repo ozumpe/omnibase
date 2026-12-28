@@ -13,6 +13,39 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-215: the weekly AWS box can re-draft an approved fixture and have it signed,
+  so a rotation needs no review by hand (`aws_scheduled_run.py run --redraft`,
+  off by default). It drafts before the loop starts, checks the approved fixture
+  still rebuilds byte for byte and that EIA's file agrees, and an SSM document
+  signs with a KMS key neither the box nor the run's keys can use
+  (`infra/aws/fixture_signer.tf`). `scripts/adopt_fixture.py` promotes it
+  through `sis/fixture_attestation.py` (new, FORBIDDEN), which refuses a new
+  fixture, a new series or any other file. Needs the base stack applied, the new
+  runner policy, and the public key in `specs/fixture_signer.pem`; without the key
+  every attestation is refused. A human still merges the PR. After review, before
+  the first use: the box checks every line the trace gained since the approval
+  against EIA's file and its release times, so a trace the loop edited is not
+  signed for; the signer allows only the boot step on a box under two hours old;
+  and the runner policy can no longer stop or start a scheduled run's own box.
+- OMNI-215: the wholesale fixture's recipe names its six series. It took every series the trace
+  holds, so the next rotation would have added PADD 5 refinery utilisation, which
+  the approved fixture does not show.
+- OMNI-332: the landing page has a fourth tab, "Sensors & Lag": how old each
+  kind of figure is when we first see it, beside the release date a backfill
+  assumes; how many series we hold for each level from nation to city; and
+  every series with its report, unit and accepted range
+  (`scripts/export_sensors.py`, `site/data/sensors.json`). Lags come from the
+  trace's two times, and no value reaches the file. The licensed spot price is
+  one line without its id. The file is rebuilt by hand from a trace: the Pages
+  workflow may not read one.
+- OMNI-329: monthly movements of crude and products between the five PADDs and
+  the U.S. supply balance (26 public EIA series, `EIA_SUPPLY_SERIES`, from the
+  Petroleum Supply Monthly). The weekly capture takes them from the same
+  download into their own trace, `eia_supply.jsonl`, kept in the bucket like the
+  stocks'; no model or exam reads it. A month is dated at its last day and taken
+  as known 65 days later. The landing page's map tab has a "Where the oil moves"
+  card with flow arrows and the balance (`scripts/export_supply.py`,
+  `site/data/supply.json`); totals that don't add up are refused.
 - OMNI-350: a candidate can be judged on a staged sensor column before `specs/`
   is written (`python -m sis.staged_exam judge`, `sis/staged_exam.py`,
   FORBIDDEN). The change is checked first, as before an automatic promotion,

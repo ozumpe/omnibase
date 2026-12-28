@@ -178,6 +178,56 @@ main { max-width: 80rem; margin: 0 auto; padding: 1.25rem; display: grid; gap: 1
 .stocks-table .spark circle { fill: #fff; }
 .stocks-note { margin-top: .85rem; }
 
+/* movements and the supply balance (OMNI-329) */
+.supply-grid { display: grid; grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); gap: 1.25rem; align-items: start; }
+#supply-map { width: 100%; height: auto; display: block; }
+#supply-map .regions path { stroke: var(--panel-solid); stroke-width: .6; }
+#supply-map .padd-1, #supply-map .padd-3, #supply-map .padd-5 { fill: #1e293b; }
+#supply-map .padd-2, #supply-map .padd-4 { fill: #2b3a52; }
+#supply-map .padd-4 { fill: #243047; }
+#supply-map .flow path { fill: none; stroke: var(--sky); }
+#supply-map .flow polygon { fill: var(--sky); }
+#supply-map .flow { opacity: .72; }
+#supply-map .flow:hover { opacity: 1; }
+#supply-map text { fill: #fff; font: 600 17px "JetBrains Mono", ui-monospace, monospace; text-anchor: middle; paint-order: stroke; stroke: #020617; stroke-width: 4px; pointer-events: none; }
+#supply-map .region-name { font: 600 16px Inter, system-ui, sans-serif; fill: var(--muted); }
+.balance-table .bar-cell { width: 34%; vertical-align: middle; }
+/* Two tables under each other, so their bars share one scale. */
+.supply-grid .balance-table { table-layout: fixed; }
+.supply-grid .balance-table thead .keep { width: 34%; }
+.supply-grid .balance-table thead .num { width: 15%; }
+@media (max-width: 640px) {
+  .supply-grid .balance-table thead .keep { width: 24%; }
+  .supply-grid .balance-table thead .num { width: 22%; }
+}
+.balance-table .bar-cell i { display: block; height: .7rem; border-radius: 0 3px 3px 0; background: var(--sky); }
+.balance-table .bar-cell i.out { background: var(--indigo); }
+.balance-table .total th[scope="row"], .balance-table .total td { color: #fff; font-weight: 650; border-bottom: 0; }
+
+/* sensors (OMNI-332) */
+.lag-chart { display: grid; gap: .55rem; }
+.lag-row { display: grid; grid-template-columns: 11.5rem minmax(0, 1fr) 7rem; gap: .9rem; align-items: center; font-size: .8rem; }
+.lag-name { color: var(--text); font-weight: 500; }
+.lag-name small { display: block; color: var(--muted); font-weight: 400; font-size: .7rem; }
+.lag-value { text-align: right; color: #fff; font-variant-numeric: tabular-nums; }
+.lag-value.muted { color: var(--muted); }
+.lag-track { position: relative; height: 1.5rem; background: var(--deep); border-radius: .3rem; }
+.lag-track i { position: absolute; top: 50%; transform: translateY(-50%); }
+.lag-track .seen-range { height: .3rem; border-radius: .15rem; background: var(--sky); opacity: .45; }
+.lag-track .seen { width: .6rem; height: .6rem; margin-left: -.3rem; border-radius: 50%; background: var(--sky); box-shadow: 0 0 0 2px var(--panel-solid); }
+.lag-track .assumed { width: 3px; height: 1.5rem; margin-left: -1.5px; border-radius: 2px; background: var(--amber); }
+.lag-track .assumed-range { height: 1.2rem; border: 1.5px solid var(--amber); border-radius: 3px; }
+.lag-axis { background: transparent; height: 1rem; }
+.lag-axis span { position: absolute; transform: translateX(-50%); font-size: .7rem; color: var(--muted); }
+.legend .key-seen { width: 10px; height: 10px; border-radius: 50%; background: var(--sky); }
+.legend .key-assumed { width: 3px; height: 13px; background: var(--amber); }
+.legend .key-kept, .level-bar i.kept { background: var(--sky); }
+.legend .key-page, .balance-table .level-bar i.page { background: #64748b; }
+.legend .key-kept, .legend .key-page { width: 12px; height: 10px; }
+.level-bar { display: flex; gap: 2px; }
+.matrix-table th[scope="row"] { background: transparent; color: #fff; border-bottom: 1px solid rgba(30, 41, 59, .7); white-space: normal; min-width: 9rem; }
+.matrix-table .level { color: #fff; font-weight: 650; }
+
 /* attempts table */
 .table-wrap { overflow-x: auto; }
 .feed-table { width: 100%; border-collapse: collapse; font-size: .8rem; text-align: left; }
@@ -246,7 +296,7 @@ footer { max-width: 80rem; margin: 0 auto; padding: .5rem 1.25rem 3rem; color: v
 @media (max-width: 1023px) {
   .span-7, .span-5 { grid-column: 1 / -1; }
   .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .stocks-grid { grid-template-columns: minmax(0, 1fr); }
+  .stocks-grid, .supply-grid { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
   .top { position: static; }
@@ -267,6 +317,8 @@ footer { max-width: 80rem; margin: 0 auto; padding: .5rem 1.25rem 3rem; color: v
   .tabs button { flex: 1 1 auto; }
   .ranking li { grid-template-columns: minmax(0, 1fr) 4.2rem 3.4rem 3rem; }
   .ranking .kind { display: none; }
-  .stocks-table .spark, .stocks-table th:nth-child(2) { display: none; }
+  #supply-map text, #supply-map .region-name { font-size: 19px; }
+  .stocks-table .spark, .stocks-table th:nth-child(2):not(.keep) { display: none; }
   .stocks-table th { white-space: normal; }
+  .lag-row { grid-template-columns: 6.5rem minmax(0, 1fr) 4.6rem; gap: .6rem; font-size: .75rem; }
 }

@@ -99,6 +99,9 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # between a drafted exam and the exam the implementer is judged against,
     # so a loop able to edit it could approve its own contract.
     "sis/contract_author.py",
+    # Which signed re-draft of an approved fixture may enter specs/ without a
+    # human's review (OMNI-215): a loop able to edit it could write its own exam.
+    "sis/fixture_attestation.py",
     "sis/clock.py",           # event time: what a replayed gate believes "now" is
     # The Sensor port and the shape of a reading (OMNI-31): what the twin is
     # shown of the world. Real data is the evidence a promotion needs, so the

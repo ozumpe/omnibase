@@ -26,7 +26,9 @@ on:
       - site/**
       - scripts/export_price_map.py
       - scripts/export_stocks.py
+      - scripts/export_supply.py
       - scripts/export_site_data.py
+      - scripts/export_sensors.py
       - scripts/stamp_assets.py
       - sis/site_export.py
       - .github/workflows/pages.yml
@@ -68,6 +70,10 @@ jobs:
       # Wednesday, later around holidays, so its limit is wider than the map's.
       - name: Refresh the stocks from the same file
         run: poetry run python scripts/export_stocks.py --max-age-days 22 --bulk "$RUNNER_TEMP/PET.zip"
+      # OMNI-329: a month is out about 61 days after it ends and is the newest
+      # for another month, so its limit is over three months.
+      - name: Refresh the supply card from the same file
+        run: poetry run python scripts/export_supply.py --max-age-days 110 --bulk "$RUNNER_TEMP/PET.zip"
       - name: Say so if the run records can't be read
         if: env.SITE_ROLE_ARN == ''
         run: echo "::notice::No SITE_ROLE_ARN secret, so the committed site.json is deployed. See infra/aws/README.md."

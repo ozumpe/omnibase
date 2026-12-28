@@ -9,8 +9,10 @@ it was fetched. Run it after each Wednesday's release.
 
 The same download feeds a second trace, ``runtime/sensor_traces/eia_stocks.jsonl``:
 gasoline and crude stocks by region, at Cushing and in the SPR (OMNI-328).
-No model reads it. ``--no-stocks`` skips it; one that fails is printed and
-leaves the EIA capture, and the exit code, as they are.
+A third, ``eia_supply.jsonl``, takes the monthly movements between regions and
+the national supply balance (OMNI-329). No model reads either. ``--no-stocks``
+and ``--no-supply`` skip them; one that fails is printed and leaves the EIA
+capture, and the exit code, as they are.
 
 It then derives the refinery-outage events from the trace (``sis.events``,
 OMNI-227) into ``runtime/sensor_traces/events.jsonl``. ``--no-events`` skips
@@ -26,8 +28,8 @@ printed and leaves the capture and the other scorings as they are; the exit
 code is the capture's.
 
 Usage:
-    poetry run python scripts/capture_sensor.py [--no-stocks] [--no-events] [--no-score] \\
-        [--contract NAME]
+    poetry run python scripts/capture_sensor.py [--no-stocks] [--no-supply] [--no-events] \\
+        [--no-score] [--contract NAME]
 
 Needs the ``real`` group (``poetry install --with real``). Exits 1 if any value
 was refused, a period the trace holds was no longer sent, or a declared series
@@ -41,7 +43,7 @@ import argparse
 import pathlib
 import sys
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 
 # Allow running as a plain script: put the repo root (parent of scripts/) on the path.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
@@ -50,8 +52,11 @@ from sis.adapters_real import (  # noqa: E402
     EIA_RULES,
     EIA_STOCK_SERIES,
     EIA_STOCKS_TRACE,
+    EIA_SUPPLY_SERIES,
+    EIA_SUPPLY_TRACE,
     EIABulk,
     EIASensor,
+    EIASeries,
     SharedBulk,
 )
 
@@ -63,6 +68,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="capture only; do not score the predictor afterwards")
     parser.add_argument("--no-stocks", action="store_true",
                         help="do not capture the regional stocks into their own trace")
+    parser.add_argument("--no-supply", action="store_true",
+                        help="do not capture the monthly supply figures into their own trace")
     parser.add_argument("--no-events", action="store_true",
                         help="do not derive the refinery-outage events afterwards")
     parser.add_argument("--contract", default=None,
@@ -77,6 +84,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"trace: {sensor.trace}")
         if not args.no_stocks:
             stocks(download)
+        if not args.no_supply:
+            supply(download)
     if not args.no_events:
         events(sensor.trace)
     if not args.no_score:
@@ -86,17 +95,27 @@ def main(argv: list[str] | None = None) -> int:
 
 def stocks(fetch: Callable[[pathlib.Path], EIABulk]) -> None:
     """Capture the regional stocks. Never fails the EIA capture: it is kept."""
+    _beside("stocks", EIA_STOCKS_TRACE, EIA_STOCK_SERIES, fetch)
+
+
+def supply(fetch: Callable[[pathlib.Path], EIABulk]) -> None:
+    """Capture the monthly movements and supply balance. Never fails the EIA capture either."""
+    _beside("supply", EIA_SUPPLY_TRACE, EIA_SUPPLY_SERIES, fetch)
+
+
+def _beside(name: str, trace: pathlib.Path, series: Mapping[str, EIASeries],
+            fetch: Callable[[pathlib.Path], EIABulk]) -> None:
     try:
-        sensor = EIASensor(EIA_STOCKS_TRACE, series=EIA_STOCK_SERIES, fetch=fetch)
+        sensor = EIASensor(trace, series=series, fetch=fetch)
         report = sensor.capture()
         print(report.report())
-        print(f"stocks trace: {sensor.trace}")
+        print(f"{name} trace: {sensor.trace}")
         if report.refused or report.vanished or report.missing:
-            print(f"stocks capture had issues ({report.refused} refused, "
+            print(f"{name} capture had issues ({report.refused} refused, "
                   f"{report.vanished} vanished, {len(report.missing)} missing)",
                   file=sys.stderr)
     except Exception as exc:  # noqa: BLE001 - the EIA capture is appended; say why not this
-        print(f"stocks capture failed, the EIA capture is kept: {type(exc).__name__}: {exc}",
+        print(f"{name} capture failed, the EIA capture is kept: {type(exc).__name__}: {exc}",
               file=sys.stderr)
 
 

@@ -25,11 +25,30 @@
       "Condition": {"StringEquals": {"iam:PassedToService": "ssm.amazonaws.com"}}
     },
     {
+      "Sid": "AskForARedraftOnlyThroughTheDocument",
+      "Effect": "Allow",
+      "Action": "ssm:StartAutomationExecution",
+      "Resource": [
+        "arn:aws:ssm:us-east-1:${account_id}:automation-definition/sis-first-run-attest-fixture:$DEFAULT",
+        "arn:aws:ssm:us-east-1:${account_id}:document/sis-first-run-attest-fixture"
+      ]
+    },
+    {
+      "Sid": "LetTheDocumentUseItsAttesterRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": "arn:aws:iam::${account_id}:role/sis-first-run-attester",
+      "Condition": {"StringEquals": {"iam:PassedToService": "ssm.amazonaws.com"}}
+    },
+    {
       "Sid": "StartAndStopOnlyTheRunBox",
       "Effect": "Allow",
       "Action": ["ec2:StartInstances", "ec2:StopInstances"],
       "Resource": "arn:aws:ec2:us-east-1:${account_id}:instance/*",
-      "Condition": {"StringEquals": {"aws:ResourceTag/Name": "sis-first-run"}}
+      "Condition": {
+        "StringEquals": {"aws:ResourceTag/Name": "sis-first-run"},
+        "StringNotEquals": {"aws:ResourceTag/sis:created-by": "scheduled-run"}
+      }
     },
     {
       "Sid": "TerminateOnlyAScheduledRunsBox",

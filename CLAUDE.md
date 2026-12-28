@@ -1,7 +1,7 @@
 # Self-Improving Server (Python + Ray) — "omnibase"
 
-Loaded into every session, so keep it short (a test caps it at 200 lines): one
-line per rule, detail in `docs/ENGINE_RULES.md`, history in `CHANGELOG.md` and
+Loaded into every session, so short (a test caps it at 200 lines): one line
+per rule, detail in `docs/ENGINE_RULES.md`, history in `CHANGELOG.md` and
 Jira, never here or in a docstring.
 
 **Read when you need it:**
@@ -50,21 +50,21 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **The contract picks the gates** (`Contract.gate_profile()`):
   - Class 1 (make it faster): syntax → no-op → mypy → interface → acceptance → invariants → backtest → differential + paired benchmark.
   - Class 2 (a feature): syntax → embedded data (no table of remembered values, `sis/memorised.py`, OMNI-226) → mypy → interface → acceptance → invariants → pretest → backtest → optional SLO.
-- **The benchmark decides on total cost over five short runs on fresh workers** (OMNI-223). No input is timed twice. Timed batches run no per-call Python. Each worker gets its own CPU. Read `docs/ENGINE_RULES.md` first.
+- **The benchmark decides on total cost over five short runs on fresh workers** (OMNI-223). No input is timed twice. Timed batches run no per-call Python. Each worker gets its own CPU.
 - **A forecast must beat its baseline over all held-out history** (`BacktestSkill`, with an interval that can say inconclusive), within a tail budget and never by one week's veto (OMNI-216); a retrain must also beat the merged model (OMNI-237). A rejection shows neither error.
 - **A held-out fixture gives a limited number of judgements** (`sis/holdout.py`, D5). Spent: the next cycle is refused before spend, as a neutral stop that pages.
-- **Rotation takes only fresh weeks** (`build_fixture.py --rotate`, OMNI-225); the old held-out set joins the training split.
+- **Rotation takes only fresh weeks** (`build_fixture.py --rotate`, OMNI-225); the old set joins the training split.
 - **A forecasting proposer may run code on its training split only** (`sis/workbench.py`, OMNI-206): docker only, never the held-out fixture, bounded by `proposer.workbench_*`.
 - **Output is compared as plain values**, and each side gets its own copy of the input (`sis/canonical.py`).
 - **The exam is read-only to the candidate.** Exam files are hashed and checked after every gate, and a gate needs a positive verdict token, not just exit 0.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, canary, metrics, load generator and paths, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, staged exam, pretest, memorised, scenarios, prediction error, modelled actors, scoring, holdout budget, futility stop, brakes, parallel plan, workbench, contract author, site export, `specs/`, cost, LLM boundary and log, config, settings, adapters, Serve replica code, `Dockerfile.gauntlet` and its pins, the policy.
+  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, canary, metrics, load generator and paths, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace and approved sources, event signal, replay, fixture builder and columns, adoption, staged exam, pretest, memorised, scenarios, prediction error, modelled actors, scoring, holdout budget, futility stop, brakes, parallel plan, workbench, contract author, fixture attestation, site export, `specs/`, cost, LLM boundary and log, config, settings, adapters, Serve replica code, `Dockerfile.gauntlet` and its pins, the policy.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.
-- **Only a human writes `specs/`** (`sis/contract_author.py` `promote`, reviewed digest), bar one sensor column under `policy.sensor_adoption: auto_new_approved` (OMNI-325).
+- **Only a human writes `specs/`** (`sis/contract_author.py` `promote`, reviewed digest), bar one sensor column under `policy.sensor_adoption: auto_new_approved` (OMNI-325) and a signed re-draft (OMNI-215).
 - **The loop never merges, unless the host sets `policy.feature_promotion: ai`** (OMNI-132, env/CLI only). `merge_pr()` raises in every adapter; `merge_feature_pr` merges a reviewed, verified loop PR into develop only, never `main`. Promotion follows only an *observed* merge (`DevOps.observe_merge`).
 - **Brakes:** hard spend cap, cost per accepted improvement, circuit breaker.
   - Their logic is FORBIDDEN (`sis/brakes.py`); the CEO actor holding their state is STRICT; only a human sets `brakes.*`.
@@ -82,7 +82,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
   - `lint`, `fast`, `timing`, `serve` and `sandbox-docker` run in parallel;
   - a docs-only PR (only `.md`/`.svg`/`.png`) runs just `docs`;
   - `test` aggregates them and is the required check.
-- **A test that reads repo Markdown or docs images must be marked `docs`.** A test that needs the sandbox image is marked `docker` and calls `skip_without_docker()`.
+- **A test that reads repo Markdown or docs images must be marked `docs`.** One that needs the sandbox image is marked `docker` and calls `skip_without_docker()`.
 - After any `pyproject.toml` change, run `poetry lock`, then `scripts/gauntlet_requirements.py` (the docker sandbox's pins).
 - Cutting a release: bump `pyproject.toml`'s version and the infra `repo_ref` defaults (`tests/test_release_ref.py` pins them), add the CHANGELOG section, open a release PR develop → main; Olaf pushes the tag.
 

@@ -18,6 +18,12 @@ the box's own copy of this script (``box start|tail|interrupt``). The keys hold
 no shell and can launch nothing themselves. Where the documents can't be seen
 (an older base stack or runner policy), the run is refused.
 
+With ``--redraft FIXTURE`` a third document, ``<name>-attest-fixture``, first has
+the box re-draft that approved fixture and signs what it drafted (OMNI-215):
+before the loop starts, with a key neither these keys nor the box can use. The
+attestation lands in ``runtime/attestations/``; ``scripts/adopt_fixture.py``
+takes it from there. A re-draft that fails or is not due never ends the run.
+
 Two ways to have a box (``--box``):
 
 - ``stopped`` (OMNI-168): a box a human built with ``infra/aws`` and left
@@ -63,9 +69,13 @@ DEFAULT_NAME = "sis-first-run"  # infra/aws variables.tf name_prefix, the instan
 DEFAULT_SECRET_ID = "sis/first-run/credentials"  # infra/aws variables.tf secret_name
 TMUX_SESSION = "sis"
 RUNNER_PATH = "/home/ubuntu/sis-scheduled-run.sh"
+# Root's own note that a loop was started here: ubuntu, and so the loop, can't
+# remove it. A box that has it never re-drafts a fixture (OMNI-215).
+STARTED_MARK = "/var/lib/sis-loop-started"
 LOG_PATH = "/home/ubuntu/omnibase/runtime/loop.log"
 
-# Every value that reaches a shell line is checked against one of these first.
+# Every value that reaches a shell line is checked against one of these first,
+# with fullmatch: `$` alone also takes a line break after the last character.
 _CONTRACT = re.compile(r"^[a-z_][a-z0-9_]{0,63}$")
 _RUN_ID = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
 _SECRET_ID = re.compile(r"^[A-Za-z0-9/_+=.@-]{1,512}$")
@@ -149,11 +159,11 @@ class RunConfig:
         return tuple(dict.fromkeys(roles))
 
     def __post_init__(self) -> None:
-        if not _CONTRACT.match(self.contract):
+        if not _CONTRACT.fullmatch(self.contract):
             raise ValueError(f"contract {self.contract!r} is not a contract name")
-        if not _RUN_ID.match(self.run_id):
+        if not _RUN_ID.fullmatch(self.run_id):
             raise ValueError(f"run id {self.run_id!r} is not YYYYMMDDTHHMMSSZ")
-        if not _SECRET_ID.match(self.secret_id):
+        if not _SECRET_ID.fullmatch(self.secret_id):
             raise ValueError(f"secret id {self.secret_id!r} is not a Secrets Manager name")
         if not 5 <= self.discovery_minutes <= 120:
             raise ValueError("discovery_minutes must be between 5 and 120")
@@ -174,7 +184,7 @@ class RunConfig:
                                  f"{', '.join(sorted(LLM_KEY_ENV))}")
         for role, model in (("proposer", self.proposer_model),
                             ("reviewer", self.reviewer_model)):
-            if model is not None and not _MODEL.match(model):
+            if model is not None and not _MODEL.fullmatch(model):
                 raise ValueError(f"{role} model {model!r} is not a model id")
 
 
@@ -196,6 +206,10 @@ def exit_marker(run_id: str) -> str:
 # on a script that is newer than the box. Each is sent inline.
 # --------------------------------------------------------------------------
 
+# Where the box puts a re-draft in the bucket, each under its private.json's sha256.
+REDRAFTS = "fixtures"
+
+
 def private_fixture_lines(contract: str, end: str) -> str:
     """Shell that fetches *contract*'s private fixtures and checks them (OMNI-177, L62).
 
@@ -210,7 +224,7 @@ def private_fixture_lines(contract: str, end: str) -> str:
     private index does nothing here. A contract judged on another's weeks
     (:data:`PRIVATE_SPEC`) fetches that one's.
     """
-    if not _CONTRACT.match(contract):
+    if not _CONTRACT.fullmatch(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
     spec = f"specs/{PRIVATE_SPEC.get(contract, contract)}"
     digests = ('.episodes[] | "\\(.fixture_sha256)  \\(.fixture)", '
@@ -225,6 +239,12 @@ def private_fixture_lines(contract: str, end: str) -> str:
   aws s3 sync "s3://$ARTIFACTS_BUCKET/{spec}/private/" {spec}/private/ \\
       --only-show-errors 2>"$HOME/.sis-private.err" \\
     || refuse "could not fetch {spec}/private/ from the artifacts bucket: \\
+$(tr '\\n' ' ' < "$HOME/.sis-private.err" | tail -c 400)"
+  # A re-drafted set (OMNI-215) is under its index's own digest instead.
+  digest=$(sha256sum {spec}/private.json | cut -c 1-64)
+  aws s3 sync "s3://$ARTIFACTS_BUCKET/{REDRAFTS}/{spec.removeprefix("specs/")}/$digest/private/" \\
+      {spec}/private/ --only-show-errors 2>"$HOME/.sis-private.err" \\
+    || refuse "could not fetch {spec}'s re-drafted weeks from the artifacts bucket: \\
 $(tr '\\n' ' ' < "$HOME/.sis-private.err" | tail -c 400)"
   (cd {spec} && jq -r '{digests}' private.json \\
       | sha256sum --check --strict --quiet) >"$HOME/.sis-private.err" 2>&1 \\
@@ -269,21 +289,46 @@ fi
 TRACE_KEY = "traces/eia.jsonl"
 TRACE_PATH = "runtime/sensor_traces/eia.jsonl"
 
-# The regional stocks' own trace (OMNI-328), kept the same way. No model reads it.
-STOCKS_KEY = "traces/eia_stocks.jsonl"
-STOCKS_PATH = "runtime/sensor_traces/eia_stocks.jsonl"
-_STOCKS_MODULES = "from sis.adapters_real import EIA_STOCKS_TRACE"
-_STOCKS_READ_BACK = (
-    "from sis import sensor_trace as t; "
-    "from sis.adapters_real import EIA_STOCK_RULES, EIA_STOCKS_TRACE; "
-    "ls = t.load(EIA_STOCKS_TRACE); t.read_back(ls, EIA_STOCK_RULES); "
-    "h = [x for x in ls if x.get('kind') == 'capture'][-1]; "
-    "cs = list(h.get('counts', {}).values()); "
-    "r = sum(c.get('rejected', 0) for c in cs); "
-    "v = sum(c.get('vanished', 0) for c in cs); "
-    "m = len(h.get('missing', ())); "
-    "print(', '.join(x for x in ("
-    "r and str(r) + ' refused', v and str(v) + ' vanished', m and str(m) + ' missing') if x))")
+
+@dataclasses.dataclass(frozen=True)
+class SideTrace:
+    """A trace the capture fills beside EIA's own, kept in the bucket the same way.
+
+    No model reads one. ``trace`` and ``rules`` are its names in
+    ``sis.adapters_real``: a release without them does not capture it.
+    """
+
+    name: str
+    key: str
+    trace: str
+    rules: str
+
+    @property
+    def path(self) -> str:
+        return f"runtime/sensor_traces/{self.key.rsplit('/', 1)[-1]}"
+
+    @property
+    def modules(self) -> str:
+        return f"from sis.adapters_real import {self.trace}"
+
+    @property
+    def read_back(self) -> str:
+        return ("from sis import sensor_trace as t; "
+                f"from sis.adapters_real import {self.rules}, {self.trace}; "
+                f"ls = t.load({self.trace}); t.read_back(ls, {self.rules}); "
+                "h = [x for x in ls if x.get('kind') == 'capture'][-1]; "
+                "cs = list(h.get('counts', {}).values()); "
+                "r = sum(c.get('rejected', 0) for c in cs); "
+                "v = sum(c.get('vanished', 0) for c in cs); "
+                "m = len(h.get('missing', ())); "
+                "print(', '.join(x for x in (r and str(r) + ' refused', "
+                "v and str(v) + ' vanished', m and str(m) + ' missing') if x))")
+
+
+# The regional stocks (OMNI-328), and the monthly movements and balance (OMNI-329).
+STOCKS = SideTrace("stocks", "traces/eia_stocks.jsonl", "EIA_STOCKS_TRACE", "EIA_STOCK_RULES")
+SUPPLY = SideTrace("supply", "traces/eia_supply.jsonl", "EIA_SUPPLY_TRACE", "EIA_SUPPLY_RULES")
+SIDE_TRACES = (STOCKS, SUPPLY)
 
 # Whose scoreboard the landing page shows (scripts/export_site_data.py). Its
 # merged predictor is scored every week, whichever contract the run is for.
@@ -314,6 +359,68 @@ _SERIES_READ_BACK = (
     "print(len(lines))")
 
 
+def _side_trace_functions(side: SideTrace, run_id: str) -> str:
+    """The shell functions ``fetch_<name>`` and ``keep_<name>`` of one side trace."""
+    n = side.name
+    return f"""\
+  {n}_etag="" {n}_kept=0 {n}_before=0 {n}_err="$HOME/.sis-{n}.err"
+  {n}_failed() {{
+    local detail="" note="${{2:-}}"
+    [ -n "$note" ] || note="the bucket's copy is unchanged"
+    detail=$(tail -n 1 "${n}_err" 2>/dev/null | tail -c 300)
+    [ -n "$detail" ] && detail=": $detail"
+    echo "[scheduled] {n} trace: $1$detail; $note" | tee -a "$log"
+    if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
+      aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \
+          --subject "sis: the {n} trace was not kept" \
+          --message "Run {run_id}: $1$detail. $note. The loop's run goes on." >/dev/null 2>&1 \
+        || echo "[scheduled] {n} trace: the page could not be sent" | tee -a "$log"
+    fi
+  }}
+  fetch_{n}() {{
+    if ! poetry run python -c "{side.modules}" >/dev/null 2>&1; then return 0; fi
+    mkdir -p "$(dirname {side.path})"
+    if ! {n}_etag=$(aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key {side.key} \
+        --query ETag --output text 2>"${n}_err"); then
+      {n}_etag=""
+      if grep -qE "Not Found|404" "${n}_err"; then {n}_kept=1
+      else {n}_failed "could not read the bucket's copy"; fi
+    elif ! aws s3api get-object --bucket "$ARTIFACTS_BUCKET" --key {side.key} \
+        --if-match "${n}_etag" {side.path} >/dev/null 2>"${n}_err"; then
+      {n}_failed "could not fetch it"
+    else
+      {n}_kept=1 {n}_before=$(wc -l < {side.path})
+    fi
+  }}
+  keep_{n}() {{
+    local after issues
+    [ "${n}_kept" = 1 ] && [ "$capture_ran" = 1 ] || return 0
+    if [ ! -f {side.path} ]; then
+      : > "${n}_err"; {n}_failed "nothing was captured"; return 0
+    fi
+    after=$(wc -l < {side.path})
+    if [ "$after" -le "${n}_before" ]; then
+      : > "${n}_err"; {n}_failed "nothing was captured ($after lines kept)"; return 0
+    fi
+    if ! issues=$(poetry run python -c "{side.read_back}" 2>"${n}_err"); then
+      {n}_failed "it does not read back after the capture"; return 0
+    fi
+    if [ -n "${n}_etag" ]; then set -- --if-match "${n}_etag"
+    else set -- --if-none-match '*'; fi
+    if ! aws s3api put-object --bucket "$ARTIFACTS_BUCKET" --key {side.key} \
+        --body {side.path} "$@" >/dev/null 2>"${n}_err"; then
+      {n}_failed "could not write it back"; return 0
+    fi
+    echo "[scheduled] {n} trace: ${n}_before -> $after lines, written back to the bucket" \
+      | tee -a "$log"
+    if [ -n "$issues" ]; then
+      : > "${n}_err"
+      {n}_failed "capture reported $issues" "what it accepted was kept and written back"
+    fi
+  }}
+"""
+
+
 def trace_lines(run_id: str, contract: str) -> str:
     """Shell that captures EIA's week into the bucket's trace (OMNI-214). Never ends the run.
 
@@ -340,14 +447,17 @@ def trace_lines(run_id: str, contract: str) -> str:
     page's own contract (:data:`SITE_CONTRACT`) is scored too when the run is
     for another, or its scoreboard would stand still (OMNI-348).
 
-    The regional stocks the capture also takes (OMNI-328) are kept under
-    :data:`STOCKS_KEY` in the same way, seeded by the first run whose release
-    captures them. A failure there pages and touches nothing else.
+    The traces the capture fills beside it (:data:`SIDE_TRACES`: OMNI-328,
+    OMNI-329) are kept in the same way, each seeded by the first run whose
+    release captures it. A failure there pages and touches nothing else.
     """
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
-    if not _CONTRACT.match(contract):
+    if not _CONTRACT.fullmatch(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
+    sides = "".join(_side_trace_functions(side, run_id) for side in SIDE_TRACES)
+    fetch_sides = "".join(f"  fetch_{side.name}\n" for side in SIDE_TRACES)
+    keep_sides = "".join(f"  keep_{side.name}\n" for side in SIDE_TRACES)
     also = "" if contract == SITE_CONTRACT else f"""
   if ! poetry run python scripts/score_capture.py --contract {SITE_CONTRACT} 2>&1 \\
       | sed -u 's/^/[capture] /' | tee -a "$log"; then
@@ -481,71 +591,15 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
     echo "[scheduled] scored series: $series_before -> $after row(s), written back to the bucket" \\
       | tee -a "$log"
   }}
-  capture_ran=0 stocks_etag="" stocks_kept=0 stocks_before=0 stocks_err="$HOME/.sis-stocks.err"
-  stocks_failed() {{
-    local detail="" note="${{2:-}}"
-    [ -n "$note" ] || note="the bucket's copy is unchanged"
-    detail=$(tail -n 1 "$stocks_err" 2>/dev/null | tail -c 300)
-    [ -n "$detail" ] && detail=": $detail"
-    echo "[scheduled] stocks trace: $1$detail; $note" | tee -a "$log"
-    if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
-      aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \
-          --subject "sis: the stocks trace was not kept" \
-          --message "Run {run_id}: $1$detail. $note. The loop's run goes on." >/dev/null 2>&1 \
-        || echo "[scheduled] stocks trace: the page could not be sent" | tee -a "$log"
-    fi
-  }}
-  fetch_stocks() {{
-    if ! poetry run python -c "{_STOCKS_MODULES}" >/dev/null 2>&1; then return 0; fi
-    mkdir -p "$(dirname {STOCKS_PATH})"
-    if ! stocks_etag=$(aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key {STOCKS_KEY} \
-        --query ETag --output text 2>"$stocks_err"); then
-      stocks_etag=""
-      if grep -qE "Not Found|404" "$stocks_err"; then stocks_kept=1
-      else stocks_failed "could not read the bucket's copy"; fi
-    elif ! aws s3api get-object --bucket "$ARTIFACTS_BUCKET" --key {STOCKS_KEY} \
-        --if-match "$stocks_etag" {STOCKS_PATH} >/dev/null 2>"$stocks_err"; then
-      stocks_failed "could not fetch it"
-    else
-      stocks_kept=1 stocks_before=$(wc -l < {STOCKS_PATH})
-    fi
-  }}
-  keep_stocks() {{
-    local after issues
-    [ "$stocks_kept" = 1 ] && [ "$capture_ran" = 1 ] || return 0
-    if [ ! -f {STOCKS_PATH} ]; then
-      : > "$stocks_err"; stocks_failed "nothing was captured"; return 0
-    fi
-    after=$(wc -l < {STOCKS_PATH})
-    if [ "$after" -le "$stocks_before" ]; then
-      : > "$stocks_err"; stocks_failed "nothing was captured ($after lines kept)"; return 0
-    fi
-    if ! issues=$(poetry run python -c "{_STOCKS_READ_BACK}" 2>"$stocks_err"); then
-      stocks_failed "it does not read back after the capture"; return 0
-    fi
-    if [ -n "$stocks_etag" ]; then set -- --if-match "$stocks_etag"
-    else set -- --if-none-match '*'; fi
-    if ! aws s3api put-object --bucket "$ARTIFACTS_BUCKET" --key {STOCKS_KEY} \
-        --body {STOCKS_PATH} "$@" >/dev/null 2>"$stocks_err"; then
-      stocks_failed "could not write it back"; return 0
-    fi
-    echo "[scheduled] stocks trace: $stocks_before -> $after lines, written back to the bucket" \
-      | tee -a "$log"
-    if [ -n "$issues" ]; then
-      : > "$stocks_err"
-      stocks_failed "capture reported $issues" "what it accepted was kept and written back"
-    fi
-  }}
-  fetch_stocks
-  fetch_series
+  capture_ran=0
+{sides}{fetch_sides}  fetch_series
   # What the bucket's series held is earlier runs' rows (OMNI-251).
   poetry run python -m sis.artifact_sync mark {SERIES_PATH.rsplit("/", 1)[-1]} >/dev/null 2>&1 \\
     || echo "[scheduled] scored series: its fetched rows are not marked as earlier runs'" \\
       | tee -a "$log"
   capture_trace{also}
   keep_series
-  keep_stocks
-fi
+{keep_sides}fi
 """
 
 
@@ -600,9 +654,9 @@ def discovery_lines(contract: str, run_id: str,
     than a minute is skipped, so a slow server can't hold the run past its
     limit and cost it its exit marker.
     """
-    if not _CONTRACT.match(contract):
+    if not _CONTRACT.fullmatch(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
     fetch = "".join(f"""    mkdir -p {local}
     if ! aws s3 sync "s3://$ARTIFACTS_BUCKET/{prefix}/" {local}/ --only-show-errors \\
@@ -785,6 +839,7 @@ def start_commands(cfg: RunConfig) -> list[str]:
         "echo 'SIS_REFUSED: a loop is already running'; pgrep -af 'main.py'; exit 3; fi",
         f"if sudo -iu ubuntu tmux has-session -t {TMUX_SESSION} 2>/dev/null; then "
         f"echo 'SIS_REFUSED: tmux session {TMUX_SESSION} exists'; exit 3; fi",
+        f"install -m 600 -o root -g root /dev/null {STARTED_MARK}",
         f"cat > {RUNNER_PATH} <<'SIS_RUNNER_EOF'\n{script}SIS_RUNNER_EOF",
         f"chown ubuntu:ubuntu {RUNNER_PATH} && chmod 700 {RUNNER_PATH}",
         f"sudo -iu ubuntu tmux new-session -d -s {TMUX_SESSION} 'bash -l {RUNNER_PATH}'",
@@ -801,7 +856,7 @@ def tail_commands(run_id: str) -> list[str]:
     A tail alone dropped the marker once a run's log passed it, and the
     driver waited out its limit and grace for a loop that had stopped (M35).
     """
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
     kinds = [exit_marker(run_id), _STOPPED, _HOLDING, _SYNCED, _CRASHED]
     keys = "|".join(kinds)
@@ -843,6 +898,64 @@ def interrupt_commands() -> list[str]:
     ]
 
 
+def redraft_script(fixture: str, run_id: str) -> str:
+    """What ``ubuntu`` runs for the redraft step (OMNI-215): draft, upload, state.
+
+    The files go to the bucket under the new index's digest, so nothing is
+    overwritten, and the last line printed is the statement to sign. Values
+    never reach the output: ``scripts/redraft_fixture.py`` prints none.
+    """
+    return f"""#!/bin/bash
+# Written by scripts/aws_scheduled_run.py (OMNI-215) for run {run_id}. No secrets.
+set -o pipefail
+no() {{ echo "SIS_REDRAFT refused $1"; exit 1; }}
+cd ~/omnibase || no "no clone"
+work=$(mktemp -d) || no "no scratch directory"
+trap 'rm -rf "$work"' EXIT
+why() {{ tr '\n' ' ' < "$work/err" | tail -c 400; }}
+[ -n "${{ARTIFACTS_BUCKET:-}}" ] || no "ARTIFACTS_BUCKET is not set"
+git diff --quiet HEAD || no "the clone was changed"
+release=$(git describe --tags --exact-match 2>"$work/err") || no "not a release: $(why)"
+aws s3 cp "s3://$ARTIFACTS_BUCKET/{TRACE_KEY}" "$work/eia.jsonl" --only-show-errors \
+  2>"$work/err" || no "could not fetch the trace: $(why)"
+timeout 240 poetry run python scripts/redraft_fixture.py --fixture {fixture} \
+  --trace "$work/eia.jsonl" --out "$work/out" --run-id {run_id} --release "$release" \
+  >"$work/said" 2>"$work/err"
+code=$?
+said=$(grep '^SIS_REDRAFT ' "$work/said" | tail -n 1)
+[ -n "$said" ] || no "the draft ended with code $code: $(why)"
+case "$said" in
+  "SIS_REDRAFT drafted "*) ;;
+  *) echo "$said"; exit "$code" ;;
+esac
+aws s3 cp --recursive "$work/out/files/" \
+  "s3://$ARTIFACTS_BUCKET/{REDRAFTS}/{fixture}/${{said##* }}/" --only-show-errors \
+  2>"$work/err" || no "could not upload the draft: $(why)"
+echo "$said"
+echo "SIS_STATEMENT $(cat "$work/out/statement.json")"
+"""
+
+
+def redraft_commands(fixture: str, run_id: str) -> list[str]:
+    """Shell lines (run as root) of the redraft step. Refuses once a loop is there."""
+    if not _CONTRACT.fullmatch(fixture):
+        raise ValueError(f"fixture {fixture!r} is not a contract name")
+    if not _RUN_ID.fullmatch(run_id):
+        raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
+    return [
+        "set -eu",
+        f"if [ -e {STARTED_MARK} ] || [ -e {RUNNER_PATH} ] || "
+        "pgrep -f 'python.*main.py' >/dev/null; then "
+        "echo 'SIS_REDRAFT refused a loop was started on this box'; exit 3; fi",
+        # Root's own new file, which ubuntu may read and not change.
+        "script=$(mktemp /tmp/sis-redraft.XXXXXXXX)",
+        f"cat > \"$script\" <<'SIS_REDRAFT_EOF'\n{redraft_script(fixture, run_id)}"
+        "SIS_REDRAFT_EOF",
+        'chmod 644 "$script"',
+        'exec sudo -iu ubuntu bash -l "$script"',
+    ]
+
+
 class Step(enum.Enum):
     """What the driver may have the box do; the box-step document's own list."""
 
@@ -850,14 +963,16 @@ class Step(enum.Enum):
     START = "start"
     TAIL = "tail"
     INTERRUPT = "interrupt"
+    REDRAFT = "redraft"     # sent by the attest-fixture document, never by the driver
 
 
 # The steps ``box <step>`` knows. The box-step document (infra/aws/box_step.sh)
 # looks for this line in the box's copy of the script, which is a release's.
-BOX_STEPS = (Step.START, Step.TAIL, Step.INTERRUPT)
+BOX_STEPS = (Step.START, Step.TAIL, Step.INTERRUPT, Step.REDRAFT)
 
 
-def step_commands(step: Step, run_id: str = "", cfg: RunConfig | None = None) -> list[str]:
+def step_commands(step: Step, run_id: str = "", cfg: RunConfig | None = None,
+                  fixture: str = "") -> list[str]:
     """The shell of one of :data:`BOX_STEPS`, for the box to run."""
     if step not in BOX_STEPS:
         raise ValueError(f"{step.value} is the document's own step (infra/aws/box_step.sh)")
@@ -865,6 +980,8 @@ def step_commands(step: Step, run_id: str = "", cfg: RunConfig | None = None) ->
         return tail_commands(run_id)
     if step is Step.INTERRUPT:
         return interrupt_commands()
+    if step is Step.REDRAFT:
+        return redraft_commands(fixture, run_id)
     if cfg is None:
         raise ValueError("the start step needs the run's settings")
     return start_commands(cfg)
@@ -906,13 +1023,14 @@ def box_options(cfg: RunConfig) -> str:
     return options
 
 
-def run_step_here(step: Step, run_id: str, cfg: RunConfig | None = None) -> int:
+def run_step_here(step: Step, run_id: str, cfg: RunConfig | None = None,
+                  fixture: str = "") -> int:
     """On the box: run *step*'s shell, its output to SSM through ours.
 
     From a file, as SSM runs its own: as an argument, the start step's text
     would hold ``main.py`` and its ``pgrep`` would find itself.
     """
-    script = "\n".join(step_commands(step, run_id, cfg)) + "\n"
+    script = "\n".join(step_commands(step, run_id, cfg, fixture)) + "\n"
     with tempfile.TemporaryDirectory(prefix="sis-step-") as tmp:
         path = pathlib.Path(tmp) / "step.sh"
         path.write_text(script, encoding="utf-8")
@@ -1190,6 +1308,63 @@ def step_document(name: str) -> str:
     return f"{name}-box-step"
 
 
+def attest_document(name: str) -> str:
+    return f"{name}-attest-fixture"
+
+
+ATTESTATIONS = pathlib.Path(__file__).resolve().parent.parent / "runtime" / "attestations"
+ATTEST_S = 420   # the attest step's timeoutSeconds (run_documents.tf)
+
+
+def ask_for_redraft(box: Box, fixture: str, run_id: str, directory: pathlib.Path,
+                    every_s: float = 5) -> str:
+    """Have *fixture* re-drafted on the box and signed; say in one line what came of it.
+
+    The attest-fixture document asks the box and signs (OMNI-215); an
+    attestation is written into *directory*. Never raises but for
+    :class:`Terminated`: the run is worth having without a re-draft. An
+    execution not seen to end is cancelled by nothing here: the document signs
+    only while no loop was started, so the start that follows ends its chance.
+    """
+    head = f"re-draft of {fixture}:"
+    try:
+        execution = str(box.ssm.start_automation_execution(
+            DocumentName=attest_document(box.name), DocumentVersion=DEFAULT_VERSION,
+            Parameters={"Fixture": [fixture], "RunId": [run_id]})["AutomationExecutionId"])
+        waited, failures = 0.0, 0
+        while waited < ATTEST_S + 60:
+            box.sleep(every_s)
+            waited += every_s
+            try:
+                now = box.ssm.get_automation_execution(
+                    AutomationExecutionId=execution)["AutomationExecution"]
+            except Exception:  # noqa: BLE001 - the box may still be drafting: ask again
+                failures += 1
+                if failures >= POLL_RETRIES:
+                    raise
+                continue
+            failures = 0
+            status = str(now["AutomationExecutionStatus"])
+            if status == "Success":
+                break
+            if status not in ("Pending", "InProgress", "Waiting"):
+                why = str(now.get("FailureMessage", ""))[-600:]
+                return f"{head} failed ({status}): {why}"
+        else:
+            return f"{head} did not finish in time"
+        outputs = now.get("Outputs") or {}
+        said = str((outputs.get("attest.Outcome") or ["no answer"])[0])
+        signed = str((outputs.get("attest.Attestation") or ["none"])[0])
+        if signed == "none":
+            return f"{head} {said}"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{fixture}-{run_id}.json"
+        path.write_text(signed, encoding="utf-8")
+        return f"{head} {said}, signed; next: scripts/adopt_fixture.py --attestation {path}"
+    except Exception as exc:  # noqa: BLE001 - reported; the run goes on without it
+        return f"{head} failed: {type(exc).__name__}: {str(exc)[:600]}"
+
+
 def documents_ready(ssm: Any, name: str) -> bool:
     """Whether both documents are there for this caller.
 
@@ -1214,7 +1389,7 @@ def default_repo_ref(variables: pathlib.Path = _VARIABLES) -> str:
     block = variables.read_text(encoding="utf-8").partition('variable "repo_ref"')[2]
     block = block.partition("\n}\n")[0]   # never a later variable's default
     found = re.search(r'^  default\s*=\s*"([^"]+)"$', block, re.M)
-    if found is None or not _RELEASE_TAG.match(found.group(1)):
+    if found is None or not _RELEASE_TAG.fullmatch(found.group(1)):
         raise RuntimeError(f"{variables} has no release tag as repo_ref's default")
     return found.group(1)
 
@@ -1274,9 +1449,9 @@ class LaunchedBox:
     SCRIPT_S = 300  # the launch step's timeoutSeconds (run_documents.tf)
 
     def __init__(self, run_id: str, repo_ref: str) -> None:
-        if not _RUN_ID.match(run_id):
+        if not _RUN_ID.fullmatch(run_id):
             raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
-        if not _RELEASE_TAG.match(repo_ref):
+        if not _RELEASE_TAG.fullmatch(repo_ref):
             raise Refused(f"repo ref {repo_ref!r} is not a release tag, and the launch "
                           "document builds a box from nothing else (OMNI-249); to run a "
                           "branch, build the box yourself (docs/AWS_RUN.md step 1)")
@@ -1390,6 +1565,7 @@ class Outcome:
     lines: list[str] = dataclasses.field(default_factory=list)
     error: str | None = None
     gone_word: str = "stopped"
+    redraft: str | None = None   # what came of the re-draft, if one was asked for
 
 
 # Log polls that may fail in a row before the watch gives up (OMNI-266): an SSM
@@ -1441,12 +1617,16 @@ def _wind_down(box: Box, cfg: RunConfig, out: Outcome, text: str, *, grace_s: fl
 def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float = 900,
              poll_s: float = 60, clock: Callable[[], float] = time.monotonic,
              say: Callable[[str], None] = print,
-             lifecycle: Lifecycle | None = None, term_grace_s: float = TERM_GRACE_S) -> Outcome:
+             lifecycle: Lifecycle | None = None, term_grace_s: float = TERM_GRACE_S,
+             redraft: str | None = None,
+             attestations: pathlib.Path = ATTESTATIONS) -> Outcome:
     """Bring the box up, run the loop, stop the loop, take the box down: always the last.
 
     A transient failure to read the log is retried (:data:`POLL_RETRIES`). On
     :class:`Terminated` (SIGTERM, see :func:`trap_sigterm`) a started loop is
     stopped and given *term_grace_s* to sync before the box is taken down.
+    *redraft* names a fixture to have re-drafted and signed before the loop
+    starts (:func:`ask_for_redraft`), whatever comes of it.
     """
     life = lifecycle or StoppedBox()
     out = Outcome(gone_word=life.gone_word)
@@ -1463,6 +1643,9 @@ def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float 
             say(f"[scheduled] bringing the box up for run {cfg.run_id}")
             life.bring_up(box)
             say(f"[scheduled] {box.instance_id} is up")
+            if redraft is not None:
+                out.redraft = ask_for_redraft(box, redraft, cfg.run_id, attestations)
+                say(f"[scheduled] {out.redraft}")
             status, stdout = box.step(Step.START, cfg.run_id, cfg)
             if "SIS_STARTED" not in stdout:
                 out.error = f"the loop did not start ({status}): {stdout.strip()[-500:]}"
@@ -1528,6 +1711,8 @@ def report(cfg: RunConfig, out: Outcome) -> str:
             f"loop synced to S3: {'yes' if out.state.synced else 'NO'}; "
             f"instance {out.gone_word}: "
             f"{'yes' if out.instance_stopped else 'NO, take it down by hand'}"]
+    if out.redraft:
+        head.append(out.redraft)
     if out.interrupted:
         head.append("the loop was interrupted (a hold or the time limit)")
     if out.abandoned:
@@ -1594,6 +1779,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--limit-minutes", type=float, default=60,
                      help="the run's whole time; with --discovery it must cover the loop "
                           "and --discovery-minutes")
+    run.add_argument("--redraft", metavar="FIXTURE", default=None,
+                     help="ephemeral: before the loop starts, have the box re-draft this "
+                          "approved private fixture and sign it (OMNI-215)")
     run.add_argument("--dry-run", action="store_true",
                      help="print what would be sent to the box; call no AWS API")
     run.add_argument("--box", choices=("stopped", "ephemeral"), default="stopped",
@@ -1610,10 +1798,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         one.add_argument("--run-id", required=True)
         if known is Step.START:
             add_run_options(one)
+        if known is Step.REDRAFT:
+            one.add_argument("--fixture", required=True)
     args = parser.parse_args(argv)
 
     if args.command == "box":
         asked = Step(args.step)
+        if asked is Step.REDRAFT:
+            return run_step_here(asked, args.run_id, None, args.fixture)
         return run_step_here(asked, args.run_id,
                              run_config(args, args.run_id) if asked is Step.START else None)
 
@@ -1622,6 +1814,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cfg.discovery and args.limit_minutes < cfg.discovery_minutes + 30:
             parser.error(f"--limit-minutes {args.limit_minutes:g} leaves the loop less than 30 "
                          f"minutes before --discovery-minutes {cfg.discovery_minutes}")
+        if args.redraft is not None and not _CONTRACT.fullmatch(args.redraft):
+            parser.error(f"--redraft {args.redraft!r} is not a fixture's name")
+        if args.redraft is not None and args.box != "ephemeral":
+            parser.error("--redraft needs --box ephemeral: only a box that has never run a "
+                         "loop is signed for")
         life: Lifecycle = StoppedBox()
         if args.box == "ephemeral":
             try:
@@ -1635,6 +1832,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                       f"RepoRef={life.repo_ref} RunId={life.run_id}")
             print(f"# through the documents (OMNI-249): {step_document(args.name)} "
                   f"Step=start RunId={cfg.run_id} Options={box_options(cfg)}")
+            if args.redraft is not None:
+                print(f"# first (OMNI-215): {attest_document(args.name)} "
+                      f"Fixture={args.redraft} RunId={cfg.run_id}")
             print("\n".join(start_commands(cfg)))
             return 0
         ec2, ssm = _clients(args.region)
@@ -1647,7 +1847,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         box = Box(ec2, ssm, name=args.name)
         trap_sigterm()
         try:
-            out = run_once(box, cfg, limit_s=args.limit_minutes * 60, lifecycle=life)
+            out = run_once(box, cfg, limit_s=args.limit_minutes * 60, lifecycle=life,
+                           redraft=args.redraft)
         except Refused as exc:
             print(f"[scheduled] refused: {exc}", file=sys.stderr)
             return 3

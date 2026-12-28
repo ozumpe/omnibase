@@ -130,14 +130,17 @@ touch the code a rule is about. History (what changed when) belongs in
   `runtime/sensor_traces/eia.jsonl`, in D12's capture format
   (`sis/sensor_trace.py`, POLICY-FORBIDDEN). From the same download it fills a
   second trace, `eia_stocks.jsonl` (`EIA_STOCK_SERIES`, OMNI-328): gasoline and
-  crude stocks by region, at Cushing and in the SPR. No model or exam reads it,
-  and its failure never fails the capture. `read()` answers from the trace
+  crude stocks by region, at Cushing and in the SPR; and a third,
+  `eia_supply.jsonl` (`EIA_SUPPLY_SERIES`, OMNI-329): monthly movements between
+  PADDs and the U.S. supply balance. No model or exam reads either, and their
+  failure never fails the capture. The landing page's sensors view reads the
+  traces' two times, never a value (`site_export.sensors_view`, OMNI-332). `read()` answers from the trace
   alone, through the door again; `absent()` shows what EIA stated no value
   for, so a value it later blanks is visible as withdrawn. A changed value is
   a new line with a later `known_at`, never an overwrite. The first capture of a series backfills
   it, each `known_at` reconstructed from EIA's release schedule and marked
-  `reconstructed`: Thursday 17:00 ET for Friday stocks, Wednesday 17:00 ET for
-  Monday prices, after both the 2022 rule (Monday, Tuesday after a holiday) and
+  `reconstructed`: Thursday 17:00 ET for Friday stocks, 65 days after a month's end for
+  a monthly figure, Wednesday 17:00 ET for Monday prices, after both the 2022 rule (Monday, Tuesday after a holiday) and
   today's (Tuesday, Wednesday after a holiday; Tuesday was a day early, OMNI-161).
   That schedule is wrong for an irregular delay: the stocks
   for the week ending 2022-06-17 came out 12 days later, and the prices for
@@ -767,7 +770,8 @@ touch the code a rule is about. History (what changed when) belongs in
     stops as futile (`sis/futility.py`, OMNI-228), what the
     proposer's workbench may reach and spend (`sis/workbench.py`, OMNI-206),
     the contract-author approval gate
-    (`sis/contract_author.py`), the door to the public landing page
+    (`sis/contract_author.py`), which signed re-draft of a fixture may pass it
+    (`sis/fixture_attestation.py`, OMNI-215), the door to the public landing page
     (`sis/site_export.py`, OMNI-229: only public series, a rejection's
     verdict without its reason, and never a line of a run's log),
     `specs/` (the exam itself — oracles, acceptance tests, domain laws, backtest
@@ -801,7 +805,7 @@ touch the code a rule is about. History (what changed when) belongs in
     rewrite the spend cap" is inert only because `classify` checks the guardrail
     list first. Asserted in `tests/test_config.py`.
 - **The one write path into `specs/` is human-approved** (bar one sensor
-  column, below) (`sis/contract_author.py`,
+  column and a signed re-draft, below) (`sis/contract_author.py`,
   OMNI-21/26): a spec drafts into `runtime/contract_staging/` (loop-writable, no
   gate reads it), and `promote()` raises `RequiresHumanApproval` with no
   override. **What is promoted is what was reviewed** (OMNI-68): staging writes
@@ -831,6 +835,23 @@ touch the code a rule is about. History (what changed when) belongs in
   weeks in the episodic log (`staged_weeks`), and the holdout budget counts it
   by them even when the column is dropped. A model that passed waits beside
   the ledger; no branch or PR is opened for it.
+  The other exception is a signed re-draft (OMNI-215): `promote_attested()`
+  takes a rotation (the approved fixture's question and series over newer
+  weeks) without a review. The weekly AWS box drafts it before its loop starts
+  (`scripts/redraft_fixture.py`), and refuses unless the trace still starts with
+  the approved fixture's lines and those rebuild the committed `private.json` byte
+  for byte. The lines after them are not trusted, since the loop's role can write
+  the bucket: EIA's file, downloaded again, must give every value they add to the
+  new weeks or the training split, none dated before EIA can have released it, and
+  no week may show a value that came out no sooner than its answer can have. An SSM document signs
+  the digests (`infra/aws/attest_fixture.py`) with a KMS key that only its own role
+  may use, and only for a box at most two hours old, never stopped, and told
+  nothing but its boot step, so the loop has no path to a signature. `sis/fixture_attestation.py`
+  checks the signature against `specs/fixture_signer.pem` and checks again what
+  `specs/` can show: the same series, target and training start, every week newer
+  than the old set, enough weeks, no other file. A brand-new fixture, a new
+  input or a missing key is refused and stops at a human, licence check included.
+  A human still merges the PR.
 - Branches: `feature/*` → `develop` → `main`. Never push to `develop`/`main` directly
   (see workflow below).
 - Secrets: `secrets.local.yml` (gitignored) locally; AWS Secrets Manager in cloud

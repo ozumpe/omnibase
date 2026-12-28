@@ -984,6 +984,7 @@ def sns_subject(text: str) -> str:
 EIA_BULK_URL = "https://www.eia.gov/opendata/bulk/PET.zip"
 EIA_TRACE = SENSOR_TRACES_DIR / "eia.jsonl"
 EIA_STOCKS_TRACE = SENSOR_TRACES_DIR / "eia_stocks.jsonl"
+EIA_SUPPLY_TRACE = SENSOR_TRACES_DIR / "eia_supply.jsonl"
 EASTERN = ZoneInfo("America/New_York")
 _EIA_HOSTS = ("https://www.eia.gov/", "https://api.eia.gov/")
 _EIA_MEMBER = "PET.txt"
@@ -992,6 +993,7 @@ _EIA_MAX_UNZIPPED = 1_500_000_000   # 368 MB unpacked
 _EIA_MAX_LINE = 4_000_000           # the longest line was 210 KB
 _SERIES_PREFIX = b'{"series_id":"'
 _PERIOD = re.compile(r"\d{8}\Z")
+_MONTH = re.compile(r"\d{6}\Z")
 
 
 @dataclass(frozen=True)
@@ -1014,6 +1016,11 @@ class EIASeries:
     # A series released once a week, whatever day its value describes: out on
     # the first such weekday (Monday 0) on or after period + ``release_days``.
     release_weekday: int | None = None
+    # The other bound, for a check that a time is possible at all (OMNI-215): no
+    # value is out before the start of this many days after its period, or of
+    # the first such weekday from then on. The period's own day by default.
+    soonest_days: int = 0
+    soonest_weekday: int | None = None
     # False for a series EIA licenses from a third party: it may be modelled,
     # and its raw values may not be redistributed (OMNI-163). A public fixture
     # never shows it.
@@ -1024,7 +1031,18 @@ def _weekly_stocks(low: float = 10_000.0, high: float = 60_000.0) -> EIASeries:
     # Weekly Petroleum Status Report: the week ending Friday, out on Wednesday
     # at 10:30 ET, or Thursday at noon in a holiday week. Taken as Thursday 5 p.m.
     return EIASeries(SeriesRule("Thousand Barrels", low, high,
-                                period=datetime.timedelta(days=7)), 6, datetime.time(17))
+                                period=datetime.timedelta(days=7)), 6, datetime.time(17),
+                     soonest_days=5)
+
+
+def _monthly(low: float, high: float) -> EIASeries:
+    # Petroleum Supply Monthly: a month's total, out on the last working day of
+    # the second month after it (September 2026 on 30 November, May on 31 July),
+    # at most 62 days after the month's end. Taken as 65 days, at 5 p.m. EIA
+    # revises a year of it at once (Petroleum Supply Annual), and the bulk file
+    # holds only the latest figures: a backfilled month is the revised one.
+    return EIASeries(SeriesRule("Thousand Barrels", low, high,
+                                period=datetime.timedelta(days=31)), 65, datetime.time(17))
 
 
 def _weekly_utilisation() -> EIASeries:
@@ -1032,7 +1050,7 @@ def _weekly_utilisation() -> EIASeries:
     # stocks and the same release. A percentage of operable capacity; above 100
     # happens when capacity is restated late, so the range allows some room.
     return EIASeries(SeriesRule("Percent", 20.0, 115.0, period=datetime.timedelta(days=7)),
-                     6, datetime.time(17))
+                     6, datetime.time(17), soonest_days=5)
 
 
 def _weekly_retail() -> EIASeries:
@@ -1055,7 +1073,8 @@ def _daily_spot() -> EIASeries:
     # Thomson Reuters' data under licence to EIA ("Protected materials", checked
     # by Olaf on 2026-10-30): modelled here, never redistributed.
     return EIASeries(SeriesRule("Dollars per Gallon", 0.1, 15.0), 3, datetime.time(17),
-                     release_weekday=3, redistributable=False)
+                     release_weekday=3, soonest_days=1, soonest_weekday=2,
+                     redistributable=False)
 
 
 # EIA's own ids, as the bulk file writes them. A human adds a series here, with
@@ -1103,6 +1122,43 @@ EIA_STOCK_SERIES: Mapping[str, EIASeries] = {
 EIA_STOCK_RULES = SourceRules("eia", {series: spec.rule
                                       for series, spec in EIA_STOCK_SERIES.items()})
 
+# Crude oil and petroleum products together, by the month (OMNI-329): what each
+# PADD received from another by pipeline, tanker, barge and rail, and the
+# national supply balance. EIA's own monthly surveys, public, in a trace of
+# their own for the reason above. ``MXPaPb1`` is a received from b. EIA has no
+# series for the three pairs that are missing here, and leaves out a month in
+# which some small pairs moved nothing.
+EIA_SUPPLY_SERIES: Mapping[str, EIASeries] = {
+    "PET.MTTMXP1P21.M": _monthly(0, 80_000),
+    "PET.MTTMXP1P31.M": _monthly(0, 300_000),
+    "PET.MTTMXP1P51.M": _monthly(0, 15_000),
+    "PET.MTTMXP2P11.M": _monthly(0, 60_000),
+    "PET.MTTMXP2P31.M": _monthly(0, 250_000),
+    "PET.MTTMXP2P41.M": _monthly(0, 150_000),
+    "PET.MTTMXP2P51.M": _monthly(0, 5_000),
+    "PET.MTTMXP3P11.M": _monthly(0, 15_000),
+    "PET.MTTMXP3P21.M": _monthly(0, 300_000),
+    "PET.MTTMXP3P41.M": _monthly(0, 35_000),
+    "PET.MTTMXP3P51.M": _monthly(0, 50_000),
+    "PET.MTTMXP4P21.M": _monthly(0, 80_000),
+    "PET.MTTMXP4P31.M": _monthly(0, 15_000),
+    "PET.MTTMXP5P11.M": _monthly(0, 5_000),
+    "PET.MTTMXP5P21.M": _monthly(0, 40_000),
+    "PET.MTTMXP5P31.M": _monthly(0, 40_000),
+    "PET.MTTMXP5P41.M": _monthly(0, 15_000),
+    "PET.MTTFPUS1.M": _monthly(80_000, 1_300_000),           # field production
+    "PET.M_EP00_YNP_NUS_MBBL.M": _monthly(5_000, 100_000),   # biofuel plants, from 2009
+    "PET.MTTRPUS1.M": _monthly(150_000, 1_200_000),          # refinery and blender net output
+    "PET.MTTRIUS1.M": _monthly(150_000, 1_200_000),          # and their net input
+    "PET.MTTIMUS1.M": _monthly(40_000, 900_000),             # imports
+    "PET.MTTUA_NUS_1.M": _monthly(-60_000, 80_000),          # EIA's supply adjustment
+    "PET.MTTEXUS1.M": _monthly(3_000, 900_000),              # exports
+    "PET.MTTSCUS1.M": _monthly(-200_000, 200_000),           # stock change, a build is positive
+    "PET.MTTUPUS1.M": _monthly(200_000, 1_200_000),          # product supplied
+}
+EIA_SUPPLY_RULES = SourceRules("eia", {series: spec.rule
+                                       for series, spec in EIA_SUPPLY_SERIES.items()})
+
 
 class EIAFormatError(ValueError):
     """The bulk file is not shaped as the sensor was written for. Nothing is captured."""
@@ -1141,6 +1197,22 @@ def eia_period(raw: object) -> object:
     return raw
 
 
+def eia_month(raw: object) -> object:
+    """The last day of the month a monthly series' period names, or *raw* if it names none.
+
+    A month's total is dated at its end, as a week's figure is at its Friday.
+    """
+    if isinstance(raw, str) and _MONTH.match(raw):
+        try:
+            following = (datetime.date(int(raw[:4]), int(raw[4:]), 1)
+                         + datetime.timedelta(days=31)).replace(day=1)
+        except (ValueError, OverflowError):
+            return raw
+        return datetime.datetime.combine(following - datetime.timedelta(days=1),
+                                         datetime.time(), tzinfo=EASTERN)
+    return raw
+
+
 def eia_published(series: str, period: datetime.datetime,
                   declared: Mapping[str, EIASeries] = EIA_SERIES) -> datetime.datetime:
     """When a value of *series* for *period* is taken to have been out (:class:`EIASeries`)."""
@@ -1149,6 +1221,20 @@ def eia_published(series: str, period: datetime.datetime,
     if spec.release_weekday is not None:
         day += datetime.timedelta(days=(spec.release_weekday - day.weekday()) % 7)
     return datetime.datetime.combine(day, spec.release_at, tzinfo=EASTERN)
+
+
+def eia_soonest(series: str, period: datetime.datetime,
+                declared: Mapping[str, EIASeries] = EIA_SERIES) -> datetime.datetime:
+    """The earliest a value of *series* for *period* can have been out (:class:`EIASeries`).
+
+    A lower bound, where :func:`eia_published` is an upper one: a real capture
+    may see a Monday's spot price on the Wednesday, a day before the latter.
+    """
+    spec = declared[series]
+    day = period.astimezone(EASTERN).date() + datetime.timedelta(days=spec.soonest_days)
+    if spec.soonest_weekday is not None:
+        day += datetime.timedelta(days=(spec.soonest_weekday - day.weekday()) % 7)
+    return datetime.datetime.combine(day, datetime.time(), tzinfo=EASTERN)
 
 
 def eia_attribution(updated: Mapping[str, str | None], fetched_at: datetime.datetime) -> str:
@@ -1187,7 +1273,8 @@ def _eia_series(series: str, line: bytes) -> tuple[Fetched, str | None]:
     if not isinstance(decoded, dict) or decoded.get("series_id") != series \
             or not isinstance(decoded.get("data"), list):
         raise EIAFormatError(f"{series}: not a series with a list of values")
-    values = [(eia_period(pair[0]), pair[1]) if isinstance(pair, list) and len(pair) == 2
+    period = eia_month if series.endswith(".M") else eia_period
+    values = [(period(pair[0]), pair[1]) if isinstance(pair, list) and len(pair) == 2
               else (pair, None) for pair in decoded["data"]]
     return (Fetched(series, decoded.get("units"), values),
             _instant_or_none(decoded.get("last_updated")))
@@ -1200,7 +1287,7 @@ def read_eia_bulk(
 
     Streamed: only a declared series' line is decoded, and nothing over the
     limits above is read. Values go to the door as sent; only periods are
-    placed in time here (:func:`eia_period`). A declared series the file lacks
+    placed in time here (:func:`eia_period`, :func:`eia_month`). A declared series the file lacks
     is simply absent from the result, and the capture says so. *declared* is
     the sensor's own series unless a reader that never writes the trace names
     its own (the landing page's price map, ``sis.site_export.MAP_SERIES``).
@@ -1337,7 +1424,7 @@ class EIASensor:
 
     A trace holds the series it is declared with: *series* is the models' own
     unless a caller names others with their own trace (:data:`EIA_STOCK_SERIES`
-    in :data:`EIA_STOCKS_TRACE`).
+    in :data:`EIA_STOCKS_TRACE`, :data:`EIA_SUPPLY_SERIES` in :data:`EIA_SUPPLY_TRACE`).
     """
 
     def __init__(self, trace: pathlib.Path = EIA_TRACE, *,

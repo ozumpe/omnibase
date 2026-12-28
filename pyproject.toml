@@ -25,6 +25,7 @@ package-mode = false
 
 [tool.poetry.dependencies]
 ray = { version = "^2.55", extras = ["serve"] }
+cryptography = ">=48,<49"   # checks a fixture attestation's signature (sis/fixture_attestation.py)
 # Milestone 1 (the proposer stub) needs no API client. When you reach Milestone 2
 # and want a real Claude call, add the SDK with its current version:
 #   poetry add anthropic
