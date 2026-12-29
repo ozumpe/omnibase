@@ -23,7 +23,7 @@ This document has four parts:
 
 | | |
 |---|---|
-| Code | release tag **`v0.12.0`** (`var.repo_ref`), never a branch — see [Which code runs](#which-code-runs) |
+| Code | release tag **`v0.13.0`** (`var.repo_ref`), never a branch — see [Which code runs](#which-code-runs) |
 | Box | one `m7i.xlarge`, `us-east-1`, **no inbound ports**; shell via SSM only |
 | Contract | Class 1, one with room left: `sort` and `sum_of_divisors` have both converged, so re-seed a naive one on `ozumpe/testrun`'s `develop` first ([Before every run](#before-every-run-a-target-with-room-left)). Or Class 2: `roman` (built from its spec, no re-seed), `ca_price_wholesale`, or its Phase C sibling `ca_price_wholesale_dist`, judged on the same private episodes (they must be in the artifacts bucket) |
 | Where artifacts land | Jira `TES`, GitHub `ozumpe/testrun` (PRs against `develop`) |
@@ -585,7 +585,7 @@ gets the Anthropic key for search, whatever the proposer. **Before the first
 `--discovery` run, re-apply the base stack
 on your Mac** (`tofu -chdir=infra/aws apply -var create_instance=false`) if its
 last apply is older than v0.12.0: the box's role gains write access
-to `discovery/*`. The release with OMNI-367 also lets it delete under
+to `discovery/*`. v0.13.0 also lets it delete under
 `discovery/staging/`, and nowhere else. Until that is applied, a run that drops
 a staged column pages, because the column stays in the bucket.
 
@@ -894,7 +894,7 @@ builds it and the run terminates it
 
 ### Which code runs
 
-The box runs the **release tag** in `var.repo_ref` — `v0.12.0` by default
+The box runs the **release tag** in `var.repo_ref` — `v0.13.0` by default
 (OMNI-63). A tag, not `develop`: a run's results are only worth something if
 they name the code that produced them, and a branch names whatever it pointed
 at when the box booted. `tofu plan` refuses a branch unless
