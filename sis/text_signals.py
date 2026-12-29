@@ -33,7 +33,9 @@ feed takes nothing back.
 
 **Copyright.** No document text is stored: only the flag, its source's URLs
 in the trace's provenance, and a digest of each document read, so the same
-document is not paid for twice (``runtime/discovery/text_seen.jsonl``).
+document is not paid for twice (``runtime/discovery/text_seen.jsonl``). Each
+source's flags are written, then its documents marked read, before the next
+source; also when a call fails or the run is told to stop, for what was read.
 
 **Bounded**: ``discovery.text_spend_usd`` per run, checked on a worst case
 before every call and reserved under the loop's hard spend cap first, as the
@@ -238,7 +240,7 @@ class Outcome:
     stopped_on_budget: bool = False
     captured: dict[str, str] = field(default_factory=dict)    # source -> capture report
     skipped: dict[str, str] = field(default_factory=dict)     # source -> why
-    seen: list[str] = field(default_factory=list)              # digests read this run
+    failed: int = 0                                            # sources cut short by a failure
 
 
 # --- pure parts ----------------------------------------------------------------
@@ -438,18 +440,19 @@ def _raised(trace: pathlib.Path, rules: SourceRules) -> dict[str, set[datetime.d
 
 
 def extract(client: llm.LLMClient, schema: Schema, docs: Sequence[Document],
-            bounds: Bounds, outcome: Outcome) -> list[Document]:
+            bounds: Bounds, outcome: Outcome, read: list[Document]) -> None:
     """Ask the model about each document while the worst case still fits the budget.
 
-    Returns the documents actually read: only they may be recorded or marked seen.
+    Each document is added to *read* once its answer is in *outcome*, so the
+    caller knows what was read even if this raises: only those may be
+    recorded or marked seen.
     """
-    read: list[Document] = []
     for doc in docs:
         user = prompt(schema, doc, bounds.doc_chars)
         worst = call_bound_usd(len(user), bounds.output_tokens, client.model)
         if outcome.spent_usd + worst > bounds.spend_usd:
             outcome.stopped_on_budget = True
-            return read
+            return
         try:
             reply = client.complete(system=SYSTEM_PROMPT, user=user,
                                     max_tokens=bounds.output_tokens)
@@ -458,17 +461,12 @@ def extract(client: llm.LLMClient, schema: Schema, docs: Sequence[Document],
             raise
         outcome.spent_usd += reply.cost_usd
         outcome.documents += 1
-        read.append(doc)
-        if doc.digest() not in outcome.seen:
-            outcome.seen.append(doc.digest())
-        if reply.truncated:
-            outcome.rejected["a cut-off answer"] = outcome.rejected.get("a cut-off answer", 0) + 1
-            continue
-        flags, dropped = parse_flags(reply.text, doc, schema, bounds.doc_chars)
+        flags, dropped = (([], ["a cut-off answer"]) if reply.truncated else
+                          parse_flags(reply.text, doc, schema, bounds.doc_chars))
         outcome.flags.extend(flags)
+        read.append(doc)
         for why in dropped:
             outcome.rejected[why] = outcome.rejected.get(why, 0) + 1
-    return read
 
 
 def _record(source_id: str, flags: Sequence[Flag], schema: Schema, docs: Sequence[Document],
@@ -531,11 +529,20 @@ def signals(contract: str, *, client: llm.LLMClient, fetch: Callable[[str], str]
         if not fresh:
             continue
         before = len(outcome.flags)
-        read = extract(client, schema, fresh, bounds, outcome)
-        if read:     # an unread document says nothing: no week of it is written 0
-            outcome.captured[source_id] = _record(source_id, outcome.flags[before:], schema,
-                                                  read, traces / f"{source_id}.jsonl", now)
-    mark_seen(outcome.seen, seen)
+        read: list[Document] = []
+        try:
+            extract(client, schema, fresh, bounds, outcome, read)
+        except Exception as exc:  # noqa: BLE001 - a failed call costs its source's rest only
+            # The kind of error, not its message, which may quote the document.
+            outcome.failed += 1
+            outcome.skipped[source_id] = (
+                f"stopped by a failure ({type(exc.__cause__ or exc).__name__}); "
+                f"{len(fresh) - len(read)} document(s) left for the next run")
+        finally:         # also when the run is told to stop: what was read is paid for
+            if read:     # an unread document says nothing: no week of it is written 0
+                outcome.captured[source_id] = _record(source_id, outcome.flags[before:], schema,
+                                                      read, traces / f"{source_id}.jsonl", now)
+                mark_seen((d.digest() for d in read), seen)
     return outcome
 
 
@@ -580,11 +587,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     _exit_on_sigterm()
     try:
-        print(report(run(args.contract, fetch=HttpDataFetch(), page=sns_pager())))
+        outcome = run(args.contract, fetch=HttpDataFetch(), page=sns_pager())
     except TextRefused as exc:
         print(exc, file=sys.stderr)
         return 2
-    return 0
+    print(report(outcome))
+    return 1 if outcome.failed else 0
 
 
 __all__ = ["SCHEMAS", "SEEN", "SYSTEM_PROMPT", "TEXT_ADAPTERS", "TRACES", "Bounds", "Document",

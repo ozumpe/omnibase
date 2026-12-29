@@ -474,6 +474,10 @@ poetry run python -m sis.text_signals run --contract ca_price_wholesale
   it is written to `runtime/sensor_traces/text/<source>.jsonl` and never
   lowered by a later run. No document text is stored, only links and digests
   (`runtime/discovery/text_seen.jsonl`, so nothing is paid for twice).
+- A failed model call ends its source for this run and the next source goes on.
+  What was already read is kept, also when the run is stopped by its time limit;
+  the rest is read next time. The report names the source, and the command
+  exits 1.
 - Spend: `discovery.text_spend_usd` per run, reserved under the hard cap;
   documents capped by `discovery.text_max_documents`.
 

@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-370 (L107): a failed model call no longer throws away the text flags already
+  paid for. Each source's flags are written and its documents marked read before
+  the next source, also when a call is lost or refused, or the run hits its time
+  limit. The other sources are still read, and the command exits 1. No text source
+  is approved yet.
 - OMNI-369 (L106): the scout scores which way a series moved. It never read the
   target's own move, so a series that moved the wrong way ranked as high as one
   that explains the price, and could be staged first. The move now comes from the
