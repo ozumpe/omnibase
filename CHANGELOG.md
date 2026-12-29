@@ -13,6 +13,20 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-393 (L118): the `ca_price_wholesale_dist` README and the comment in
+  `sis/contract.py` describe the baseline as it is since OMNI-375: up to 52
+  trailing weekly changes from the state shown.
+- OMNI-392 (L117): the embedded-data gate also counts a table of short codes
+  whose lengths vary: 16 or more words in a row within 2 characters of each
+  other. A single character between them does not end the run.
+- OMNI-391 (L116): when an approved sensor source's traces cannot be fetched,
+  the AWS run logs and pages it and scores nothing, instead of scoring a week
+  without its adopted column. The EIA capture still runs.
+- OMNI-390 (L115): a cycle that fails after its PR opened now names that PR in
+  its result, its episodic event and its page.
+- OMNI-389 (M76): the review rules check a module name in a function that
+  imports it even if the function binds the name a second time. OMNI-385 had
+  excused it, which hid `random._os.system` from the rules.
 - OMNI-388 (L114): `QA.review` now returns its re-run `gauntlet_seed` and
   `worst_miss` on rejections and inconclusive results, and `org.run_cycle`
   records them on the episodic event instead of keeping SWE's passing seed.

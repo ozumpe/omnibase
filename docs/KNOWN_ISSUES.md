@@ -85,6 +85,10 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-393] **L118** — the `ca_price_wholesale_dist` README and a comment in `sis/contract.py` still described the baseline as the training split's 56 weekly changes after OMNI-375; both now say up to 52 trailing changes from the state
+- [OMNI-392] **L117** — `sis/memorised.py` counted a table of short codes only when every word had the same length; 16 or more words whose lengths differ by at most 2 now count too
+- [OMNI-391] **L116** — `scripts/aws_scheduled_run.py` discarded a failed fetch of the discovered and text traces, so a week could be scored, for good, without its adopted column; the failure is now logged and paged, and nothing is scored that run
+- [OMNI-390] **L115** — `org._conclude` dropped the `pr_id` an error result carried (OMNI-387), so the log and the page never named a PR opened just before the error; both now do
 - [OMNI-388] **L114** — `QA.review` discarded its re-run `gauntlet.validate` `seed` and `worst_miss`, leaving SWE's passing `gauntlet_seed` on `qa_rejected` and QA `inconclusive` episodic events; `QA.review` now carries `gauntlet_seed` and `worst_miss` on its verdict dict and `org.run_cycle` records them on QA rejections/inconclusives
 - [OMNI-387] **L113** — a transient Jira `transition` error right after `open_pr` in `SWE._finish_feature` dropped `pr_id` and restored the finished feature in `SelfModel`; `pr_id` and `SelfModel` updates are now recorded immediately after `open_pr` before `transition`
 - [OMNI-386] **L112** — `site/supply.js` `drawBalance` rendered `–` for Year-over-Year deltas whenever `stock_change` or `adjustment` flipped sign vs. 12 months earlier; `sides()` now tags items with stable keys and `drawBalance` compares against the signed opposite-side entry on sign flips
@@ -169,6 +173,7 @@ None open.
 
 ## Resolved
 
+- [OMNI-389] **M76** — `sis/review.py` excused a module name bound anywhere in a function, so a function-local `import random` followed by a second binding of `random` hid `random._os.system` from the review rules (since OMNI-385); a name imported inside a function or class, or declared `global`, is now always checked, and a comprehension's target no longer counts as the function's own
 - [OMNI-382] **M75 — `scripts/export_site_data.py` crashed with `403 AccessDenied` in `pages.yml` when `series/episodic_scored.jsonl` did not exist yet because `infra/aws/site.tf` only allowed `s3:ListBucket` on `runs/*`; `site.tf` now includes `"series/*"` and `fetch()` treats `NoSuchKey`/`404` on `SERIES_KEY` as an empty series**
 - [OMNI-381] **M74 — `_workbench_complete` skipped adding `_WORKBENCH_CLOSED` to `size` on Turn 0 (`turns == 0`), and `workbench.may_run_code` under-bounded JSON/UTF-8 tool-result framing + `_WORKBENCH_CLOSED`; Turn 0 now counts `_WORKBENCH_CLOSED`, `tool_result_text` bounds JSON-encoded bytes to `limit`, and `may_run_code` budgets `2 * _RESULT_OVERHEAD`**
 - [OMNI-380] **M73 — `parallel.stands_for` picked a trailing `not_proposed` proposer error over an earlier `rolled_back` judgement (prematurely closing/dropping model-error retrains), and `RetrainBrake.started` dropped unproposed first-cycle single-slot errors; `stands_for` now prefers judged failures and `RetrainBrake.started` re-queues unproposed first-cycle `"error"` work**
@@ -541,3 +546,8 @@ None open.
 [OMNI-386]: https://olafzumpe.atlassian.net/browse/OMNI-386
 [OMNI-387]: https://olafzumpe.atlassian.net/browse/OMNI-387
 [OMNI-388]: https://olafzumpe.atlassian.net/browse/OMNI-388
+[OMNI-389]: https://olafzumpe.atlassian.net/browse/OMNI-389
+[OMNI-390]: https://olafzumpe.atlassian.net/browse/OMNI-390
+[OMNI-391]: https://olafzumpe.atlassian.net/browse/OMNI-391
+[OMNI-392]: https://olafzumpe.atlassian.net/browse/OMNI-392
+[OMNI-393]: https://olafzumpe.atlassian.net/browse/OMNI-393

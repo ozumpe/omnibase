@@ -1849,11 +1849,15 @@ def run_cycle(
                 # The SWE's step raised after its proposal (OMNI-55): not the
                 # candidate's doing either, and as likely to repeat.
                 page(ws, store, Severity.WARNING, f"cycle error during {story_id}",
-                     f"{impl['reason']}\nCost ${cost_usd:.4f}, charged. Filed as {bug_id}.")
+                     f"{impl['reason']}\nCost ${cost_usd:.4f}, charged. Filed as {bug_id}."
+                     + (f"\nPR {impl['pr_id']} was opened before the error and is left open, "
+                        "not verified: review or close it." if impl.get("pr_id") else ""))
             breaker_bug_id = _breaker_alarm(trip)
             return _record({"status": "error" if gate == "error" else "rolled_back",
                             "reason": impl["reason"], verdict.KEY: impl.get(verdict.KEY),
                             "spec_id": spec_id, "story_id": story_id,
+                            # Set when the error came after the PR opened (OMNI-390).
+                            "pr_id": impl.get("pr_id"),
                             "candidate_sha": impl.get("candidate_sha"),
                             "baseline_sha": impl.get("baseline_sha"),
                             "resubmitted": impl.get("resubmitted"),
