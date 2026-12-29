@@ -193,11 +193,16 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
                               version=lambda: predictor().version, title=title, body=body)
     print(f"[main] futility stop: {rule.retrains} retrain(s) in a row that cut the error by "
           f"less than {rule.min_improvement:.0%} stop retraining {watched.name}")
-    return Intake(loop.model_error_trigger(
+    retrain = loop.model_error_trigger(
         loop.scored_steps(store, predictor), budget=budget, floor=floor,
         window_weeks=window, title=title, body=body, page=page,
         may_start=brake.may_start, acted=brake.acted(), resume=brake.resume,
-        report=lambda line: print(line, flush=True)), brake.started)
+        report=lambda line: print(line, flush=True))
+    if (line := org.sibling_column(watched)) is not None:
+        print(f"[main] {line}", flush=True)
+    return Intake(loop.sensor_trigger(
+        retrain, lambda done: org.sensor_turn(handles, store, watched, done),
+        title=title, body=body), brake.started)
 
 
 def run_server_loop(

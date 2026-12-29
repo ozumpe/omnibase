@@ -185,8 +185,24 @@ def _staged(env, cls: str = sensor_sources.PUBLIC) -> adoption.Staged:
     return staged
 
 
+def _passed(ledger: pathlib.Path) -> None:
+    """A model passed on the staged column, as sis.staged_exam records it."""
+    last = adoption.read_ledger(ledger)[-1]
+    if last.state == adoption.STAGED:
+        adoption.append(ledger, dataclasses.replace(last, state=adoption.PASSED))
+
+
+def _by_hand(env) -> None:
+    """A human promotes the staged column before any model was judged on it."""
+    root = env[0]
+    loaded = contract_author.load_staged(NAME, staging_dir=root / "staging")
+    contract_author.promote(loaded, approved=True, digest=loaded.digest,
+                            specs_dir=root / "specs")
+
+
 def _auto(env, pages: list[tuple[str, str]] | None = None, **kw) -> adoption.Record:
     root, backtests, ledger = env
+    _passed(ledger)
     return adoption.auto_promote(
         NAME, backtests, approved=kw.pop("approved", approved()), ledger=ledger,
         staging_dir=root / "staging", root=root,
@@ -222,6 +238,28 @@ def test_the_loop_promotes_only_in_auto_new_approved(
     assert adoption.read_ledger(staged_env[2])[-1].state == adoption.PROMOTED
 
 
+def test_auto_promotes_only_after_a_pass_from_staging(staged_env) -> None:
+    # OMNI-367: the loop used to write the column first and take a loser out again.
+    root, backtests, ledger = staged_env
+    before = _snapshot(root)
+    kw = {"approved": approved(), "ledger": ledger, "staging_dir": root / "staging",
+          "root": root, "page": lambda t, b: None}
+    assert adoption.promote_passed(NAME, backtests, **kw) is None   # nothing staged
+    _staged(staged_env)
+    with pytest.raises(RequiresHumanApproval, match="no model has passed"):
+        adoption.auto_promote(NAME, backtests, **kw)
+    assert adoption.promote_passed(NAME, backtests, **kw) is None
+    assert _snapshot(root) == before
+    with pytest.raises(adoption.NotYet):        # nor is it replaced before its verdict
+        _staged(staged_env)
+    _passed(ledger)
+    assert adoption.promote_passed("another", backtests, **kw) is None
+    done = adoption.promote_passed(NAME, backtests, **kw)
+    assert done is not None and done.state == adoption.PROMOTED and _snapshot(root) != before
+    live = private_backtests(f"specs/{NAME}/private.json")
+    assert adoption.promote_passed(NAME, live, **kw) is None    # once
+
+
 def test_a_staged_file_changed_after_staging_is_never_promoted(staged_env) -> None:
     root = staged_env[0]
     staged = _staged(staged_env)
@@ -241,7 +279,7 @@ def test_a_failed_judgement_takes_the_column_out_and_keeps_the_spend(staged_env)
     old_digest = holdout.fixture_digest(backtests, lambda p: (root / p).read_bytes())
     _staged(staged_env)
     pages: list[tuple[str, str]] = []
-    _auto(staged_env, pages)
+    _by_hand(staged_env)
     live = private_backtests(f"specs/{NAME}/private.json")
     column_digest = holdout.fixture_digest(live, lambda p: (root / p).read_bytes())
     assert column_digest is not None
@@ -262,8 +300,8 @@ def test_a_failed_judgement_takes_the_column_out_and_keeps_the_spend(staged_env)
                            lambda p: (root / p).read_bytes())
     assert spent is not None and spent.used == 1
     assert [r.state for r in adoption.read_ledger(ledger)] == [
-        adoption.STAGED, adoption.PROMOTED, adoption.REJECTED, adoption.REVERTED]
-    assert len(pages) == 2
+        adoption.STAGED, adoption.REJECTED, adoption.REVERTED]
+    assert len(pages) == 1
     assert adoption.stage(NAME, restored, candidates=[cand()], approved=approved(),
                           ledger=ledger, staging_dir=root / "staging", root=root) is None
 
@@ -271,7 +309,7 @@ def test_a_failed_judgement_takes_the_column_out_and_keeps_the_spend(staged_env)
 def test_a_passed_judgement_adopts_the_series(staged_env) -> None:
     root, _, ledger = staged_env
     _staged(staged_env)
-    _auto(staged_env)
+    _by_hand(staged_env)
     live = private_backtests(f"specs/{NAME}/private.json")
     digest = holdout.fixture_digest(live, lambda p: (root / p).read_bytes())
     assert digest is not None
@@ -306,7 +344,7 @@ def test_in_human_mode_the_revert_waits_for_a_human(
 def test_a_tampered_copy_of_the_old_contract_is_never_restored(staged_env) -> None:
     root, _, ledger = staged_env
     staged = _staged(staged_env)
-    _auto(staged_env)
+    _by_hand(staged_env)
     backup = ledger.parent / adoption.BACKUPS.name / NAME / f"{staged.digest}.json"
     data = json.loads(backup.read_text())
     path = next(p for p in data["files"] if p.endswith("_expect.json"))
@@ -322,7 +360,7 @@ def test_a_tampered_copy_of_the_old_contract_is_never_restored(staged_env) -> No
     assert _snapshot(root) == before
     # The verdict stands, and the revert is tried again until it goes through.
     assert [r.state for r in adoption.read_ledger(ledger)] == [
-        adoption.STAGED, adoption.PROMOTED, adoption.REJECTED]
+        adoption.STAGED, adoption.REJECTED]
 
 
 # --- the PR 333 review ---------------------------------------------------------
@@ -354,6 +392,7 @@ def test_a_contract_on_another_ones_fixture_adopts_into_that_fixture(staged_env)
                             approved=approved(), ledger=ledger,
                             staging_dir=root / "staging", root=root)
     assert staged is not None and staged.directory.name == NAME
+    _passed(ledger)
     adoption.auto_promote(other, backtests, approved=approved(), ledger=ledger,
                           staging_dir=root / "staging", root=root)
     live, _ = _live(root)
@@ -429,7 +468,7 @@ def test_a_revert_cut_short_is_finished_by_the_next_settle(
     root, _, ledger = staged_env
     original = _snapshot(root)
     _staged(staged_env)
-    _auto(staged_env)
+    _by_hand(staged_env)
     live, digest = _live(root)
     lost = _event(digest, "rolled_back", "backtest")
 
@@ -449,13 +488,13 @@ def test_a_revert_cut_short_is_finished_by_the_next_settle(
     lineage = root / "specs" / NAME / fixture_columns.LINEAGE_FILE
     assert {p: b for p, b in _snapshot(root).items() if p != lineage} == original
     states = [r.state for r in adoption.read_ledger(ledger)]
-    assert states == [adoption.STAGED, adoption.PROMOTED, adoption.REJECTED, adoption.REVERTED]
+    assert states == [adoption.STAGED, adoption.REJECTED, adoption.REVERTED]
 
 
 def test_a_second_column_waits_for_the_first_ones_verdict(staged_env) -> None:
     root, _, ledger = staged_env
     _staged(staged_env)
-    _auto(staged_env)
+    _by_hand(staged_env)
     live, _ = _live(root)
     with pytest.raises(FixtureRefused, match="no verdict yet"):
         adoption.stage(NAME, live, candidates=[cand("EXT.B.W")], approved=approved(),
@@ -476,10 +515,14 @@ def test_a_human_verdict_settles_the_staged_column(staged_env) -> None:
 def test_each_automatic_write_is_audited_and_a_missing_pager_is_said(
         staged_env, capsys: pytest.CaptureFixture[str]) -> None:
     root, _, ledger = staged_env
-    _staged(staged_env)
+    staged = _staged(staged_env)
     _auto(staged_env)
     assert "nobody is paged" in capsys.readouterr().err
-    _settle(staged_env, [_event(_live(root)[1], "rolled_back", "backtest")])
+    # Taken out again: the last word was a loss, as when a human says so.
+    adoption.append(ledger, dataclasses.replace(
+        next(r for r in adoption.read_ledger(ledger) if r.digest == staged.digest),
+        state=adoption.REJECTED))
+    _settle(staged_env, [])
     rows = [json.loads(line) for line in
             (ledger.parent / "operator_audit.jsonl").read_text().splitlines()]
     assert [r["path"] for r in rows] == [f"specs/{NAME}"] * 2
@@ -572,7 +615,7 @@ def test_a_decoy_taken_out_leaves_the_futility_stop_standing(
     before = basis()
     assert before == "training=none"
     _staged(staged_env)
-    _auto(staged_env)
+    _by_hand(staged_env)
     assert basis().startswith(f"{before};fixture=")
     _settle(staged_env, [_event(_live(root)[1], "rolled_back", "backtest")])
     assert (root / "specs" / NAME / fixture_columns.LINEAGE_FILE).is_file()
@@ -583,7 +626,7 @@ def test_a_series_a_sibling_contract_adopted_is_passed_over(
         staged_env, monkeypatch: pytest.MonkeyPatch) -> None:
     root, _, ledger = staged_env
     _staged(staged_env)
-    _auto(staged_env)
+    _by_hand(staged_env)
     live, digest = _live(root)
     _settle(staged_env, _seq_on(digest))
     second = "EXT.B.W"
@@ -621,7 +664,7 @@ def test_a_staged_value_the_trace_does_not_hold_is_not_promoted(
 def test_a_malformed_backup_is_refused_not_a_crash(staged_env, text: str) -> None:
     root, _, ledger = staged_env
     staged = _staged(staged_env)
-    _auto(staged_env)
+    _by_hand(staged_env)
     adoption._backup_path(ledger, NAME, staged.digest).write_text(text)
     with pytest.raises(FixtureRefused):
         _settle(staged_env, [_event(_live(root)[1], "rolled_back", "backtest")])

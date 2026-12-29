@@ -660,6 +660,56 @@ DISCOVERY_STEPS = (("sis.discovery", "worklist", "worklist"),
 _RESYNCED = ("loop.log", "episodic.jsonl", "episodic_state.json", "llm_calls.jsonl")
 
 
+def staged_lines(run_id: str) -> tuple[str, str]:
+    """Shell before and after the loop for a staged sensor column (OMNI-367).
+
+    Before: the staged column, the adoption ledger and the held models from the
+    bucket, so that a cycle can judge the column or bring its model. The
+    sources' traces, which the column is checked against, came with the EIA
+    trace. After: what the loop decided, back to the private bucket however it
+    ended, since discovery runs only after a clean exit. Whatever cannot be
+    fetched leaves no column on the box, and then nothing is written back, or
+    an empty folder would replace the bucket's. A failed write-back pages.
+    """
+    pairs = [(local, prefix) for local, prefix in DISCOVERY_DIRS
+             if prefix in ("discovery/staging", "discovery/state")]
+    fetch = "".join(f"""  mkdir -p {local}
+  if ! aws s3 sync "s3://$ARTIFACTS_BUCKET/{prefix}/" {local}/ --only-show-errors \\
+      2>"$HOME/.sis-staged.err"; then
+    echo "[scheduled] staged column: could not fetch {prefix}/: \\
+$(tr '\\n' ' ' < "$HOME/.sis-staged.err" | tail -c 300); no column is judged this run" \\
+      | tee -a "$log"
+    staged_kept=0
+  fi
+""" for local, prefix in pairs)
+    keep = "".join(f"""  if ! aws s3 sync {local}/ "s3://$ARTIFACTS_BUCKET/{prefix}/" \\
+      {"--delete " if prefix == "discovery/staging" else ""}--only-show-errors \\
+      2>"$HOME/.sis-staged.err"; then
+    discovery_page "could not write {prefix}/ back after the loop: \\
+$(tr '\\n' ' ' < "$HOME/.sis-staged.err" | tail -c 300)"
+  fi
+""" for local, prefix in pairs)
+    before = f"""discovery_page() {{
+  echo "[scheduled] sensor discovery: $1" | tee -a "$log"
+  if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
+    aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \\
+        --subject "sis: sensor discovery could not keep its state" \\
+        --message "Run {run_id}: $1. The next box may repeat work or pay twice." \\
+        >/dev/null 2>&1 \\
+      || echo "[scheduled] sensor discovery: the page could not be sent" | tee -a "$log"
+  fi
+}}
+staged_kept=0
+if [ -n "${{ARTIFACTS_BUCKET:-}}" ]; then
+  staged_kept=1
+{fetch}  if [ "$staged_kept" = 0 ]; then rm -rf runtime/contract_staging; fi
+fi
+"""
+    return before, f"""if [ "$staged_kept" = 1 ]; then
+{keep}fi
+"""
+
+
 def discovery_lines(contract: str, run_id: str,
                     minutes: int = DEFAULT_DISCOVERY_MINUTES) -> str:
     """Shell for sensor discovery after the loop (OMNI-321). Never ends the run.
@@ -721,17 +771,7 @@ $(tr '\\n' ' ' < "$err" | tail -c 300); skipped" | tee -a "$log"
 """ for module, command, tag in DISCOVERY_STEPS)
     unclean = "|".join(re.escape(m) for m in (_CRASHED, _INTERRUPTED, _HOLDING))
     resync = " ".join(_RESYNCED)
-    return f"""discovery_page() {{
-  echo "[scheduled] sensor discovery: $1" | tee -a "$log"
-  if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
-    aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \\
-        --subject "sis: sensor discovery could not keep its state" \\
-        --message "Run {run_id}: $1. The next box may repeat work or pay twice." \\
-        >/dev/null 2>&1 \\
-      || echo "[scheduled] sensor discovery: the page could not be sent" | tee -a "$log"
-  fi
-}}
-discover() {{
+    return f"""discover() {{
   local err="$HOME/.sis-discovery.err" dest f left status
   local until=$((SECONDS + {minutes * 60}))
   if [ -z "${{ARTIFACTS_BUCKET:-}}" ]; then
@@ -820,8 +860,10 @@ def runner_script(cfg: RunConfig) -> str:
     start, end = start_marker(cfg.run_id), exit_marker(cfg.run_id)
     fetch = (private_fixture_lines(cfg.contract, end) + history_lines(end)
              + trace_lines(cfg.run_id, cfg.contract))
-    discovery = (discovery_lines(cfg.contract, cfg.run_id, cfg.discovery_minutes)
-                 if cfg.discovery else "")
+    staged, keep_staged = staged_lines(cfg.run_id) if cfg.discovery else ("", "")
+    discovery = keep_staged + (
+        discovery_lines(cfg.contract, cfg.run_id, cfg.discovery_minutes)
+        if cfg.discovery else "")
     return f"""#!/bin/bash
 # Written by scripts/aws_scheduled_run.py (OMNI-168) for run {cfg.run_id}. No secrets.
 set -o pipefail
@@ -853,7 +895,7 @@ if ! poetry run python scripts/check_connections.py --deep 2>&1 | sed -u 's/^/[c
   echo "[scheduled] check_connections failed; nothing was spent" | tee -a "$log"
   echo "{end} 1" | tee -a "$log"; exit 1
 fi
-poetry run python -u main.py {flags} 2>&1 | tee -i -a "$log"
+{staged}poetry run python -u main.py {flags} 2>&1 | tee -i -a "$log"
 code=$?
 {discovery}echo "{end} $code" | tee -a "$log"
 """

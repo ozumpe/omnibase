@@ -20,9 +20,10 @@ from __future__ import annotations
 import datetime
 import logging
 import math
+import pathlib
 import sys
 import traceback
-from collections.abc import Mapping
+from collections.abc import Callable, Collection, Mapping
 from typing import Any
 
 import ray
@@ -38,6 +39,9 @@ from sis import (
     parallel,
     promotion,
     review,
+    sensor_sources,
+    staged_cycle,
+    staged_exam,
     verdict,
     workbench,
 )
@@ -232,15 +236,35 @@ def parallel_slots(spec: Any, wanted: int, *, available_usd: float,
                          proposal_usd=proposal_usd, least_usd=least_usd, review_usd=review_usd)
 
 
+def held_model_usd(full_usd: float) -> float:
+    """What the CEO reserves for a cycle that brings a held model (OMNI-367).
+
+    Its proposal is paid for, so only the review is left, never more than
+    *full_usd*, an ordinary cycle's reservation. Reads the configuration.
+    """
+    try:
+        return min(full_usd, workbench_estimate_usd(0.0, llm.configured_model(role="reviewer")))
+    except (cost.UnpricedModel, ValueError):
+        return full_usd
+
+
 def planned_estimate_usd(handles: dict[str, Any], contract_name: str | None = None,
-                         estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
+                         estimate_usd: float = DEFAULT_ESTIMATE_USD,
+                         available_usd: float | None = None) -> float:
     """What :func:`run_cycle` will reserve for a cycle on *contract_name* (OMNI-240).
 
-    None means the configured default contract, as for ``run_cycle``.
+    None means the configured default contract, as for ``run_cycle``. Only when
+    an ordinary cycle does not fit *available_usd* is it asked whether the next
+    one brings a held model, which costs less (OMNI-367).
     """
     named = contract_name or config.get("contracts.default")
     spec = ray.get(handles["SelfModel"].contract_by_name.remote(named)) if named else None
-    return reserved_usd(spec, estimate_usd)
+    full = reserved_usd(spec, estimate_usd)
+    if available_usd is None or full <= available_usd:
+        return full
+    turn = next_turn(handles, episodic.get_episodic_store(), spec)
+    return (held_model_usd(full) if turn is not None and turn.kind == staged_cycle.BRING
+            else full)
 
 
 def cut_off_retry_limit(impl: Mapping[str, Any], retry_limit: int) -> int | None:
@@ -987,6 +1011,45 @@ def bootstrap() -> dict[str, Any]:
     return handles
 
 
+def sensor_turn(handles: Mapping[str, Any], store: episodic.EpisodicStore, spec: Any,
+                skip: Collection[str] = ()) -> staged_cycle.Turn | None:
+    """What the next cycle on *spec* does about a sensor column (OMNI-367), or None.
+
+    Reads the configuration. A ledger or a staged change that cannot be read is
+    said and never stops ordinary cycles.
+    """
+    try:
+        return staged_cycle.turn(
+            spec, store, default_budget=int(config.get("brakes.holdout_budget")),
+            count_repeats=bool(config.get("brakes.holdout_count_repeats")), skip=skip,
+            page=lambda title, body: page(handles["Workspace"], store, Severity.WARNING,
+                                          title, body))
+    except Exception as exc:  # noqa: BLE001 - an ordinary cycle needs none of it
+        print(f"[sis] WARNING: the staged sensor column cannot be read: "
+              f"{type(exc).__name__}: {exc}", file=sys.stderr)
+        return None
+
+
+def sibling_column(spec: Any) -> str | None:
+    """:func:`sis.staged_cycle.sibling`; one that cannot be read is said by sensor_turn."""
+    try:
+        return staged_cycle.sibling(spec)
+    except Exception as exc:  # noqa: BLE001 - a log line never stops a run
+        return f"WARNING: the staged sensor column cannot be read: {type(exc).__name__}: {exc}"
+
+
+def next_turn(handles: Mapping[str, Any], store: episodic.EpisodicStore, spec: Any
+              ) -> staged_cycle.Turn | None:
+    """:func:`sensor_turn`, or None while *spec* has a feature with a committed step.
+
+    That feature is finished first.
+    """
+    if not isinstance(spec, FeatureContract) or (
+            ray.get(handles["SelfModel"].feature.remote(spec.name)) or {}).get("steps"):
+        return None
+    return sensor_turn(handles, store, spec)
+
+
 def neutral_cycle_status(impl: Mapping[str, Any]) -> str | None:
     """The neutral status an implementation outcome is recorded under, or None. Pure.
 
@@ -1041,6 +1104,9 @@ def cycle_summary(result: Mapping[str, Any]) -> str:
     elif status == "error":
         detail = " ".join(str(result.get("reason") or "no reason recorded").split())
         detail = detail.removeprefix("error: ")
+    elif status == episodic.STAGED_PASS:
+        detail = (f"a model passed every gate with the staged column {result.get('column')} in; "
+                  "it is held until the column is in specs/")
     elif status in ("verified_awaiting_human_merge", "feature_step"):
         base, cand = result.get("baseline_latency"), result.get("candidate_latency")
         timing = (f" (baseline {base:.6f}s -> candidate {cand:.6f}s)"
@@ -1357,7 +1423,11 @@ def run_cycle(
     def _record(res: dict[str, Any], cost: float = 0.0) -> dict[str, Any]:
         # The id the cycle's episodic record is written under, on the result
         # too: the futility stop records a retrain under it (OMNI-255).
-        res.setdefault("cycle_id", episodic.EpisodicEvent.new_cycle_id())
+        res.setdefault("cycle_id", seen.get("cycle_id") or episodic.EpisodicEvent.new_cycle_id())
+        # A cycle spent on a staged sensor column (OMNI-367): not a retrain of
+        # the merged model, and its judgement counts by the held-out weeks.
+        if (turn := seen.get("sensor")) is not None:
+            res.update(staged=turn.record.digest, column=turn.column, staged_weeks=turn.weeks)
         res.setdefault("contract", known_contract["name"])
         budget = held["budget"]
         if budget is not None and res["contract"] == budget.contract:
@@ -1391,6 +1461,10 @@ def run_cycle(
         try:
             event = episodic.event_from_cycle_result(
                 res, cost_usd=cost, proposer=proposer, model=res["model"])
+            if seen.get("recorded"):
+                # A staged judgement wrote its own row, and is in the budget already.
+                res.setdefault("holdout", budget.as_dict() if budget is not None else None)
+                return _saved(res)
             if budget is not None and event.holdout_digest == budget.digest:
                 # Reported with the outcome: where the budget stands after it,
                 # which is where the step's next candidate finds it.
@@ -1399,6 +1473,9 @@ def run_cycle(
             store.append(event)
         except Exception:  # noqa: BLE001
             pass
+        return _saved(res)
+
+    def _saved(res: dict[str, Any]) -> dict[str, Any]:
         # Persist the CEO's brake/spend state so it survives a restart (L9). A
         # failure opens the breaker (OMNI-157, H12); the cycle's outcome stands.
         if not seen.get("unpersisted") and (unsaved := _persist_brakes()) is not None:
@@ -1495,10 +1572,18 @@ def run_cycle(
                      f"holdout budget spent: {budget.contract}", holdout.refusal(budget))
                 return _record({"status": holdout.HOLDOUT_SPENT,
                                 "holdout": budget.as_dict()})
+        # A staged sensor column to judge, or its held model to bring (OMNI-367).
+        turn = next_turn(handles, store, named_spec)
+        if turn is not None and turn.refused:
+            print(f"[sis] staged column {turn.column} is not judged this cycle: {turn.refused}",
+                  file=sys.stderr)
+            turn = None
+        if turn is not None and turn.kind == staged_cycle.BRING:
+            seen["reserved"] = held_model_usd(estimate_usd)     # its proposal is paid for
         # Several candidates at once (OMNI-353), when asked for and affordable.
         # A feature with a committed step is finished or revised: one candidate.
         slots: parallel.Slots | None = None
-        if ((wanted := int(config.get("loop.parallel_candidates"))) > 1
+        if (turn is None and (wanted := int(config.get("loop.parallel_candidates"))) > 1
                 and isinstance(named_spec, FeatureContract)
                 and not (ray.get(sm.feature.remote(named_spec.name)) or {}).get("steps")):
             state = ray.get(ceo.state_snapshot.remote())
@@ -1519,7 +1604,7 @@ def run_cycle(
         if slots is not None:
             approved = ray.get(ceo.reserve_slots.remote(slots.reservations()))
         else:
-            approved = ray.get(ceo.reserve.remote(estimate_usd))
+            approved = ray.get(ceo.reserve.remote(float(seen["reserved"])))
         if not approved:
             settled = int(ray.get(ceo.state_snapshot.remote())["version"]) != before_version
             if settled and (unsaved := _persist_brakes()) is not None:
@@ -1533,7 +1618,7 @@ def run_cycle(
                                 "breaker_bug_id": _breaker_alarm(why)})
             econ = ray.get(ceo.economics.remote())
             page(ws, store, Severity.CRITICAL, "spend cap reached: cycle refused",
-                 f"A cycle estimated at ${estimate_usd:.2f} would exceed the budget: "
+                 f"A cycle estimated at ${seen['reserved']:.2f} would exceed the budget: "
                  f"spent ${econ['spent_usd']:.4f} of ${econ['budget_usd']:.2f}. No cycle "
                  "runs until the budget (brakes.budget_usd) is raised.")
             return _record({"status": "budget_denied"})
@@ -1542,9 +1627,23 @@ def run_cycle(
             return _record({"status": "circuit_breaker_open", "breaker_bug_id": bug_id,
                             "brakes_unpersisted": str(unsaved)})
 
+        if turn is not None and turn.kind == staged_cycle.JUDGE:
+            # No plan, story or branch: nothing is built until the column is in specs/.
+            seen.update(sensor=turn, cycle_id=episodic.EpisodicEvent.new_cycle_id(),
+                        story_id=f"staged column {turn.column}")
+            held["budget"] = turn.budget
+            print(f"[sis] this cycle tries the staged column {turn.column} "
+                  f"(digest {turn.record.digest[:12]}); specs/ is not touched", flush=True)
+            impl = _try_column(turn, None)
+            _implemented(impl)
+            return _retried(impl, {"spec_id": "none", "feature_story_id": seen["story_id"]},
+                            lambda limit: _try_column(turn, limit))
+
         # A Class-2 feature already built has nothing to plan (OMNI-149, L52): the
         # check costs nothing, so it comes before any page or issue is filed.
-        built = None if retrain else ray.get(swe.already_built.remote(contract_name))
+        # A held model must be judged against the merged one, as a retrain is.
+        improving = retrain or turn is not None
+        built = None if improving else ray.get(swe.already_built.remote(contract_name))
         if built is not None:
             known_contract["name"] = built["contract"]
             trip = _neutral()
@@ -1581,19 +1680,36 @@ def run_cycle(
         # What earlier runs rejected, from this box's log and the logs fetched
         # from earlier boxes: a new box must not pay to judge it again (OMNI-189).
         earlier = _earlier_rejections(store)
-        if slots is not None:
+        brought: dict[str, Any] = {}    # the held model, in place of a proposal
+        if slots is not None or turn is not None:
             asked = ray.get(swe.question.remote(story_id, contract_name, earlier=earlier,
-                                                retrain=retrain))
-            if asked is not None and "ask" in asked:
+                                                retrain=improving))
+            if asked is not None and "ask" in asked and slots is not None:
                 return _several(slots, asked["ask"], plan, earlier)
-            if asked is not None:
+            if asked is not None and "ask" in asked and turn is not None:
+                print(f"[sis] the first candidate is the model held for {turn.column}: it "
+                      "passed from staging, and its proposal is paid for", flush=True)
+                brought["proposal"] = Proposal(turn.held, 0.0, turn.model)
+            elif asked is not None:
                 _implemented(asked["done"])
                 return _conclude(asked["done"], plan)
             # One candidate after all (a branch left by an earlier run holds a
             # step already): what is reserved covers it, and its outcome
-            # replaces all of it.
+            # replaces all of it. Only a held model's review was reserved, and
+            # this step may ask for a proposal.
+            elif turn is not None and float(seen["reserved"]) < estimate_usd:
+                if not ray.get(ceo.reserve_retry.remote(0.0, estimate_usd)):
+                    trip = _neutral()
+                    return _record({"status": "budget_denied", "spec_id": spec_id,
+                                    "story_id": story_id,
+                                    "breaker_bug_id": _breaker_alarm(trip)})
+                seen["reserved"] = estimate_usd
+                if (unsaved := _persist_brakes()) is not None:
+                    bug_id = _stop_unpersisted(unsaved)
+                    return _record({"status": "circuit_breaker_open", "breaker_bug_id": bug_id,
+                                    "brakes_unpersisted": str(unsaved)})
         pending = swe.implement.remote(story_id, contract_name, earlier=earlier,
-                                      retrain=retrain)
+                                      retrain=improving, **brought)
         # From here the SWE may pay for a proposal. Its step reports the cost
         # even when it fails (OMNI-55), unless its process dies: then the
         # cost is unknown, and _failed charges the reservation (OMNI-157).
@@ -1601,6 +1717,75 @@ def run_cycle(
         impl = ray.get(pending)
         seen["implementing"] = False
         _implemented(impl)
+
+        def _again(limit: int) -> dict[str, Any]:
+            pending = swe.implement.remote(story_id, contract_name, limit,
+                                           earlier=earlier, retrain=improving)
+            seen["implementing"] = True
+            again: dict[str, Any] = ray.get(pending)
+            seen["implementing"] = False
+            return again
+
+        return _retried(impl, plan, _again)
+
+    def _try_column(turn: staged_cycle.Turn, limit: int | None) -> dict[str, Any]:
+        """A proposal for the staged column, judged from staging (OMNI-367).
+
+        The result is shaped as ``SWE.implement``'s, its cost always on it. A
+        process killed on the way leaves what the CEO reserved, saved before
+        this, and a column with no verdict.
+        """
+        spec = named_spec
+        assert isinstance(spec, FeatureContract)
+        merged = str(ray.get(ws.live_target_source.remote(spec.target_path)) or "")
+        local = pathlib.Path(spec.target_file)
+        merged = merged or (local.read_text(encoding="utf-8") if local.exists() else "")
+        proposers: Any = Proposer
+        worker = proposers.remote()
+        try:
+            with staged_exam.opened(spec, turn.record.digest, approved=sensor_sources.load(),
+                                    **staged_cycle.where()) as exam:
+                made: Proposal = ray.get(worker.propose.remote(
+                    {"current_source": merged, "baseline_latency": 0.0,
+                     "contract": exam.contract, "history": turn.notes, "findings": (),
+                     "task": turn.task, "output_limit": limit}, number=1, spend_usd=None))
+        except ray.exceptions.RayError as exc:
+            # Its process ended: what it spent is unknown, so all of it is charged.
+            made = Proposal(None, float(seen["reserved"]), failure="error",
+                            reason=episodic.error_reason(exc, "the proposer's process ended"))
+        finally:
+            ray.kill(worker)
+        impl: dict[str, Any] = {
+            "passed": False, "pr_id": None, "contract": spec.name, "cost_usd": made.cost_usd,
+            "model": made.model, "usage": made.usage, "candidate_sha": made.sha,
+            "proposed": made.answered}
+        if made.candidate is None:
+            cut_off = made.failure == "cut_off"
+            reason = f"proposer: {made.reason}" if made.failure != "error" else made.reason
+            return {**impl, **verdict.carried(
+                        reason, "error" if made.failure == "error" else "proposer"),
+                    **({"cut_off": True, "cut_off_limit": made.limit} if cut_off else {})}
+        total = float(seen["precharged"]) + made.cost_usd
+        try:
+            result, after = staged_cycle.judged(
+                turn, spec, made.candidate, incumbent=merged or None, store=store,
+                default_budget=int(config.get("brakes.holdout_budget")),
+                count_repeats=bool(config.get("brakes.holdout_count_repeats")),
+                proposer=proposer, cost_usd=total, model=made.model,
+                cycle={"cycle_id": seen["cycle_id"], "story_id": seen["story_id"],
+                       "usage": made.usage},
+                page=lambda title, body: page(ws, store, Severity.WARNING, title, body))
+        except Exception as exc:  # noqa: BLE001 - reported with its cost, never lost
+            traceback.print_exception(exc, file=sys.stderr)
+            return {**impl, **verdict.carried(episodic.error_reason(
+                exc, "while judging a staged column, after the proposal"), "error")}
+        if after is not None:
+            seen["recorded"], held["budget"] = True, after
+        return {**impl, **result}
+
+    def _retried(impl: dict[str, Any], plan: Mapping[str, Any],
+                 again: Callable[[int], dict[str, Any]]) -> dict[str, Any]:
+        """The cycle's end, after *again* where the first proposal was cut off."""
         cost_usd = float(seen["cost_usd"])
 
         # A proposal cut off at its output limit is retried once, at a larger
@@ -1654,11 +1839,7 @@ def run_cycle(
                                         "brakes_unpersisted": str(unsaved)}, cost_usd)
                     print(f"[sis] proposal cut off at {first_limit} output tokens "
                           f"(${cost_usd:.4f}); retrying once at {retry_limit}", file=sys.stderr)
-                    pending = swe.implement.remote(story_id, contract_name, retry_limit,
-                                                   earlier=earlier, retrain=retrain)
-                    seen["implementing"] = True
-                    impl = ray.get(pending)
-                    seen["implementing"] = False
+                    impl = again(retry_limit)
                     cost_usd += float(impl.get("cost_usd", 0.0))
                     called["model"] = impl.get("model") or called["model"]
                     called["usage"] = impl.get("usage")
@@ -1862,6 +2043,16 @@ def run_cycle(
                             "baseline_sha": impl.get("baseline_sha"),
                             "resubmitted": impl.get("resubmitted"),
                             "bug_id": bug_id, "breaker_bug_id": breaker_bug_id,
+                            "economics": ray.get(ceo.economics.remote()),
+                            "provenance": ray.get(sm.provenance.remote())}, cost_usd)
+
+        # Passed on a staged sensor column (OMNI-367): accepted by the gauntlet and
+        # held. No branch and no PR, so nothing for a review, QA or a canary yet.
+        if impl.get("staged_pass"):
+            trip = _outcome(success=True)
+            return _record({"status": episodic.STAGED_PASS, "spec_id": spec_id,
+                            "story_id": story_id, "candidate_sha": impl.get("candidate_sha"),
+                            "breaker_bug_id": _breaker_alarm(trip),
                             "economics": ray.get(ceo.economics.remote()),
                             "provenance": ray.get(sm.provenance.remote())}, cost_usd)
 

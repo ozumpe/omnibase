@@ -14,9 +14,9 @@ all FORBIDDEN):
   `adopted` record the outcome in `runtime/discovery/adoptions.jsonl`, keyed
   by the held-out weeks, so a rejected series is not tried again on them.
 - Story 3: `policy.sensor_adoption` (host-only, default `human`). With
-  `auto_new_approved`, `stage` also promotes the column itself, after
-  checking the staged files again against the live contract, the
-  approved file and the captured trace, and pages. `python -m sis.adoption settle --contract NAME`
+  `auto_new_approved`, `settle` promotes the column itself once a model has
+  passed on it from staging (OMNI-367), after checking the staged files again
+  against the live contract, the approved file and the captured trace, and pages. `python -m sis.adoption settle --contract NAME`
   reads the holdout judgements on the column's fixture. A model that passed
   and was merged records the series as adopted. A candidate the backtest gate
   refused records it as rejected; a fault, a review or a declined PR decides
@@ -34,7 +34,7 @@ all FORBIDDEN):
   lacks, so the tail could not judge a model that reads it. The same goes
   for a private sensor column.
 - Story 5: `tests/test_adoption_end_to_end.py` plants a driver and a decoy
-  in synthetic data; the decoy is adopted first, loses its judgement in the
+  in synthetic data; the decoy is promoted first, loses its judgement in the
   real backtest gate and comes out; the driver is adopted and stays; the two
   verdicts use two judgements of one shared budget. The scout's ranking is
   tested on its own (`tests/test_scout.py`), so this test starts from its
@@ -44,13 +44,43 @@ all FORBIDDEN):
   can be judged on the staged column while `specs/` stays as it is. See
   "Judging a column before it is promoted" below.
 
-Two differences from the flow below:
-- The loop does not judge from staging by itself yet: `auto_new_approved`
-  still writes the column to `specs/` first and takes a loser out again, and
-  the weekly run only stages. Until that is built, you start the judgement.
-- The AWS box is rebuilt from git and the bucket each run, so an automatic
-  write there would last one run. The box therefore only stages, whatever the
-  setting says; you promote from your own machine.
+- The loop does it by itself (OMNI-367, `sis/staged_cycle.py`): see "What a
+  cycle does with a staged column" below.
+
+One difference from the flow below: the AWS box is rebuilt from git and
+the bucket each run, so an automatic write there would last one run. The box
+therefore stages and judges, whatever the setting says; you promote from your
+own machine.
+
+## What a cycle does with a staged column (OMNI-367)
+
+- **It tries the column.** While a column staged for the contract has no
+  verdict, a cycle proposes a model on the contract with the column in. The
+  prompt names the series, and shows it in the training split unless the source
+  is private. `sis.staged_exam` gives the verdict, as described in the next
+  section.
+- **Only the contract it was staged for judges it.** Another contract on the
+  same fixture waits until it is settled; the loop names it when it starts.
+- **What starts it.** Any cycle on the contract. With the model-error trigger,
+  a waiting column also starts one cycle per process without a breach, so a
+  weekly run spends up to one proposal on it, inside the run's budget. That
+  cycle is not a retrain: the futility stop does not count it, and a breach
+  that led to it still gets its retrain, unless a model passed.
+- **Checked before the spend:** the staged change, the source's approval and the
+  holdout budget. What fails there is said in the log, and the cycle is an
+  ordinary one.
+- **Brakes.** The proposal is reserved, saved and charged like any other. A run
+  killed on the way leaves the reservation counted and the column staged. A pass
+  counts as an accepted improvement, a loss as a failure.
+- **Nothing is built.** No Confluence page, story, branch or PR; the record is
+  the episodic row, the ledger and the page. A loss files a bug.
+- **A candidate that never names the series is not judged**, since its result
+  would say nothing about the column. After three candidates that left the
+  column undecided, cycles leave it to you.
+- **The held model comes first.** Once you have promoted the column, the next
+  cycle takes the model that passed as its candidate, for no proposal cost. It
+  goes through the gauntlet, the review and QA (only the review's cost is reserved), must beat the merged model, and
+  ends in a normal PR. If that turns it down, cycles are ordinary again.
 
 ## Judging a column before it is promoted (OMNI-350)
 
@@ -90,6 +120,11 @@ episodic record.
 With `--discovery`, after the scout and inside `--discovery-minutes`, the run
 calls `sis.adoption settle` and then `stage` for its contract, always in mode
 `human`. Nothing on the box writes `specs/`, pushes or merges.
+
+A column staged one week is judged by the loop of the next week's run
+(OMNI-367): the staged change, the ledger and the held models are fetched before
+the loop and written back after it, however it ended. If they can't be fetched,
+no column is judged that run, and the bucket's copy stays as it is.
 
 - The staged change goes to the private bucket under `discovery/staging/`, in
   a folder named for the fixture's contract (`ca_price_wholesale`, also for a

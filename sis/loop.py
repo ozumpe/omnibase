@@ -32,7 +32,7 @@ from typing import TYPE_CHECKING, Any
 
 from sis import artifact_sync, holdout
 from sis.artifact_sync import ArtifactSync
-from sis.episodic import CONVERGED_STATUSES, EpisodicEvent
+from sis.episodic import CONVERGED_STATUSES, STAGED_PASS, EpisodicEvent
 
 if TYPE_CHECKING:
     import datetime
@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from sis.modelled_actors import ModelledActor
     from sis.ports import Cloud
     from sis.prediction_error import Step
+    from sis.staged_cycle import Turn
 
 
 class Action(str, Enum):
@@ -535,6 +536,41 @@ def model_error_trigger(
     return _trigger
 
 
+def sensor_trigger(
+    inner: Callable[[], Work | None], waiting: Callable[[frozenset[str]], Turn | None],
+    *, title: str, body: str,
+) -> Callable[[], Work | None]:
+    """*inner*, and a cycle for a sensor column that waits for one (OMNI-367).
+
+    A column is staged because the model has weeks it cannot explain, which may
+    never breach an error budget: without this it would wait for a breach that
+    does not come. *inner* is asked first. *waiting* is what the next cycle
+    would do about the column, less the keys given to it: one process starts
+    one cycle to judge a staged column and one to bring its held model.
+    """
+    from sis.staged_cycle import JUDGE
+
+    done: set[str] = set()
+
+    def _trigger() -> Work | None:
+        if (work := inner()) is not None:
+            return work
+        turn = waiting(frozenset(done))
+        if turn is None:
+            return None
+        done.add(turn.key)
+        if turn.refused:
+            print(f"[loop] staged column {turn.column} is not judged: {turn.refused}", flush=True)
+            return None
+        why = (f"the staged sensor column {turn.column} has no verdict yet"
+               if turn.kind == JUDGE else
+               f"{turn.column} is in the contract now, and the model that passed on it waits")
+        print(f"[loop] a cycle starts: {why}", flush=True)
+        return Work(title, f"{body}\n\nWhy this cycle runs (sensor column):\n- {why}")
+
+    return _trigger
+
+
 def carried_work(record: EpisodicEvent, *, title: str, body: str) -> Work:
     """The retrain an earlier run left open, as the :class:`Work` that carries it on. Pure.
 
@@ -649,6 +685,13 @@ class RetrainBrake:
             return
         self._read.add("history")       # this process's own retrains say the rest
         status = str(result.get("status"))
+        if result.get("staged"):
+            # The cycle tried a staged sensor column (OMNI-367): the merged model
+            # was not retrained, so nothing counts and the retrain is still due.
+            # Unless a model passed: it answers the breach once its column is in.
+            if status != STAGED_PASS:
+                self._open["work"] = work
+            return
         proposed = bool(result.get("proposed"))
         # Only a retrain that got a proposal counts: a refused cycle (budget,
         # holdout, pause) or a proposer error retrained nothing (OMNI-237,
@@ -940,8 +983,9 @@ def serve(
         active = contract_name or org.running_contract()
         econ = ray.get(ceo.economics.remote())  # read-only; no telemetry side effects
         # What the cycle will reserve, the workbench's included (OMNI-240).
-        budget_ok = econ["spent_usd"] + org.planned_estimate_usd(handles, contract_name, estimate) \
-            <= econ["budget_usd"]
+        budget_ok = econ["spent_usd"] + org.planned_estimate_usd(
+            handles, contract_name, estimate,
+            econ["budget_usd"] - econ["spent_usd"]) <= econ["budget_usd"]
         breaker_open = bool(ray.get(ceo.breaker_open.remote()))
         paused = ray.get(ceo.pause_reason.remote()) is not None
         held_by = None

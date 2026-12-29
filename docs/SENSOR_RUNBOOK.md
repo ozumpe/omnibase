@@ -451,7 +451,7 @@ Adopting a ranked series as a model input is the next step
 the contract's fixture for your review. The weekly AWS run does this after the
 scout when it runs with `--discovery` (OMNI-349). A candidate model can be
 judged on the staged column before you promote it (`python -m sis.staged_exam`,
-OMNI-350). See `docs/SENSOR_ADOPTION.md`.
+OMNI-350), and a cycle on the contract does it by itself (OMNI-367). See `docs/SENSOR_ADOPTION.md`.
 
 ## Text sources to dated flags (OMNI-326)
 

@@ -64,6 +64,7 @@ _NOT_JUDGING = {
     # Reading the record of past cycles.
     ("futility", "episodic"), ("holdout", "episodic"), ("site_export", "episodic"),
     ("adoption", "episodic"), ("parallel", "episodic"), ("staged_exam", "episodic"),
+    ("staged_cycle", "episodic"),
     # The feature branch's name.
     ("adapters", "feature"), ("promotion", "feature"),
     # What is offered for adoption; the staged column is judged by guarded code.

@@ -91,6 +91,14 @@ resource "aws_iam_role_policy" "least" {
         ]
       },
       {
+        # Deletes only what discovery staged (OMNI-367): a column that lost must
+        # leave the bucket, or the next box would fetch it again.
+        Sid      = "DropStagedColumns"
+        Effect   = "Allow"
+        Action   = "s3:DeleteObject"
+        Resource = "${aws_s3_bucket.artifacts.arn}/discovery/staging/*"
+      },
+      {
         # Publish is the pager; GetTopicAttributes is check_connections.py's
         # read-only preflight. This one topic only (OMNI-62).
         Sid      = "PageTheOperator"

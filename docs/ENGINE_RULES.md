@@ -764,7 +764,8 @@ touch the code a rule is about. History (what changed when) belongs in
     OMNI-35), how a sensor column gets into a fixture, which one, and the
     screen on training weeks (`sis/fixture_columns.py`, `sis/adoption.py`,
     `sis/pretest.py`, OMNI-325), the judgement of a candidate on a staged
-    column (`sis/staged_exam.py`, OMNI-350), how a step with several candidates divides its
+    column (`sis/staged_exam.py`, OMNI-350) and when a cycle does it
+    (`sis/staged_cycle.py`, OMNI-367), how a step with several candidates divides its
     spend (`sis/parallel.py`, OMNI-353), what a candidate may remember of its exam and
     which weeks count then (`sis/memorised.py`, OMNI-226), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
@@ -826,8 +827,8 @@ touch the code a rule is about. History (what changed when) belongs in
   The exception (OMNI-325, `docs/SENSOR_ADOPTION.md`): with
   `policy.sensor_adoption: auto_new_approved` (host-only), `sis/adoption.py`
   promotes a staged change that is exactly one new input column from an
-  approved source, re-checked from disk by `sis/fixture_columns.py`, and
-  removes it again after a failed judgement. A private or licensed series goes
+  approved source, re-checked from disk by `sis/fixture_columns.py`, and only
+  after a model passed on it from staging (OMNI-367). A private or licensed series goes
   only into the gitignored fixture. The command holds the run lock, and each
   write is audited and paged. The files, and the lineage that carries the
   spent holdout judgements over, belong to the fixture, so every contract
@@ -841,6 +842,13 @@ touch the code a rule is about. History (what changed when) belongs in
   weeks in the episodic log (`staged_weeks`), and the holdout budget counts it
   by them even when the column is dropped. A model that passed waits beside
   the ledger; no branch or PR is opened for it.
+  A cycle does this by itself (OMNI-367, `sis/staged_cycle.py`): while a column
+  staged for its contract has no verdict, it proposes on that exam and judges
+  there, under the same brakes and holdout budget, both checked before the
+  spend. A candidate that never names the series is not judged, and three
+  undecided candidates leave the column to a human. Once the column is in
+  `specs/`, the held model is the next cycle's first candidate and passes every
+  normal step.
   The other exception is a signed re-draft (OMNI-215): `promote_attested()`
   takes a rotation (the approved fixture's question and series over newer
   weeks) without a review. The weekly AWS box drafts it before its loop starts
