@@ -39,6 +39,7 @@ import re
 import threading
 import time
 from collections.abc import Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, replace
 from typing import Any, Literal
 
@@ -51,6 +52,7 @@ from sis.contract import (
     OptimizationContract,
     default_contract,
 )
+from sis.events import EVENT_RULES
 from sis.paths import PROJECT_ROOT
 
 MODEL = llm.DEFAULT_ANTHROPIC_MODEL  # back-compat: the default model
@@ -275,6 +277,7 @@ def propose(
     output_limit: int | None = None,
     spend_usd: float | None = None,
     number: int = 1,
+    task: str = "",
 ) -> str:
     """Return a candidate replacement for *contract*'s target module.
 
@@ -301,6 +304,10 @@ def propose(
     *number* is its place among those made for the same step (OMNI-353): from
     the second on, the prompt asks for another approach than the obvious one.
 
+    *task* is what the engine itself asks of this proposal beyond the contract
+    (a staged sensor column to use, OMNI-367): an instruction, unlike *history*,
+    so never a candidate's or a reviewer's text. For a feature contract only.
+
     *contract* says what the candidate must implement and be judged by; it
     falls back to the bootstrap ``sum_of_divisors`` contract when omitted, so
     existing callers keep working unchanged.
@@ -316,11 +323,11 @@ def propose(
                          int(config.get("proposer.workbench_runs"))):
         assert isinstance(spec, FeatureContract)
         return _workbench_complete(
-            spec, _build_prompt(current_source, spec, history) + _findings_section(findings)
+            spec, _build_prompt(current_source, spec, history, task) + _findings_section(findings)
             + _another_approach(number), output_limit, spend_usd)
     if isinstance(spec, FeatureContract):
         return _complete(_BUILD_SYSTEM_PROMPT,
-                         _build_prompt(current_source, spec, history)
+                         _build_prompt(current_source, spec, history, task)
                          + _findings_section(findings) + _another_approach(number),
                          output_limit)
     if not isinstance(spec, OptimizationContract):  # pragma: no cover - two classes exist
@@ -382,7 +389,7 @@ def _user_prompt(current_source: str, baseline_latency: float, spec: Optimizatio
 
 
 def _build_prompt(current_source: str, spec: FeatureContract,
-                  history: Sequence[str] = ()) -> str:
+                  history: Sequence[str] = (), task: str = "") -> str:
     """The per-call prompt for building *spec*'s module from its specification.
 
     What the gauntlet judges it by, as far as the implementer may see it: the
@@ -415,7 +422,9 @@ def _build_prompt(current_source: str, spec: FeatureContract,
     if split is not None:
         # Less the pretest gate's validation tail when it screens (OMNI-325):
         # the tail's answers stay out of sample.
-        parts.append(_training_section(split))
+        parts.append(_training_section(split, pretest.held_out_series(spec.backtests)))
+    if task:
+        parts.append(f"\n{task}\n")
     parts.append(
         f"\nThe current module, which fails a gate (fix it):\n\n{current_source}\n"
         if current_source.strip() else "\nThere is no module yet: write it from scratch.\n")
@@ -524,13 +533,17 @@ def _sampled_bar(spec: FeatureContract) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _training_section(training: TrainingSplit) -> str:
+def _training_section(training: TrainingSplit, shown: AbstractSet[str] | None = None) -> str:
     """The training split as compact tables the model can fit on (OMNI-205).
 
     One table per series (``period value``), because mixed anchors are not
     aligned (Friday stocks, Monday prices; :mod:`sis.replay`). Everything in it
     is committed under ``specs/`` and became known before the first held-out
     question, so it shows nothing git does not and nothing of the exam.
+
+    *shown* names the series an episode's state shows
+    (:func:`sis.pretest.held_out_series`); any other one is context. Not known,
+    only the event flags are taken for context.
     """
     state = training.state
     by_series: dict[str, list[dict[str, Any]]] = {}
@@ -544,14 +557,15 @@ def _training_section(training: TrainingSplit) -> str:
         "a row per period (`period value`); in an episode a value appears only once "
         "it was published (its `known_at`), which is the day of its period or later. "
         f"Fit your model on it. The series to forecast is `{training.target}`.\n"]
-    # Another source's series is context (OMNI-227, the refinery-outage events):
-    # shown here to learn from, never in an episode's state.
-    own = {str(r.get("source")) for r in by_series.get(training.target, [])}
+    # A series no episode shows is context (OMNI-227, the refinery-outage events):
+    # here to learn from. An adopted sensor column has another source than the
+    # target too, but the episodes show it (OMNI-367).
     for series in sorted(by_series):
         records = sorted(by_series[series], key=lambda r: str(r["event_time"]))
         unit = records[0].get("unit", "")
         context = ("; context only: an episode's state never shows it"
-                   if own and str(records[0].get("source")) not in own else "")
+                   if (series not in shown if shown is not None
+                       else records[0].get("source") == EVENT_RULES.source) else "")
         parts.append(f"\n{series} ({unit}), {len(records)} periods{context}:\n")
         parts.append("".join(f"{str(r['event_time'])[:10]} {r['value']}\n" for r in records))
     if state["absent"]:

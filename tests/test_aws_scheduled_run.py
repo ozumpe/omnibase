@@ -1160,6 +1160,11 @@ def test_the_box_writes_only_where_a_run_writes() -> None:
     assert keys == {"runs/*", "traces/*", "series/*", "discovery/*", "fixtures/*"}
     assert sr.REDRAFTS == "fixtures"   # OMNI-215
     assert sr.TRACE_KEY.startswith("traces/") and sr.SERIES_KEY.startswith("series/")
+    # It deletes only a staged column that is settled (OMNI-367).
+    assert base.count("DeleteObject") == 1
+    drop = base.split('Sid      = "DropStagedColumns"')[1].split("Sid")[0]
+    assert '"s3:DeleteObject"' in drop
+    assert re.findall(r'artifacts\.arn\}/([^"]*)"', drop) == ["discovery/staging/*"]
     read = base.split('Sid      = "ReadArtifacts"')[1].split("Sid")[0]
     assert "PutObject" not in read
 

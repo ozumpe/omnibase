@@ -394,7 +394,8 @@ def stage(name: str, backtests: Sequence[Backtest], *,
     weeks = weeks_key(backtests)
     if (waits := awaiting(records, staged_digest(home, staging_dir),
                           digest, weeks)) is not None:
-        raise NotYet(f"{waits.source}/{waits.series} is staged and waits for a review "
+        raise NotYet(f"{waits.source}/{waits.series} is staged for {waits.contract} and waits for "
+                     "a review or its judgement "
                      f"(digest {waits.digest}): python -m sis.contract_author review {home}")
     # Another contract on the same fixture may have adopted or rejected a series already.
     shown = _series(old)

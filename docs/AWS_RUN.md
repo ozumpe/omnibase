@@ -465,7 +465,7 @@ aws s3 cp runtime/sensor_traces/eia.jsonl \
 On the laptop, fetch it into `runtime/sensor_traces/eia.jsonl` and build the
 fixture there ("Build a fixture" in `docs/SENSOR_RUNBOOK.md`). The
 instance role writes only under `runs/`, `traces/`, `series/`, `discovery/` and
-`fixtures/` (OMNI-246, OMNI-215);
+`fixtures/` (OMNI-246, OMNI-215), and deletes only under `discovery/staging/`;
 it reads the whole bucket.
 
 ### 6. While it runs (box, a second session)
@@ -585,7 +585,9 @@ gets the Anthropic key for search, whatever the proposer. **Before the first
 `--discovery` run, re-apply the base stack
 on your Mac** (`tofu -chdir=infra/aws apply -var create_instance=false`) if its
 last apply is older than v0.12.0: the box's role gains write access
-to `discovery/*`.
+to `discovery/*`. The release with OMNI-367 also lets it delete under
+`discovery/staging/`, and nowhere else. Until that is applied, a run that drops
+a staged column pages, because the column stays in the bucket.
 
 **Re-draft an approved fixture (`--redraft ca_price_wholesale`, OMNI-215).** Off
 unless asked for, ephemeral boxes only. Before the loop starts, the box drafts

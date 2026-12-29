@@ -198,6 +198,8 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
         window_weeks=window, title=title, body=body, page=page,
         may_start=brake.may_start, acted=brake.acted(), resume=brake.resume,
         report=lambda line: print(line, flush=True))
+    if (line := org.sibling_column(watched)) is not None:
+        print(f"[main] {line}", flush=True)
     return Intake(loop.sensor_trigger(
         retrain, lambda done: org.sensor_turn(handles, store, watched, done),
         title=title, body=body), brake.started)

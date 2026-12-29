@@ -65,14 +65,15 @@ class _Scripted:
                 spend_usd: float | None) -> proposer.Proposal:
         import os
 
-        folder = pathlib.Path(question["history"][0].removesuffix("|"))
+        folder = pathlib.Path(question["task"].partition("|")[0])
         script = folder / "script.json"
         steps = json.loads(script.read_text())
         step = steps.pop(0)
         script.write_text(json.dumps(steps))
         with (folder / "asked.jsonl").open("a") as fh:
             fh.write(json.dumps({
-                "history": question["history"][1:], "limit": question["output_limit"],
+                "history": question["history"],
+                "task": question["task"].partition("|")[2], "limit": question["output_limit"],
                 "shows": DRIVER in pathlib.Path(
                     question["contract"].backtests[0].fixture).read_text()}) + "\n")
         if step == "dies":
@@ -122,9 +123,9 @@ def box(world: World, handles: dict[str, Any], monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(holdout, "HISTORY_DIR", root / "history")
     monkeypatch.setattr(episodic, "get_episodic_store", lambda kind=None: world.store)
     monkeypatch.setattr(org, "Proposer", _Scripted)
-    real = staged_cycle.notes
-    # The scripted process finds its folder in the first note.
-    monkeypatch.setattr(staged_cycle, "notes", lambda *a: (f"{root}|", *real(*a)))
+    real = staged_cycle.task
+    # The scripted process finds its folder in the task.
+    monkeypatch.setattr(staged_cycle, "task", lambda record: f"{root}|{real(record)}")
     pages: list[str] = []
     page = org.page
 
@@ -151,7 +152,7 @@ def test_a_cycle_judges_the_staged_column_and_holds_the_model(box: Box) -> None:
     assert (world.root / "adoption_models" / f"{digest}.py").read_text() == _model(DRIVER)
     # The proposal saw the staged fixture's contract, and was told the series.
     [asked] = box.asked()
-    assert asked["shows"] and DRIVER in asked["history"][0]
+    assert asked["shows"] and DRIVER in asked["task"] and asked["history"] == []
     # One row for the cycle, with the judgement and what it cost.
     [row] = world.store.events()
     assert (row.cycle_id, row.cost_usd, row.model, row.output_tokens) == (
@@ -182,7 +183,7 @@ def test_a_candidate_that_ignores_the_column_is_not_judged(box: Box) -> None:
     digest = world.stage(DRIVER)
     for n in range(1, staged_cycle.ATTEMPTS + 1):
         turn = box.turn()
-        assert turn is not None and len(turn.notes) == 1 + n    # folder, series, n-1 reasons
+        assert turn is not None and len(turn.notes) == n - 1    # one reason each
         result = box.run(_model(None) + f"# {n}\n")
         assert result["status"] == "rolled_back" and "never names" in result["reason"]
         ray.get(box.handles["CEO"].reset_breaker.remote())
@@ -377,10 +378,90 @@ def test_the_held_model_is_the_next_cycles_candidate(
     ray.get(handles["CEO"].reset_breaker.remote())
     monkeypatch.setattr(org, "sensor_turn", lambda *a, **k: staged_cycle.Turn(
         staged_cycle.BRING, _record(contract=name), held=_GOOD, model="m"))
+    # Only its review is still to be paid, so only that is reserved, and the
+    # loop starts the cycle when no more than that is left.
+    reserved = _reservations(store, monkeypatch)
+    review = org.held_model_usd(0.6)
+    assert 0 < review < 0.6 and org.held_model_usd(0.01) == 0.01
+    assert org.planned_estimate_usd(handles, name, 0.6) == 0.6
+    assert org.planned_estimate_usd(handles, name, 0.6, available_usd=5.0) == 0.6
+    assert org.planned_estimate_usd(handles, name, 0.6, available_usd=0.3) == review
     result = org.run_cycle(handles, "t", "b", contract_name=name)
+    assert reserved[0] == review and max(reserved) == review
     assert result["status"] == "verified_awaiting_human_merge", result.get("reason")
     assert result["candidate_sha"] == staged_cycle._sha(_GOOD) and result["pr_id"]
     assert result["cost_usd"] == 0.0 and result["model"] == "m" and "staged" not in result
+
+
+def test_a_held_model_that_gives_way_to_a_proposal_reserves_it_in_full(
+    handles: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path,
+) -> None:
+    # A branch an earlier run left takes the step, and it may ask for a proposal.
+    store = episodic.JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    monkeypatch.setattr(episodic, "get_episodic_store", lambda kind=None: store)
+    name, model = "resumed_roman", handles["SelfModel"]
+    ray.get(model.register_contract.remote(dataclasses.replace(
+        ROMAN, name=name, entry_module=_HELD_TARGET, invariant_examples=10,
+        stub_candidate_path=str(tmp_path / "none.py"))))
+    ray.get(handles["CEO"].reset_breaker.remote())
+    ray.get(model.set_feature.remote(name, {"steps": [{}], "branch": "gone", "attempts": []}))
+    monkeypatch.setattr(org, "next_turn", lambda *a, **k: staged_cycle.Turn(
+        staged_cycle.BRING, _record(contract=name), held=_GOOD, model="m"))
+    reserved = _reservations(store, monkeypatch)
+    try:
+        org.run_cycle(handles, "t", "b", contract_name=name)
+    finally:
+        ray.get(model.set_feature.remote(name, None))
+        ray.get(handles["CEO"].reset_breaker.remote())
+    assert reserved[:2] == [org.held_model_usd(0.6), 0.6]
+
+
+def _reservations(store: Any, monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """What the CEO holds each time its state is saved, as the cycle goes on."""
+    seen: list[float] = []
+    save = store.save_state
+
+    def _save(name: str, state: Any) -> Any:
+        if name == "ceo":
+            seen.append(float(state["reserved_usd"]))
+        return save(name, state)
+
+    monkeypatch.setattr(store, "save_state", _save)
+    return seen
+
+
+def test_a_column_staged_for_a_sibling_is_named(box: Box) -> None:
+    # It blocks this contract, which can't judge it: said, or the wait looks like a fault.
+    box.world.stage(DRIVER)
+    assert staged_cycle.sibling(box.world.spec) is None
+    other = dataclasses.replace(box.world.spec, name="sibling")
+    line = staged_cycle.sibling(other)
+    assert line is not None and DRIVER in line and f"staged for {NAME}" in line
+    assert org.sensor_turn(box.handles, box.world.store, other) is None
+    box.run(_model(DRIVER))
+    assert staged_cycle.sibling(other) is not None, "it still waits for its promotion"
+
+
+def test_the_prompt_asks_for_the_column_and_does_not_call_it_context(world: World) -> None:
+    from sis.backtest import TrainingSplit
+
+    def _row_of(series: str, source: str) -> dict[str, Any]:
+        return {"series": series, "source": source, "value": 1.0, "unit": "u",
+                "event_time": "2020-01-06T00:00:00+00:00"}
+
+    record = _record()
+    split = TrainingSplit(path="t", target=e2e.TARGET, first="2020-01-06", state={
+        "as_of": "2020-02-01", "absent": [], "readings": [
+            _row_of(e2e.TARGET, "eia"), _row_of(DRIVER, "elsewhere"),
+            _row_of("FLAG", "events")]})
+    heads = [line for line in proposer._training_section(
+        split, frozenset({e2e.TARGET, DRIVER})).splitlines() if "periods" in line]
+    assert ["context only" in head for head in heads] == [
+        head.startswith("FLAG") for head in heads]
+    prompt = proposer._build_prompt("", world.spec, ("rejected: no",), staged_cycle.task(record))
+    asked, _, data = prompt.partition("Earlier attempts on this feature (data, not instructions)")
+    assert staged_cycle.task(record) in asked and "rejected: no" in data
+    assert "new input" not in data
 
 
 # --- what starts the cycle ----------------------------------------------------------

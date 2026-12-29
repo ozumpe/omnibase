@@ -59,7 +59,8 @@ class Turn:
 
     kind: str                           # JUDGE or BRING
     record: adoption.Record
-    notes: tuple[str, ...] = ()         # for the proposer's prompt (JUDGE)
+    task: str = ""                      # what the proposer is asked to do (JUDGE)
+    notes: tuple[str, ...] = ()         # and why earlier candidates failed, as data
     budget: holdout.Budget | None = None    # before the judgement (JUDGE)
     weeks: str = ""                     # sis.holdout.weeks_key (JUDGE)
     held: str = ""                      # the held model's source (BRING)
@@ -136,14 +137,33 @@ def reads(code: str, series: str) -> bool:
     return series in code
 
 
-def notes(record: adoption.Record, tried: Iterable[EpisodicEvent]) -> tuple[str, ...]:
-    """What the proposer is told about the column: names and reasons, never a value. Pure."""
+def blocked_by(records: Sequence[adoption.Record], *, contract: str, staged: str,
+               fixture: str, weeks: str) -> adoption.Record | None:
+    """Another contract's column, staged on the same fixture and still waiting. Pure.
+
+    Only the contract it was staged for judges it, and until then *contract*
+    can stage none of its own.
+    """
+    waits = adoption.awaiting(records, staged, fixture, weeks)
+    return waits if waits is not None and waits.contract != contract else None
+
+
+def task(record: adoption.Record) -> str:
+    """What the proposer is asked to do with the column: names only, never a value. Pure.
+
+    An instruction, not data: the source is one a human approved, and the
+    sensor door admits plain identifiers only (:mod:`sis.sensor_input`).
+    """
     shown = ("its values are not in the training data, because the source is private"
              if record.private else "the training data shows it")
-    return (f"a new input is being tried: series {record.series} from source {record.source}. "
+    return (f"A new input is being tried: series {record.series} from source {record.source}. "
             f"An episode's state shows its readings like the others; {shown}. Write a model "
-            f"that reads {record.series} by name and uses it to lower the error",
-            *(f"rejected: {e.reject_reason}" for e in tried if e.reject_reason))
+            f"that reads {record.series} by name and uses it to lower the error.")
+
+
+def notes(tried: Iterable[EpisodicEvent]) -> tuple[str, ...]:
+    """Why earlier candidates on the column were rejected, for the prompt's history. Pure."""
+    return tuple(f"rejected: {e.reject_reason}" for e in tried if e.reject_reason)
 
 
 # --- I/O -----------------------------------------------------------------------
@@ -211,7 +231,26 @@ def turn(spec: Any, store: EpisodicStore, *, default_budget: int, count_repeats:
     except Exception as exc:  # noqa: BLE001 - said, and the cycle is an ordinary one
         return Turn(JUDGE, record, refused=" ".join(f"{type(exc).__name__}: {exc}".split()))
     return Turn(JUDGE, record, budget=budget, weeks=weeks,
-                notes=notes(record, undecided(events, spec.name, record.fixture)))
+                task=task(record), notes=notes(undecided(events, spec.name, record.fixture)))
+
+
+def sibling(spec: Any) -> str | None:
+    """A line naming another contract's staged column that keeps *spec* waiting, or None."""
+    if not isinstance(spec, FeatureContract) or not spec.backtests:
+        return None
+    files = where()
+    home = (holdout.fixture_home(spec.backtests) or "").removeprefix("specs/")
+    other = blocked_by(
+        adoption.read_ledger(files["ledger"]), contract=spec.name,
+        staged=adoption.staged_digest(home, files["staging_dir"]),
+        fixture=adoption.fixture_digest(
+            spec.backtests, adoption.contract_files(spec.backtests, root=files["root"])),
+        weeks=holdout.weeks_key(spec.backtests))
+    if other is None:
+        return None
+    return (f"the sensor column {other.source}/{other.series} was staged for {other.contract}, "
+            f"which shares its fixture with {spec.name}: only a run on {other.contract} judges "
+            f"it, and {spec.name} gets no column of its own until it is settled")
 
 
 def judged(found: Turn, spec: FeatureContract, code: str, *, incumbent: str | None,
@@ -244,5 +283,5 @@ def judged(found: Turn, spec: FeatureContract, code: str, *, incumbent: str | No
              verdict.KEY: rejected.to_dict()}, done.budget)
 
 
-__all__ = ["ATTEMPTS", "BRING", "JUDGE", "Turn", "judged", "notes", "reads", "to_bring",
-           "to_judge", "turn", "undecided", "where"]
+__all__ = ["ATTEMPTS", "BRING", "JUDGE", "Turn", "blocked_by", "judged", "notes", "reads",
+           "sibling", "task", "to_bring", "to_judge", "turn", "undecided", "where"]

@@ -22,7 +22,9 @@ release renames that heading to the new tag.
   `specs/`, without a second proposal. `auto_new_approved` promotes a column
   only after a model passed on it, in `sis.adoption settle`; it used to write
   the column first. The `--discovery` run fetches the staged column, the ledger
-  and the held models before the loop and writes them back after it.
+  and the held models before the loop and writes them back after it. The box's
+  role may delete under `discovery/staging/` only (base stack apply needed), so
+  a column that lost leaves the bucket.
 - OMNI-393 (L118): the `ca_price_wholesale_dist` README and the comment in
   `sis/contract.py` describe the baseline as it is since OMNI-375: up to 52
   trailing weekly changes from the state shown.

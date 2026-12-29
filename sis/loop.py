@@ -983,8 +983,9 @@ def serve(
         active = contract_name or org.running_contract()
         econ = ray.get(ceo.economics.remote())  # read-only; no telemetry side effects
         # What the cycle will reserve, the workbench's included (OMNI-240).
-        budget_ok = econ["spent_usd"] + org.planned_estimate_usd(handles, contract_name, estimate) \
-            <= econ["budget_usd"]
+        budget_ok = econ["spent_usd"] + org.planned_estimate_usd(
+            handles, contract_name, estimate,
+            econ["budget_usd"] - econ["spent_usd"]) <= econ["budget_usd"]
         breaker_open = bool(ray.get(ceo.breaker_open.remote()))
         paused = ray.get(ceo.pause_reason.remote()) is not None
         held_by = None

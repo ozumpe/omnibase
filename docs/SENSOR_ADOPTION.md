@@ -59,6 +59,8 @@ own machine.
   prompt names the series, and shows it in the training split unless the source
   is private. `sis.staged_exam` gives the verdict, as described in the next
   section.
+- **Only the contract it was staged for judges it.** Another contract on the
+  same fixture waits until it is settled; the loop names it when it starts.
 - **What starts it.** Any cycle on the contract. With the model-error trigger,
   a waiting column also starts one cycle per process without a breach, so a
   weekly run spends up to one proposal on it, inside the run's budget. That
@@ -77,7 +79,7 @@ own machine.
   column undecided, cycles leave it to you.
 - **The held model comes first.** Once you have promoted the column, the next
   cycle takes the model that passed as its candidate, for no proposal cost. It
-  goes through the gauntlet, the review and QA, must beat the merged model, and
+  goes through the gauntlet, the review and QA (only the review's cost is reserved), must beat the merged model, and
   ends in a normal PR. If that turns it down, cycles are ordinary again.
 
 ## Judging a column before it is promoted (OMNI-350)
