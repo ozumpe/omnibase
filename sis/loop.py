@@ -30,7 +30,7 @@ from dataclasses import dataclass, field, replace
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
-from sis import artifact_sync, holdout
+from sis import artifact_sync, budget_share, holdout
 from sis.artifact_sync import ArtifactSync
 from sis.episodic import CONVERGED_STATUSES, STAGED_PASS, EpisodicEvent
 
@@ -873,6 +873,107 @@ def sync_artifacts(sync: ArtifactSync | None, workspace: Any, *, final: bool) ->
               f"({', '.join(result.uploaded) or 'nothing to sync'})", flush=True)
 
 
+@dataclass(frozen=True)
+class ActorIntake:
+    """One modelled actor's part of a loop that works for several (OMNI-358)."""
+
+    contract: str
+    trigger: Callable[[], Work | None]
+    after_cycle: Callable[[Work, Mapping[str, Any]], None] | None = None
+    share: float = 1.0      # its budget share, relative to the others'
+
+
+@dataclass(frozen=True)
+class ActorTurn:
+    """The cycle that runs next: whose, on what, and the most it may spend."""
+
+    actor: ActorIntake
+    work: Work
+    allowance_usd: float
+
+
+class ActorTurns:
+    """Whose cycle runs next in a loop for several modelled actors (OMNI-358).
+
+    Holds what one run knows about each actor: the work its trigger gave it, its
+    cycles, what it spent and why its turn ended. Who goes next and what it may
+    spend is :func:`sis.budget_share.grant`. No Ray and no I/O beyond the triggers.
+
+    A trigger is asked only while its actor holds no work: a firing is handed
+    out once, so work that must wait for a sibling is kept here.
+    """
+
+    def __init__(self, actors: Sequence[ActorIntake], *, pool_usd: float,
+                 converged_after: int) -> None:
+        self.actors = {a.contract: a for a in actors}
+        if len(self.actors) != len(actors):
+            raise ValueError("a loop has one intake per contract")
+        self.shares = {a.contract: a.share for a in actors}
+        self.portions = budget_share.portions(self.shares)
+        self.pool_usd = max(0.0, pool_usd)
+        self.after = converged_after
+        self.spent = dict.fromkeys(self.actors, 0.0)
+        self.ended: dict[str, str] = {}     # why an actor's turn is over
+        # Those with work that :meth:`next` last found no money for.
+        self.out_of_share: tuple[str, ...] = ()
+        self._waiting: dict[str, Work] = {}
+        self._statuses: dict[str, list[str]] = {name: [] for name in self.actors}
+
+    def open(self) -> list[str]:
+        """The actors whose turn is not over, in the order they were declared."""
+        return [name for name in self.actors if name not in self.ended]
+
+    def next(self, needs: Mapping[str, float], *, left_usd: float) -> ActorTurn | None:
+        """The next cycle among the actors in *needs*, or None.
+
+        *needs* names the actors that may start a cycle now, each with the least
+        its cycle needs. None when none has work, or when what is left of every
+        share is too little (:attr:`out_of_share` names them then).
+        """
+        for name in needs:
+            if name not in self._waiting and (
+                    work := self.actors[name].trigger()) is not None:
+                self._waiting[name] = work
+        asking = [budget_share.Asking(name, self._waiting[name].trigger,
+                                      len(self._statuses[name]), least)
+                  for name, least in needs.items() if name in self._waiting]
+        granted = budget_share.grant(asking, shares=self.shares, spent=self.spent,
+                                     pool_usd=self.pool_usd, left_usd=left_usd)
+        self.out_of_share = tuple(a.name for a in asking) if granted is None else ()
+        if granted is None:
+            return None
+        return ActorTurn(self.actors[granted.name], self._waiting.pop(granted.name),
+                         granted.allowance_usd)
+
+    def took(self, turn: ActorTurn, result: Mapping[str, Any], spent_usd: float) -> str | None:
+        """Take in a finished cycle; why its actor's turn is over now, else None."""
+        name = turn.actor.contract
+        self.spent[name] += max(0.0, spent_usd)
+        self._statuses[name].append(str(result.get("status")))
+        note = holdout_stop_note(result) or budget_stop_note(result)
+        if note is None and converged(self._statuses[name], self.after):
+            note = (f"{name} has converged ({max(1, self.after)} cycle(s) in a row found "
+                    "nothing to improve)")
+        if note is not None:
+            self.ended[name] = note
+        return note
+
+    def lines(self) -> list[str]:
+        """One line per actor for the end of the run."""
+        def why(name: str) -> str:
+            return self.ended.get(name) or (
+                "work waiting" if name in self._waiting else "no further work")
+
+        return [f"[loop] {name}: {len(self._statuses[name])} cycle(s), spent "
+                f"${self.spent[name]:.4f}, share ${self.portions[name] * self.pool_usd:.2f}; "
+                f"{why(name)}" for name in self.actors]
+
+
+def _left(econ: Mapping[str, float]) -> float:
+    """What the spend cap has left, from ``CEO.economics()``. Pure."""
+    return float(econ["budget_usd"]) - float(econ["spent_usd"])
+
+
 def _install_signal_handlers(stop: threading.Event) -> None:
     def _handler(signum: int, frame: Any) -> None:
         stop.set()
@@ -893,7 +994,7 @@ def _install_signal_handlers(stop: threading.Event) -> None:
 
 def serve(
     handles: dict[str, Any],
-    trigger: Callable[[], Work | None],
+    trigger: Callable[[], Work | None] | None = None,
     *,
     interval_s: float = 30.0,
     estimate_usd: float | None = None,
@@ -908,6 +1009,7 @@ def serve(
     artifact_sync_every: int | None = None,
     after_cycle: Callable[[Work, Mapping[str, Any]], None] | None = None,
     stop_when_idle: bool | None = None,
+    actors: Sequence[ActorIntake] = (),
 ) -> list[dict[str, Any]]:
     """Run the loop against a live actor org, with graceful SIGINT/SIGTERM stop.
 
@@ -947,7 +1049,17 @@ def serve(
     next poll: the model-error trigger's futility record (:class:`RetrainBrake`).
 
     ``stop_when_idle`` (default ``loop.stop_when_idle``): see :func:`run_loop`.
+
+    ``actors`` instead of *trigger*, *after_cycle* and *contract_name* runs one
+    loop for several modelled actors (OMNI-358, :class:`ActorTurns`): every
+    actor's trigger is asked, one cycle runs at a time, and convergence, a
+    spent holdout budget and a refused cycle end that actor's turn, not the
+    loop. The spend cap, the breaker and ``max_cycles`` cover them together.
+    The loop ends once every turn is over, or with ``stop_when_idle`` at the
+    first tick on which no actor has work.
     """
+    if bool(actors) == (trigger is not None):
+        raise ValueError("serve needs a trigger, or the actors to work for")
     import ray
 
     from sis import config, episodic, org
@@ -972,15 +1084,64 @@ def serve(
     stop = stop_event or threading.Event()
     _install_signal_handlers(stop)
     # The last open-PR line printed, so a hold says so once rather than every tick.
-    last_line: list[str | None] = [None]
+    last_line: dict[str | None, str | None] = {}
     # develop as a running platform (OMNI-133): blue is develop's head before
     # any merge this run observes; each observed merge is judged as green.
     develop, develop_line = org.start_develop_platform(handles)
     if develop_line:
         print(develop_line, flush=True)
 
+    def hold(named: str | None, paused: bool) -> str | None:
+        """What holds a run of *named* (None: the configured contract), if anything."""
+        active = named or org.running_contract()
+        held_by: str | None = None
+        for deployment in holding_deployments(
+                ray.get(self_model.deployments.remote()), active,
+                per_contract=bool(config.get("loop.hold_per_contract"))):
+            # Check for a human merge *before* deciding to hold, so the tick
+            # that observes the merge is also the tick that may start the next
+            # cycle — rather than idling one whole interval after the release.
+            pending = pending_merge(deployment) if watch_merges else None
+            seen = ray.get(devops.observe_merge.remote(pending)) if pending else {}
+            if not (seen.get("promoted") or seen.get("released") or seen.get("merged")):
+                held_by = held_by or canary_in_flight(deployment)
+                continue
+            # A merge promotes; a close without merging releases (OMNI-57);
+            # an already-live merge releases a stale hold without duplicating
+            # the episodic decision (OMNI-372). Either way the PR is no longer
+            # remembered for the next start (OMNI-126). Printed and logged,
+            # so a run's loop.log and episodic log say what happened (OMNI-185).
+            print(f"[sis] PR {pending} was merged: promoted; cycles build on it"
+                  if seen.get("promoted") else
+                  f"[sis] PR {pending} was {seen.get('reason')}: hold released",
+                  flush=True)
+            store = episodic.get_episodic_store()
+            # The agent's own merge, seen late, is still the agent's (OMNI-280).
+            org.record_decision(store, seen,
+                                merged_by=org.pending_merged_by(store, str(pending)))
+            org.forget_pending_pr(store, str(pending))
+            if develop is not None and (
+                    judged := org.apply_develop_judgment(handles, store, develop, seen)):
+                print(judged, flush=True)
+        if held_by:
+            ray.get(workspace.emit.remote("loop.held_for_canary", version=held_by))
+        elif not paused:
+            # Nothing held in this process's memory; the VCS may still know
+            # of a PR awaiting a human (OMNI-136) — opened on a box since
+            # rebuilt, or left open without a hold. Checked before any new
+            # cycle: an adopted PR holds green, and the branch above takes
+            # over from the next tick.
+            holds, line = org.hold_for_open_prs(handles, episodic.get_episodic_store(), named)
+            if line and line != last_line.get(named):
+                print(line, flush=True)
+            last_line[named] = line
+            if holds:
+                held_by = "an open PR"
+                ray.get(workspace.emit.remote("loop.held_for_open_pr", detail=line))
+        return held_by
+
     def poll() -> Tick:
-        active = contract_name or org.running_contract()
+        assert trigger is not None
         econ = ray.get(ceo.economics.remote())  # read-only; no telemetry side effects
         # What the cycle will reserve, the workbench's included (OMNI-240).
         budget_ok = econ["spent_usd"] + org.planned_estimate_usd(
@@ -988,52 +1149,8 @@ def serve(
             econ["budget_usd"] - econ["spent_usd"]) <= econ["budget_usd"]
         breaker_open = bool(ray.get(ceo.breaker_open.remote()))
         paused = ray.get(ceo.pause_reason.remote()) is not None
-        held_by = None
-        if one_canary_in_flight and not breaker_open:
-            for deployment in holding_deployments(
-                    ray.get(self_model.deployments.remote()), active,
-                    per_contract=bool(config.get("loop.hold_per_contract"))):
-                # Check for a human merge *before* deciding to hold, so the tick
-                # that observes the merge is also the tick that may start the next
-                # cycle — rather than idling one whole interval after the release.
-                pending = pending_merge(deployment) if watch_merges else None
-                seen = ray.get(devops.observe_merge.remote(pending)) if pending else {}
-                if not (seen.get("promoted") or seen.get("released") or seen.get("merged")):
-                    held_by = held_by or canary_in_flight(deployment)
-                    continue
-                # A merge promotes; a close without merging releases (OMNI-57);
-                # an already-live merge releases a stale hold without duplicating
-                # the episodic decision (OMNI-372). Either way the PR is no longer
-                # remembered for the next start (OMNI-126). Printed and logged,
-                # so a run's loop.log and episodic log say what happened (OMNI-185).
-                print(f"[sis] PR {pending} was merged: promoted; cycles build on it"
-                      if seen.get("promoted") else
-                      f"[sis] PR {pending} was {seen.get('reason')}: hold released",
-                      flush=True)
-                store = episodic.get_episodic_store()
-                # The agent's own merge, seen late, is still the agent's (OMNI-280).
-                org.record_decision(store, seen,
-                                    merged_by=org.pending_merged_by(store, str(pending)))
-                org.forget_pending_pr(store, str(pending))
-                if develop is not None and (
-                        judged := org.apply_develop_judgment(handles, store, develop, seen)):
-                    print(judged, flush=True)
-            if held_by:
-                ray.get(workspace.emit.remote("loop.held_for_canary", version=held_by))
-            elif not paused:
-                # Nothing held in this process's memory; the VCS may still know
-                # of a PR awaiting a human (OMNI-136) — opened on a box since
-                # rebuilt, or left open without a hold. Checked before any new
-                # cycle: an adopted PR holds green, and the branch above takes
-                # over from the next tick.
-                hold, line = org.hold_for_open_prs(handles, episodic.get_episodic_store(),
-                                                   contract_name)
-                if line and line != last_line[0]:
-                    print(line, flush=True)
-                last_line[0] = line
-                if hold:
-                    held_by = "an open PR"
-                    ray.get(workspace.emit.remote("loop.held_for_open_pr", detail=line))
+        held_by = (hold(contract_name, paused)
+                   if one_canary_in_flight and not breaker_open else None)
         # Don't pull new work while frozen or while a canary is still being
         # evaluated — decide() will SKIP/STOP on a None work item.
         # Nor over budget: decide() stops anyway, and a trigger asked now
@@ -1042,14 +1159,54 @@ def serve(
         return Tick(breaker_open=breaker_open, budget_ok=budget_ok, work=work,
                     paused=paused)
 
+    turns = (ActorTurns(actors, converged_after=after, pool_usd=_left(ray.get(
+        ceo.economics.remote()))) if actors else None)
+    granted: list[ActorTurn] = []
+
+    def poll_actors() -> Tick:
+        """:func:`poll` for several actors: the first that may run gets the tick."""
+        assert turns is not None
+        left = _left(ray.get(ceo.economics.remote()))
+        breaker_open = bool(ray.get(ceo.breaker_open.remote()))
+        paused = ray.get(ceo.pause_reason.remote()) is not None
+        # The least each actor's next cycle needs; one the cap cannot cover is
+        # not asked for work, which could page and spend a firing on no cycle.
+        needs = {name: org.planned_estimate_usd(handles, name, estimate, left, least=True)
+                 for name in turns.open()}
+        needs = {name: usd for name, usd in needs.items() if usd <= left}
+        tick = Tick(breaker_open=breaker_open, budget_ok=bool(needs), work=None, paused=paused)
+        if breaker_open or not needs:
+            return tick
+        if one_canary_in_flight:
+            if config.get("loop.hold_per_contract"):
+                needs = {name: usd for name, usd in needs.items() if not hold(name, paused)}
+            elif hold(next(iter(needs)), paused):     # any open PR holds them all
+                return tick
+        if paused:
+            return tick
+        turn = turns.next(needs, left_usd=left)
+        if turn is None:
+            if turns.out_of_share:
+                spent_note[0] = (f"what is left of the budget share of "
+                                 f"{' and '.join(turns.out_of_share)} is too little for "
+                                 "another cycle, though each has work")
+                stop.set()      # nothing in this run gives any of them more
+            return tick
+        granted[:] = [turn]
+        return replace(tick, work=turn.work)
+
     statuses: list[str] = []
     converged_note: list[str | None] = [None]
     spent_note: list[str | None] = [None]
 
     def run_cycle(work: Work) -> dict[str, Any]:
-        result = org.run_cycle(handles, work.title, work.body, contract_name=contract_name,
-                               estimate_usd=estimate, canary_backend=canary_backend,
-                               retrain=work.retrain)
+        turn = granted.pop() if granted else None
+        before = _left(ray.get(ceo.economics.remote())) if turn is not None else 0.0
+        result = org.run_cycle(
+            handles, work.title, work.body,
+            contract_name=turn.actor.contract if turn is not None else contract_name,
+            estimate_usd=estimate, canary_backend=canary_backend, retrain=work.retrain,
+            **({} if turn is None else {"allowance_usd": turn.allowance_usd}))
         print(org.cycle_summary(result), flush=True)  # OMNI-123: every cycle says why
         # Merged into develop by the agent (OMNI-132): judged on develop as a
         # human's merge is when the poll observes it (OMNI-133).
@@ -1058,11 +1215,18 @@ def serve(
                 judged := org.apply_develop_judgment(
                     handles, episodic.get_episodic_store(), develop, merge)):
             print(judged, flush=True)
-        if after_cycle is not None:
-            after_cycle(work, result)
+        told = after_cycle if turn is None else turn.actor.after_cycle
+        if told is not None:
+            told(work, result)
         statuses.append(str(result.get("status")))
         if artifact_sync.due(len(statuses), sync_every):
             sync_artifacts(sync, workspace, final=False)
+        if turn is not None and turns is not None:
+            # What the cap lost, so a step's every candidate and a lost call count.
+            over = turns.took(turn, result, before - _left(ray.get(ceo.economics.remote())))
+            if over is not None:
+                actor_over(turn.actor.contract, over, result)
+            return result
         if (note := holdout_stop_note(result) or budget_stop_note(result)) is not None:
             # Refused before any spend, and already paged by run_cycle: every
             # later cycle would be refused too (OMNI-207, OMNI-240).
@@ -1075,6 +1239,22 @@ def serve(
             stop.set()   # this run is done; the loop ends before the next poll
         return result
 
+    def actor_over(name: str, note: str, result: Mapping[str, Any]) -> None:
+        """An actor's turn is over; so is the loop when it was the last one."""
+        assert turns is not None
+        print(f"[loop] {name}'s turn is over: {note}", flush=True)
+        if converged([str(result.get("status"))], 1):
+            # The other two stops were paged by the cycle that met them.
+            from sis.ports import Severity
+
+            org.page(workspace, episodic.get_episodic_store(), Severity.WARNING,
+                     f"modelled actor done: {note}",
+                     f"{note}. Nothing to reset. The loop goes on with: "
+                     f"{', '.join(turns.open()) or 'nothing, it stops'}.")
+        if not turns.open():
+            spent_note[0] = "every modelled actor's turn is over"
+            stop.set()
+
     stopped_by: list[Tick] = []
 
     def on_stop(tick: Tick, cycles_run: int) -> None:
@@ -1085,9 +1265,9 @@ def serve(
             org.page(workspace, episodic.get_episodic_store(), Severity.CRITICAL, *alert)
 
     try:
-        results = run_loop(poll, run_cycle, interval_s=interval_s,
-                           max_cycles=max_cycles, stop_event=stop, on_stop=on_stop,
-                           stop_when_idle=idle_stops)
+        results = run_loop(poll if turns is None else poll_actors, run_cycle,
+                           interval_s=interval_s, max_cycles=max_cycles, stop_event=stop,
+                           on_stop=on_stop, stop_when_idle=idle_stops)
         econ = ray.get(ceo.economics.remote())
         if converged_note[0] is not None:
             # A human decides what to optimise next; the loop is not broken, so
@@ -1099,6 +1279,8 @@ def serve(
                      f"{converged_note[0]}. Spent ${float(econ['spent_usd']):.4f} of "
                      f"${float(econ['budget_usd']):.2f}. Nothing to reset: choose another "
                      "contract (--contract) or add a target, then start the loop again.")
+        for line in turns.lines() if turns is not None else ():
+            print(line, flush=True)
         print(stop_summary(
             stopped_by[0] if stopped_by else None, len(results),
             max_cycles=max_cycles, interrupted=stop.is_set(),

@@ -163,6 +163,9 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # How a parallel step divides its spend and when it stops judging
     # (OMNI-353): a loop able to edit it could give itself more of both.
     "sis/parallel.py",
+    # What each modelled actor may spend while another has work, and whose cycle
+    # runs next (OMNI-358): a loop able to edit it could starve one of them.
+    "sis/budget_share.py",
     # The LLM boundary (OMNI-275, OMNI-278): fail-closed billing on lost calls,
     # API-key handling, outbound HTTP transport, and reviewer client wiring.
     "sis/llm.py",

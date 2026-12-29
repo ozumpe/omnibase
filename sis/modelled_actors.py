@@ -42,6 +42,9 @@ class ModelledActor:
     # Series that are parts of the target, so they move with every miss of it
     # and explain none (sis.discovery).
     parts: frozenset[str] = frozenset()
+    # Its part of a run's spend while another actor has work too, relative to
+    # the others' (sis.budget_share, D11). Equal unless a human says otherwise.
+    share: float = 1.0
 
     def __post_init__(self) -> None:
         if not (self.name and self.target and self.unit):
@@ -57,6 +60,8 @@ class ModelledActor:
             raise ValueError(f"modelled actor {self.name}: skill_floor must be below 1")
         if self.breach_weeks is not None and self.breach_weeks < 1:
             raise ValueError(f"modelled actor {self.name}: breach_weeks must be at least 1")
+        if not (math.isfinite(self.share) and self.share > 0):
+            raise ValueError(f"modelled actor {self.name}: share must be a number above 0")
 
 
 # California regular reformulated gasoline, retail.

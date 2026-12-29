@@ -147,17 +147,44 @@ def resolve_loop_contract(contract_name: str | None, trigger: str, *,
     return error_series.forecast_contract(contract_name, available=available).name
 
 
+def loop_contracts(contract_name: str | None, trigger: str) -> tuple[str, ...]:
+    """The contracts of a loop for several modelled actors, or none for one (OMNI-358).
+
+    ``model-error`` with no contract chosen watches every declared actor, each
+    by its live contract. A named contract is a run of that one alone.
+    """
+    if contract_name is not None or trigger != "model-error":
+        return ()
+    from sis import error_series, modelled_actors
+
+    held = error_series.forecasters()
+    live = [c.name for actor in modelled_actors.MODELLED_ACTORS
+            if (c := error_series.live_contract(actor, held)) is not None]
+    return tuple(live) if len(live) > 1 else ()
+
+
 def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
     """``loop.trigger`` (OMNI-197); the model-error one behind the futility stop (OMNI-231)."""
     settings = config.config()
     if settings.loop.trigger != "model-error":
         title, body = _proposal(contract_name)
         return Intake(loop.repeat(title, body))
+    return _watch(handles, contract_name or settings.contracts.default)
+
+
+def _watch(handles: dict[str, Any], contract_name: str | None, *, several: bool = False
+           ) -> Intake:
+    """The model-error intake of the forecaster *contract_name*, or of the first actor.
+
+    *several* puts the actor's name on what its trigger read: more than one
+    writes to the log.
+    """
     from sis import error_series, futility, modelled_actors
     from sis.ports import Severity
 
+    settings = config.config()
     store = episodic.get_episodic_store()
-    watched = error_series.forecast_contract(contract_name or settings.contracts.default)
+    watched = error_series.forecast_contract(contract_name)
     actor = modelled_actors.of_contract(watched.name)
     budget, floor, window = loop.model_error_rules(settings.model_error, actor)
     title, body = _proposal(watched.name)
@@ -197,7 +224,7 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
         loop.scored_steps(store, predictor), budget=budget, floor=floor,
         window_weeks=window, title=title, body=body, page=page,
         may_start=brake.may_start, acted=brake.acted(), resume=brake.resume,
-        report=lambda line: print(line, flush=True))
+        report=lambda line: print(f"[{actor.name}] {line}" if several else line, flush=True))
     if (line := org.sibling_column(watched)) is not None:
         print(f"[main] {line}", flush=True)
     return Intake(loop.sensor_trigger(
@@ -205,9 +232,28 @@ def _intake(handles: dict[str, Any], contract_name: str | None) -> Intake:
         title=title, body=body), brake.started)
 
 
+def _run_actors(contracts: tuple[str, ...], canary_backend: str | None) -> None:
+    """One loop for several modelled actors, under the one spend cap (OMNI-358)."""
+    from sis import modelled_actors
+
+    handles = org.bootstrap()
+    print(f"[main] server loop starting for {len(contracts)} modelled actors: "
+          f"{', '.join(contracts)} (Ctrl-C to stop gracefully)")
+    pacing = config.config().loop
+    actors = []
+    for name in contracts:
+        intake = _watch(handles, name, several=True)
+        actors.append(loop.ActorIntake(name, intake.trigger, intake.after_cycle,
+                                       modelled_actors.of_contract(name).share))
+    loop.serve(handles, actors=actors, interval_s=pacing.interval_seconds,
+               max_cycles=pacing.max_cycles, canary_backend=canary_backend)
+
+
 def run_server_loop(
     canary_backend: str | None = None, contract_name: str | None = None
 ) -> None:
+    if several := loop_contracts(contract_name, config.config().loop.trigger):
+        return _run_actors(several, canary_backend)
     contract_name = resolve_loop_contract(
         contract_name, config.config().loop.trigger, loop_mode=True)
     if contract_name and config.config().contracts.default != contract_name:
@@ -259,8 +305,10 @@ def main() -> None:
     # environment that outlives it.
     settings = config.config()
     loop_mode = "--loop" in sys.argv
+    several = (loop_contracts(settings.contracts.default, settings.loop.trigger)
+               if loop_mode else ())
     try:
-        contract_name = resolve_loop_contract(
+        contract_name = None if several else resolve_loop_contract(
             settings.contracts.default, settings.loop.trigger, loop_mode=loop_mode)
     except ValueError as exc:
         print(f"[sis] refused: {exc}", file=sys.stderr)
@@ -273,12 +321,13 @@ def main() -> None:
     # time before a breach starts one, and a refusal belongs at startup (OMNI-49).
     gauntlet.ensure_canary_allows_proposer(canary_backend)
     # Likewise a contract the model may not be judged on (OMNI-226).
-    judged = next((c for c in contract.REGISTERED_CONTRACTS
-                   if c.name == (contract_name or settings.contracts.default)), None)
-    if (why := memorised.refusal(judged, memorised.configured_rule())) is not None:
-        print(f"[sis] refused: {why}", file=sys.stderr)
-        raise SystemExit(2)
-    print(contract_banner(contract_name), file=sys.stderr)
+    for name in several or (contract_name or settings.contracts.default,):
+        judged = next((c for c in contract.REGISTERED_CONTRACTS if c.name == name), None)
+        if (why := memorised.refusal(judged, memorised.configured_rule())) is not None:
+            print(f"[sis] refused: {why}", file=sys.stderr)
+            raise SystemExit(2)
+    print("\n".join(contract_banner(name) for name in several or (contract_name,)),
+          file=sys.stderr)
 
     # One loop per box (OMNI-151, M28), before any cluster, actor or spend: two
     # would each enforce the spend cap alone. Held until this function returns.

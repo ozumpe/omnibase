@@ -6,6 +6,7 @@
     python -m sis.admin reset-breaker --reason "state file repaired; spend checked"
     python -m sis.admin holdout       # each contract's holdout budget; no loop needed
     python -m sis.admin futility      # where each contract's retrain stop stands (OMNI-228)
+    python -m sis.admin actors        # each modelled actor's spend, verdicts, judgements
     python -m sis.admin reset-futility --contract ca_price_wholesale --reason "new input added"
 
 Before this, ``CEO.reset_breaker()`` had no caller outside the tests (KNOWN_ISSUES
@@ -51,10 +52,11 @@ from sis.operator import (
 )
 
 if TYPE_CHECKING:
-    from sis.episodic import EpisodicStore
+    from sis.episodic import EpisodicEvent, EpisodicStore
+    from sis.holdout import Budget
 
 ACTIONS = ("status", "pause", "resume", "reset-breaker", "holdout", "futility",
-           "reset-futility")
+           "actors", "reset-futility")
 
 
 @dataclass(frozen=True)
@@ -153,20 +155,39 @@ def holdout_lines() -> list[str]:
     raising a budget is a human's edit of the contract or of
     ``brakes.holdout_budget``, never an action here.
     """
-    from sis import config, episodic, holdout
-    from sis.contract import REGISTERED_CONTRACTS
+    from sis import episodic, holdout
 
     events = holdout.recorded_events(episodic.get_episodic_store())
+    return [b.describe() + (" (SPENT: no cycle on it runs)" if b.exhausted else "")
+            for b in _holdout_budgets(events)] or [
+                "no registered contract has held-out backtests"]
+
+
+def _holdout_budgets(events: list[EpisodicEvent]) -> list[Budget]:
+    """The holdout budget of each registered contract that has held-out backtests."""
+    from sis import config, holdout
+    from sis.contract import REGISTERED_CONTRACTS
+
     default = int(config.get("brakes.holdout_budget"))
-    lines = []
+    held = []
     for spec in REGISTERED_CONTRACTS:
         repeats = holdout.counts_repeats(
             spec.holdout_count_repeats, bool(config.get("brakes.holdout_count_repeats")))
         b = holdout.budget(spec.name, spec.backtests, spec.holdout_budget, default, events,
                            count_repeats=repeats)
         if b is not None:
-            lines.append(b.describe() + (" (SPENT: no cycle on it runs)" if b.exhausted else ""))
-    return lines or ["no registered contract has held-out backtests"]
+            held.append(b)
+    return held
+
+
+def actor_lines() -> list[str]:
+    """What the episodic log holds for each modelled actor (OMNI-358). Read-only."""
+    from sis import actor_log, episodic, holdout, modelled_actors
+
+    events = holdout.recorded_events(episodic.get_episodic_store())
+    used = {b.contract: b.used for b in _holdout_budgets(events)}
+    return [a.describe() for a in actor_log.accounts(
+        events, modelled_actors.MODELLED_ACTORS, used)]
 
 
 def saved_deployment_lines(store: EpisodicStore) -> list[str]:
@@ -254,6 +275,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.action == "futility":
         print("\n".join(futility_lines()))
+        return 0
+    if args.action == "actors":
+        print("\n".join(actor_lines()))
         return 0
     if args.action == "reset-futility":
         code, message = reset_futility(args.contract, args.reason)

@@ -812,6 +812,7 @@ class SWE(Role):
         retrain: bool = False,
         proposal: proposer.Proposal | None = None,
         rivals: Sequence[Any] = (),
+        spend_usd: float | None = None,
     ) -> dict[str, Any]:
         """One step of the story: propose, judge, commit, and open the PR when due.
 
@@ -821,6 +822,8 @@ class SWE(Role):
 
         *output_limit* overrides ``proposer.output_limit`` for this step's
         proposal: the driver's one retry of a cut-off proposal (OMNI-219).
+        *spend_usd* lowers ``proposer.workbench_spend_usd`` for it: what a
+        modelled actor's budget share leaves (OMNI-358).
         *earlier* is what earlier runs' logs say was rejected
         (:func:`sis.feature.earlier_rejections`): a new box remembers it as if
         it had judged it itself (OMNI-189).
@@ -840,7 +843,7 @@ class SWE(Role):
         paid: dict[str, Any] = {}
         try:
             result = self._implement(story_id, contract_name, paid, output_limit, earlier,
-                                     retrain, proposal, rivals)
+                                     retrain, proposal, rivals, spend_usd)
         except Exception as exc:  # noqa: BLE001 - reported with its cost, never lost
             if not paid:
                 raise
@@ -1033,7 +1036,7 @@ class SWE(Role):
         self, story_id: str, contract_name: str | None, paid: dict[str, Any],
         output_limit: int | None = None, earlier: Sequence[Mapping[str, Any]] = (),
         retrain: bool = False, proposal: proposer.Proposal | None = None,
-        rivals: Sequence[Any] = (),
+        rivals: Sequence[Any] = (), spend_usd: float | None = None,
     ) -> dict[str, Any]:
         # What this target is judged by — reference, inputs, margin. Resolved
         # FIRST, before any artifact is touched: a bad contract name is a
@@ -1052,7 +1055,8 @@ class SWE(Role):
         paid["contract"] = spec.name
         paid["retrain"] = start.retrain
         if proposal is None:
-            proposal = proposer.attempt(**start.question, output_limit=output_limit)
+            proposal = proposer.attempt(**start.question, output_limit=output_limit,
+                                        spend_usd=spend_usd)
         paid.update(cost=proposal.cost_usd, model=proposal.model, usage=proposal.usage,
                     proposed=proposal.answered)
         if proposal.candidate is None:
