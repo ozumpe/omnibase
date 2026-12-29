@@ -951,6 +951,10 @@ def bootstrap() -> dict[str, Any]:
     # org (OMNI-250), and a role that never comes up stops bootstrap with its
     # name instead of hanging it (OMNI-268).
     wait_ready(handles, READY_TIMEOUT_S)
+    # Reconcile a surviving detached CEO actor if offline tools (research,
+    # text_signals, admin) advanced the saved brake state on disk (OMNI-379).
+    if ceo_state is not None:
+        ray.get(handles["CEO"].sync_from_disk.remote(ceo_state))
 
     # The CEO sets the top-level charter once (idempotent) — the goal the
     # provenance graph roots at: charter → spec → epic → story → outcome.
@@ -1454,7 +1458,16 @@ def run_cycle(
         return bug_id
 
     def _cycle() -> dict[str, Any]:
-        # 1. Budget & goal gate (CEO). A pause is checked first and recorded as
+        # 1. Budget & goal gate (CEO). Reconcile any newer offline spend on disk
+        # (sis.research, sis.text_signals, sis.admin) before checking brakes (OMNI-379).
+        if hasattr(ceo, "sync_from_disk"):
+            try:
+                disk_ceo = store.load_state("ceo")
+            except episodic.StateUnreadable:
+                disk_ceo = None
+            if disk_ceo is not None:
+                ray.get(ceo.sync_from_disk.remote(disk_ceo))
+        # A pause is checked first and recorded as
         # its own status: an operator's decision, not a brake that tripped.
         if (paused := ray.get(ceo.pause_reason.remote())) is not None:
             # "pause_reason", not "reason": the episodic log reads "reason" as a

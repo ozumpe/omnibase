@@ -498,3 +498,22 @@ def test_the_command_fails_when_a_call_did(monkeypatch: pytest.MonkeyPatch, fail
     monkeypatch.setattr("sis.adapters_real.sns_pager", lambda: None)
     monkeypatch.setattr("sis.research._exit_on_sigterm", lambda: None)
     assert text_signals.main(["run", "--contract", CONTRACT]) == code
+
+
+def test_text_signals_run_exits_cleanly_without_adapters_even_below_budget(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-379 (M72): with no configured text adapters, run() returns an empty
+    # Outcome without reserving discovery.text_spend_usd ($0.50) or refusing.
+    from sis import episodic
+
+    store = episodic.JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    store.save_state("ceo", {"spent_usd": 2.40, "version": 1, "lineage": "l1"})
+    sources = tmp_path / "sensor_sources.json"
+    sources.write_text('{"sources": []}', encoding="utf-8")
+    monkeypatch.setenv("SIS_BUDGET_USD", "2.50")
+    monkeypatch.setenv("SIS_TEXT_SPEND_USD", "0.50")
+
+    outcome = text_signals.run(CONTRACT, fetch=lambda _u: "", store=store,
+                               sources=sources, adapters={})
+    assert outcome.spent_usd == 0.0 and outcome.failed == 0
+    assert store.load_state("ceo")["spent_usd"] == pytest.approx(2.40)

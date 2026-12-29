@@ -243,19 +243,40 @@ class CEO(Role):
         # A detached CEO that already exists (get_if_exists) keeps its live state;
         # this path runs on first bootstrap or after a cluster/actor restart.
         if state:
-            self._spent = float(state.get("spent_usd", 0.0))
-            # float(): pre-OMNI-24 snapshots stored an int, which still loads.
-            self._consecutive_failures = float(state.get("consecutive_failures", 0))
-            self._accepted = int(state.get("accepted", 0))
-            self._tripped = bool(state.get("tripped", False))
-            self._trip_reason = state.get("trip_reason")
-            self._paused = state.get("paused")
-            self._version = int(state.get("version", 0))
-            self._lineage = str(state.get("lineage") or self._lineage)
-            reserved = float(state.get("reserved_usd", 0.0))
-            if reserved or state.get("unsettled"):
-                self._held = {"saved": reserved}
-            self._settle_unknown_outcome()
+            self._apply_state(state)
+
+    def _apply_state(self, state: Mapping[str, Any]) -> None:
+        """Hydrate brake/spend counters from a saved snapshot and settle any hold."""
+        self._spent = float(state.get("spent_usd", 0.0))
+        # float(): pre-OMNI-24 snapshots stored an int, which still loads.
+        self._consecutive_failures = float(state.get("consecutive_failures", 0))
+        self._accepted = int(state.get("accepted", 0))
+        self._tripped = bool(state.get("tripped", False))
+        self._trip_reason = state.get("trip_reason")
+        self._paused = state.get("paused")
+        self._version = int(state.get("version", 0))
+        self._lineage = str(state.get("lineage") or self._lineage)
+        reserved = float(state.get("reserved_usd", 0.0))
+        self._held = {"saved": reserved} if (reserved or state.get("unsettled")) else {}
+        self._settle_unknown_outcome()
+
+    def sync_from_disk(self, saved: Mapping[str, Any] | None) -> bool:
+        """Advance a surviving detached CEO when disk state is newer (OMNI-379).
+
+        Offline commands (``sis.research``, ``sis.text_signals``, ``sis.admin``)
+        update ``ceo`` state directly in the episodic store. When a detached CEO
+        outlives them on a persistent Ray cluster, adopt the newer snapshot if it
+        shares this lineage and no cycle is currently in flight.
+        """
+        if not isinstance(saved, Mapping) or self._held:
+            return False
+        if saved.get("lineage") != self._lineage:
+            return False
+        new = saved.get("version")
+        if not (type(new) is int and new > self._version):
+            return False
+        self._apply_state(saved)
+        return True
 
     @property
     def _reserved(self) -> float:

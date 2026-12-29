@@ -103,14 +103,16 @@ def ends_step(result: Mapping[str, Any]) -> bool:
 def stands_for(results: Sequence[Mapping[str, Any]]) -> int:
     """The index of the result that stands for the whole step.
 
-    The one that ended it, else the last failure, else the last one judged: a
-    step in which one candidate failed has not converged, whatever the others
-    came back with.
+    The one that ended it, else the last judged failure (preferring a judged
+    failure over a ``not_proposed`` proposer error, OMNI-380), else the last
+    failure, else the last one judged: a step in which one candidate failed
+    has not converged, whatever the others came back with.
     """
     judged = [i for i, r in enumerate(results) if r.get("status") != episodic.NOT_JUDGED]
     ended = [i for i in judged if ends_step(results[i])]
     failed = [i for i in judged if results[i].get("status") not in episodic.NEUTRAL_STATUSES]
-    return (ended or failed or judged or [len(results) - 1])[-1]
+    judged_failed = [i for i in failed if not results[i].get("not_proposed")]
+    return (ended or judged_failed or failed or judged or [len(results) - 1])[-1]
 
 
 def all_cut_off(slots: Slots, stops: Sequence[str | None], output_limit: object) -> str:

@@ -13,6 +13,24 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-382 (M75): `infra/aws/site.tf` now permits `s3:ListBucket` on
+  `series/*` alongside `runs/*`, and `scripts/export_site_data.py` treats a
+  missing `series/episodic_scored.jsonl` (`NoSuchKey`/`404`) as an empty scored
+  series instead of aborting GitHub Pages deploys.
+- OMNI-381 (M74): `_workbench_complete` now counts `_WORKBENCH_CLOSED` bytes on
+  Turn 0 as well as later turns, `workbench.tool_result_text` bounds
+  JSON-encoded output bytes to `limit`, and `workbench.may_run_code` budgets
+  both tool-result framing and `_WORKBENCH_CLOSED` so a permitted code turn
+  still fits its final answer.
+- OMNI-380 (M73): `sis.parallel.stands_for` now prefers judged failures over
+  `not_proposed` proposer errors so a transient proposer error cannot close an
+  open model-error retrain, and `RetrainBrake.started` re-queues unproposed
+  `"error"`/`"paused"` work instead of dropping the firing as idle.
+- OMNI-379 (M72): a surviving detached `CEO` actor now reconciles newer
+  disk-persisted brake state from offline commands (`CEO.sync_from_disk`),
+  `episodic.superseded` rejects divergent equal-version writes, and
+  `sis.text_signals.run` exits early before reserving when no approved source
+  has a registered adapter (and clamps reservations with `affordable()`).
 - OMNI-378 (M71): `scripts/aws_scheduled_run.py` now syncs
   `runtime/contract_staging/` to S3 with `--delete` so settled/dropped staged
   columns are not resurrected on the next ephemeral box, and

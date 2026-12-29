@@ -670,6 +670,11 @@ class RetrainBrake:
             self.guard.opened(self.contract, basis=self.basis, status=status,
                               trigger=work.trigger, mae=evidence_mae(work.evidence),
                               firings=work_firings(work))
+        elif not proposed and status in ("error", "paused"):
+            # The firing was already added to the trigger's in-memory `done`
+            # set; re-queue the unspent work so a transient proposer error does
+            # not exit "no further work" before the breaker stops it (OMNI-380).
+            self._open["work"] = work
         elif work.continued and proposed:
             # Finished. A continued cycle that proposed nothing (a refusal, a
             # proposer error) leaves its record open for the next box.
