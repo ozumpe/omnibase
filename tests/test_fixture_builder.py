@@ -380,6 +380,8 @@ def test_the_script_builds_from_a_trace_and_stages_it_for_a_human(
     unchecked.write_text(_checked(raw, by=""), encoding="utf-8")
     checked.write_text(_checked(raw), encoding="utf-8")
     script = _script()
+    # The promoted fixture shows more cities than this trace holds (OMNI-368).
+    monkeypatch.setattr(script, "SPECS", tmp_path / "specs")
     # The promoted fixture may already be in specs/ (OMNI-35): what matters is
     # that building and staging leaves it exactly as it was.
     promoted = pathlib.Path(contract_author.SPECS_DIR) / "ca_price_next_week"
@@ -413,6 +415,8 @@ def test_the_script_accepts_a_ci_signed_calendar_and_refuses_a_forged_claim(
     forged.write_text(_checked(CALENDAR_DRAFT.read_text(encoding="utf-8"),
                                by="CI, sources sha256:" + "0" * 64), encoding="utf-8")
     script = _script()
+    # The promoted fixture shows more cities than this trace holds (OMNI-368).
+    monkeypatch.setattr(script, "SPECS", tmp_path / "specs")
 
     assert script.main(["--trace", str(trace), "--calendar", str(forged)]) == 1
     assert "claims CI's check, which it does not pass" in capsys.readouterr().err

@@ -640,6 +640,11 @@ touch the code a rule is about. History (what changed when) belongs in
     A plain build or `--training` of a promoted private fixture keeps its
     committed weeks, because adding fresh weeks to a judged set would give
     judged weeks a new budget. The training split stays public series only.
+    No build may lose a series the promoted episodes or training split show,
+    such as an adopted column, unless a human names it with `--drop-series`
+    (OMNI-368). A private column shows only in the gitignored episodes, so if
+    the lineage says one was added on these weeks and they are not here, or
+    are out of date, the build is refused too.
   - **A forecasting proposer may run code on its training split, and on
     nothing else** (`sis/workbench.py`, OMNI-206). A real proposer building a
     feature that has a training split (OMNI-205) gets a bounded tool loop: it

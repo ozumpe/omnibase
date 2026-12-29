@@ -30,8 +30,9 @@ candidate series:
   fact**. The two are never mixed in a report;
 - *direction*: whether the move has the sign that, by the training split's
   correlation of the series' moves with the target's, goes with the price's
-  move that week (unknown when the correlation is weak or the price move is
-  not known);
+  move over the week forecast, read from the target's captured trace
+  (unknown when the correlation is weak or the price move is not known; a
+  licensed target's move is never used, and the report says why);
 - *false alarms*: the share of training weeks in which the series moved past
   its threshold and the target did not move past its own.
 
@@ -134,6 +135,7 @@ class Summary:
     fetches: int = 0
     weeks: int = 0
     new: int = 0
+    no_direction: str = ""      # why the target's moves are not known, if they are not
 
 
 # --- pure parts ----------------------------------------------------------------
@@ -278,8 +280,9 @@ def rank(contract: str, entries: Sequence[Entry],
          private: frozenset[str] = frozenset()) -> list[Candidate]:
     """The candidates that moved in each unexplained week, best first. Pure.
 
-    *price_moves* maps a worklist week to the target's signed move over it,
-    when known; without it the direction is unknown.
+    *price_moves* maps a worklist week to the target's signed move over the
+    week forecast from it (:func:`forecast_moves`); without it the direction
+    is unknown.
     """
     out: list[Candidate] = []
     moves = price_moves or {}
@@ -320,6 +323,21 @@ def rank(contract: str, entries: Sequence[Entry],
     return sorted(out, key=lambda c: (c.week, -c.score, c.source, c.series))
 
 
+def forecast_moves(target: Series, entries: Iterable[Entry]) -> dict[str, float]:
+    """The target's signed move over the week each entry forecast, by the entry's week. Pure.
+
+    Both weeks must hold a value, at its latest vintage: an older price is
+    never carried forward, so a week without one is left out.
+    """
+    out: dict[str, float] = {}
+    for entry in entries:
+        before = target.get(datetime.datetime.fromisoformat(entry.week))
+        after = target.get(datetime.datetime.fromisoformat(entry.next_week))
+        if before and after and math.isfinite(after[-1][1] - before[-1][1]):
+            out[entry.week] = after[-1][1] - before[-1][1]
+    return out
+
+
 def _move(series: Series, start: datetime.datetime, end: datetime.datetime,
           known_by: datetime.datetime | None = None) -> float | None:
     a = value_at(series, start, known_by)
@@ -334,6 +352,8 @@ def report(summary: Summary) -> str:
     lines = [f"scout: {summary.weeks} unexplained week(s), {len(summary.captured)} source(s) "
              f"captured, {len(summary.skipped)} skipped, {summary.fetches} fetch(es), "
              f"{len(summary.candidates)} candidate(s) ({summary.new} new)"]
+    if summary.no_direction:
+        lines.append(f"  direction unknown: {summary.no_direction}")
     for source, why in sorted(summary.skipped.items()):
         lines.append(f"  skipped {source}: {why}")
     for tag in (WARNS_AHEAD, AFTER_THE_FACT):
@@ -394,7 +414,7 @@ def text_traces(contract: str, approved: Mapping[str, sensor_sources.ApprovedSou
     """The approved text sources' flag traces that exist for *contract*."""
     from sis import text_signals
 
-    schema = text_signals.SCHEMAS.get(contract)
+    schema = text_signals.schema_for(contract)
     if schema is None:
         return {}
     out: dict[str, tuple[SourceRules, pathlib.Path]] = {}
@@ -429,16 +449,38 @@ def capture(adapter: SourceAdapter, gated: sensor_sources.GatedFetch, *, trace: 
     return len(urls), sensor_trace.CaptureReport.of(added).report()
 
 
+def _target_moves(target: str, entries: Sequence[Entry], trace: pathlib.Path | None,
+                  rules: SourceRules | None) -> tuple[dict[str, float], str]:
+    """The target's moves from its captured trace, and why there are none, if so."""
+    if trace is None or rules is None:
+        return {}, "no trace of the target was given"
+    if target in rules.licensed:
+        return {}, f"{target} is licensed, and the sign of its move is derived from it"
+    if not trace.exists():
+        return {}, f"no trace of {target} at {trace.name}"
+    try:
+        readings, absent = sensor_trace.read_back(sensor_trace.load(trace), rules)
+    except Exception as exc:  # noqa: BLE001 - a broken trace costs the direction, not the run
+        # Not the message: it may quote a line, and the trace holds licensed values.
+        return {}, f"{trace.name} cannot be read ({type(exc).__name__})"
+    moves = forecast_moves(by_period(readings, absent).get(target, {}), entries)
+    return moves, "" if moves else f"the trace shows {target} in none of these weeks"
+
+
 def run(contract: str, training: TrainingSplit, *, fetch: Callable[[str], str],
         adapters: Mapping[str, SourceAdapter] | None = None,
         approved: Mapping[str, sensor_sources.ApprovedSource] | None = None,
         worklist: pathlib.Path = WORKLIST, out: pathlib.Path = CANDIDATES,
         traces: pathlib.Path = TRACES, now: datetime.datetime | None = None,
         bounds: Bounds | None = None, q: float = DEFAULT_SHOCK_QUANTILE,
-        price_moves: Mapping[str, float] | None = None,
+        target_trace: pathlib.Path | None = None, target_rules: SourceRules | None = None,
         page: Callable[[str, str], object] | None = None,
         text: pathlib.Path = TEXT_TRACES) -> Summary:
-    """Capture each approved source with an adapter, rank, and append the candidates."""
+    """Capture each approved source with an adapter, rank, and append the candidates.
+
+    *target_trace*, read by *target_rules*, is the trace the target was
+    captured into: without it no candidate has a direction.
+    """
     from sis import discovery
 
     adapters = ADAPTERS if adapters is None else adapters
@@ -496,6 +538,8 @@ def run(contract: str, training: TrainingSplit, *, fetch: Callable[[str], str],
                 profiles[(source_id, name)] = prof
     private = frozenset(s for s, e in approved.items() if e.cls == sensor_sources.PRIVATE)
     private |= licensed
+    price_moves, summary.no_direction = _target_moves(training.target, entries, target_trace,
+                                                      target_rules)
     summary.candidates = rank(contract, entries, series_by_source, profiles,
                               price_moves=price_moves, private=private)
     summary.new = write(out, summary.candidates)
@@ -510,7 +554,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     cmd.add_argument("--contract", required=True)
     args = parser.parse_args(argv)
 
-    from sis.adapters_real import HttpDataFetch, sns_pager
+    from sis.adapters_real import EIA_RULES, EIA_TRACE, HttpDataFetch, sns_pager
     from sis.contract import REGISTERED_CONTRACTS, FeatureContract
 
     named = {c.name: c for c in REGISTERED_CONTRACTS}
@@ -519,14 +563,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"{args.contract}: no forecasting contract with a training split", file=sys.stderr)
         return 2
     q = spec.shocks.quantile if spec.shocks is not None else DEFAULT_SHOCK_QUANTILE
-    print(report(run(spec.name, spec.training, fetch=HttpDataFetch(), q=q, page=sns_pager())))
+    print(report(run(spec.name, spec.training, fetch=HttpDataFetch(), q=q, page=sns_pager(),
+                     target_trace=EIA_TRACE, target_rules=EIA_RULES)))
     return 0
 
 
 __all__ = ["ADAPTERS", "AFTER_THE_FACT", "CANDIDATES", "WARNS_AHEAD", "Bounds", "Candidate",
-           "Profile", "SourceAdapter", "Summary", "by_period", "capture", "correlation", "main",
-           "profile", "rank", "read", "report", "run", "training_weeks", "value_at",
-           "weekly_moves", "write"]
+           "Profile", "SourceAdapter", "Summary", "by_period", "capture", "correlation",
+           "forecast_moves", "main", "profile", "rank", "read", "report", "run", "training_weeks",
+           "value_at", "weekly_moves", "write"]
 
 
 if __name__ == "__main__":

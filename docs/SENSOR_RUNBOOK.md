@@ -216,6 +216,11 @@ When the held-out judgements run out (`python -m sis.admin holdout`), or earlier
    It needs at least `brakes.holdout_rotation_min_weeks` fresh weeks that
    become episodes, and with fewer it names the week that makes enough, or the
    weeks that are no episode (a catch-up release, or a withdrawn value).
+   It refuses, by name, to lose a series the promoted files show, such as an
+   adopted sensor column (OMNI-368); a plain build and `--training` do too.
+   An outage event series comes back with `--events`. To lose one on purpose,
+   pass `--drop-series <series>`. If a column was ever added on these weeks,
+   sync `private/` here first: git does not name a private column.
 3. Sync `private/` to the bucket (as above, with `--delete`: the promotion
    removed the old held-out files locally) and open a PR with `private.json`,
    `training.json`, `README.md` and the calendar.
@@ -430,9 +435,12 @@ poetry run python -m sis.scout run --contract ca_price_wholesale
   **warns ahead** (it moved into the week, by values known then) or
   **explains after the fact** (it moved only over the week forecast). The
   two are listed apart; a late publication is never "warns ahead".
-- Score: moved, plus or minus half for direction (against the training
-  split's correlation with the target, when known), minus the share of
-  training weeks it moved alone. Ties break by name.
+- Score: moved, plus or minus half for direction (whether the move fits the
+  target's own move over the week forecast, by the training split's
+  correlation), minus the share of training weeks it moved alone. Ties break
+  by name. The target's move comes from `runtime/sensor_traces/eia.jsonl`;
+  when it is missing, unreadable or the target is licensed, the direction is
+  0 and the report says why.
 - Output: `runtime/discovery/candidates.jsonl` and a report of names, tags
   and scores, never a value. Fetches are capped by
   `discovery.scout_max_fetches` and `discovery.scout_max_fetches_per_source`.
@@ -457,7 +465,8 @@ poetry run python -m sis.text_signals run --contract ca_price_wholesale
 - Only approved sources with a text adapter in
   `sis.text_signals.TEXT_ADAPTERS` are read; none is written yet.
 - The model sees each document escaped and quoted as data, with no tools, and
-  answers in the contract's fixed schema (`SCHEMAS`: kinds, regions). Code
+  answers in the contract's fixed schema (`SCHEMAS`: kinds, regions; contracts
+  judged on one fixture share it, so `ca_price_wholesale_dist` works too). Code
   keeps an event only if its quote is word for word in the document, names
   the kind's keywords and does not read as an instruction, and its date is
   not after the publication.
@@ -465,6 +474,10 @@ poetry run python -m sis.text_signals run --contract ca_price_wholesale
   it is written to `runtime/sensor_traces/text/<source>.jsonl` and never
   lowered by a later run. No document text is stored, only links and digests
   (`runtime/discovery/text_seen.jsonl`, so nothing is paid for twice).
+- A failed model call ends its source for this run and the next source goes on.
+  What was already read is kept, also when the run is stopped by its time limit;
+  the rest is read next time. The report names the source, and the command
+  exits 1.
 - Spend: `discovery.text_spend_usd` per run, reserved under the hard cap;
   documents capped by `discovery.text_max_documents`.
 

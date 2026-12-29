@@ -313,3 +313,101 @@ def test_the_weeks_the_trace_answers_are_dated_in_the_calendar_s_timezone() -> N
         {"kind": "reading", "series": CA, "event_time": "2022-10-24T00:00:00-04:00"},
     ]
     assert script._answered(lines, CA, tz) == [D("2022-10-16"), D("2022-10-24")]
+
+
+# --- a column sensor adoption added (OMNI-368) --------------------------------------
+
+ADOPTED = "EXT.UTIL.W"
+
+
+def _promote(specs: pathlib.Path, *, private: bool) -> dict[str, str]:
+    """The promoted wholesale fixture with :data:`ADOPTED` as adoption leaves it."""
+    from sis import fixture_builder
+    from sis.adapters_real import EIA_RULES
+    from sis.fixture_columns import add_column_to_contract
+    from sis.ports import Reading
+    from sis.sensor_input import SeriesRule, SourceRules
+
+    weeks = [w.isoformat() for w in _weeks("2022-09-05", 6)]
+    training = fixture_builder.build_training(
+        _spot_trace(), EIA_RULES, _spot_calendar(), WHOLESALE, first=D("2022-01-03"),
+        name="ca_price_wholesale", spec_ref="OMNI-163").files
+    old = {path: text for path, text in {**_wholesale(), **training}.items()
+           if path.endswith(("_fixture.json", "_expect.json", "private.json", TRAINING_FILE))}
+    at = [datetime.datetime.combine(day, datetime.time(), tzinfo=datetime.UTC)
+          for day in _weeks("2022-01-05", 40)]
+    readings = [Reading(source="ext", series=ADOPTED, value=90.0, unit="%", event_time=t,
+                        known_at=t + datetime.timedelta(days=1)) for t in at]
+    rules = SourceRules(source="ext", series={ADOPTED: SeriesRule("%", 0.0, 100.0)})
+    files = add_column_to_contract(old, ADOPTED, readings, [], rules, current_digest="a" * 64,
+                                   weeks=weeks, private=private)
+    for path, text in files.items():
+        target = specs / "ca_price_wholesale" / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    assert (ADOPTED in files[TRAINING_FILE]) is not private
+    return files
+
+
+@pytest.mark.parametrize("private", [False, True])
+def test_a_rotation_never_drops_an_adopted_column_unasked(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str], private: bool) -> None:
+    script, args = _setup(tmp_path, monkeypatch, committed=False)
+    _promote(tmp_path / "specs", private=private)
+    monkeypatch.setenv("SIS_HOLDOUT_ROTATION_MIN_WEEKS", "4")
+    rotate = [*args, "--rotate", "--last", "2022-11-14"]
+    assert script.main(rotate) == 1
+    err = capsys.readouterr().err
+    assert ADOPTED in err and "--drop-series" in err
+    assert SPOT not in err      # the recipe's own series are not lost
+    assert not (tmp_path / "staging").exists()
+    # A human may still mean it.
+    assert script.main([*rotate, "--drop-series", ADOPTED]) == 0, capsys.readouterr().err
+
+
+def test_a_rebuild_of_the_same_weeks_or_the_training_split_keeps_to_it_too(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    script, args = _setup(tmp_path, monkeypatch, committed=False)
+    _promote(tmp_path / "specs", private=False)
+    for more in ([], ["--training"]):
+        assert script.main([*args, *more]) == 1
+        assert ADOPTED in capsys.readouterr().err
+        assert script.main([*args, *more, "--drop-series", ADOPTED]) == 0
+
+
+def test_a_private_column_no_file_here_shows_is_refused_by_its_lineage(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    # The private episodes are gitignored: a fresh clone has none, and git's
+    # own files do not name the column. The lineage says that one was added.
+    script, args = _setup(tmp_path, monkeypatch, committed=False)
+    files = _promote(tmp_path / "specs", private=True)
+    home = tmp_path / "specs" / "ca_price_wholesale"
+    monkeypatch.setenv("SIS_HOLDOUT_ROTATION_MIN_WEEKS", "4")
+    rotate = [*args, "--rotate", "--last", "2022-11-14"]
+    stale = next(path for path in files if path.endswith("_fixture.json"))
+    (home / stale).write_text(_wholesale()[stale], encoding="utf-8")    # before the column
+    assert script.main(rotate) == 1
+    assert "1 of its 6 private episodes" in capsys.readouterr().err
+    for path in files:
+        if path.startswith("private/"):
+            (home / path).unlink()
+    assert script.main(rotate) == 1
+    assert "6 of its 6 private episodes" in capsys.readouterr().err
+    # A lineage for other weeks (from before a rotation) says nothing of these.
+    lineage = json.loads((home / "holdout_lineage.json").read_text(encoding="utf-8"))
+    (home / "holdout_lineage.json").write_text(json.dumps({**lineage, "weeks": "b" * 64}),
+                                               encoding="utf-8")
+    assert script.main(rotate) == 0, capsys.readouterr().err
+
+
+def test_dropping_a_series_the_draft_does_not_lose_is_refused(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    script, args = _setup(tmp_path, monkeypatch)
+    monkeypatch.setenv("SIS_HOLDOUT_ROTATION_MIN_WEEKS", "4")
+    assert script.main([*args, "--rotate", "--last", "2022-11-14",
+                        "--drop-series", "EXT.TYPO"]) == 1
+    assert "EXT.TYPO" in capsys.readouterr().err
