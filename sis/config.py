@@ -303,8 +303,8 @@ SCHEMA: tuple[Key, ...] = (
         "SIS_SENSOR_ADOPTION",
         "Who writes a staged sensor column into specs/: 'human' (a person "
         "promotes it) or 'auto_new_approved' (the loop promotes one new input "
-        "column from an approved source, and removes it after a failed "
-        "judgement). Set only by the env var or the CLI flag.",
+        "column from an approved source, after a model passed on it from "
+        "staging). Set only by the env var or the CLI flag.",
         choices=("human", "auto_new_approved"), host_only=True),
 
     # --- episodic: the dataset the system learns from. -----------------------

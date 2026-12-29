@@ -568,6 +568,10 @@ contract (docs/SENSOR_RUNBOOK.md), with whatever the run's spend cap has left.
 Last it settles the previous sensor column and stages the next one for your
 review (OMNI-349), which pages you; how to review, promote or decline it is in
 [SENSOR_ADOPTION.md](SENSOR_ADOPTION.md#reviewing-a-change-the-aws-run-staged).
+The staged column, its ledger and the held models are also fetched before the
+loop, which judges a column that waits for a verdict (OMNI-367), and written back
+right after it, however it ended. That cycle spends from the run's budget even
+when no error budget was breached.
 Their state lives in the bucket under `discovery/`, fetched before and written
 back after, so a new box neither re-proposes a source, pays twice for a
 document nor replaces a change you are reviewing. If that state can't be fetched, nothing runs; if it can't be written

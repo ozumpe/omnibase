@@ -130,6 +130,8 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # The one way a candidate is judged on a staged column instead of specs/
     # (OMNI-350): a loop able to edit it could stage an exam of its own.
     "sis/staged_exam.py",
+    # When a cycle sits that staged exam, and which held model it brings (OMNI-367).
+    "sis/staged_cycle.py",
     # The training split's validation tail: what the proposer may not see,
     # and the screen before a holdout judgement (OMNI-325).
     "sis/pretest.py",

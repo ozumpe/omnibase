@@ -760,6 +760,7 @@ def event_from_cycle_result(
         last_output_limit=_opt_count(usage.get("last_output_limit")),
         step_id=_opt_str(result.get("step_id")),
         slot=_opt_count(result.get("slot")),
+        staged_weeks=_opt_str(result.get("staged_weeks")),
     )
 
 

@@ -13,6 +13,16 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-367: the loop judges a staged sensor column by itself
+  (`sis/staged_cycle.py`, FORBIDDEN). While a column waits for a verdict, a
+  cycle on its contract proposes with the column in and judges it from staging:
+  reserved, charged and counted like any other, with no story, branch or PR.
+  With the model-error trigger a waiting column also starts one cycle by
+  itself. A model that passed is the first candidate once the column is in
+  `specs/`, without a second proposal. `auto_new_approved` promotes a column
+  only after a model passed on it, in `sis.adoption settle`; it used to write
+  the column first. The `--discovery` run fetches the staged column, the ledger
+  and the held models before the loop and writes them back after it.
 - OMNI-393 (L118): the `ca_price_wholesale_dist` README and the comment in
   `sis/contract.py` describe the baseline as it is since OMNI-375: up to 52
   trailing weekly changes from the state shown.

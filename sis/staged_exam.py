@@ -30,7 +30,8 @@ to promote, or records it as rejected and drops it.
 **The model waits for its column.** A model that reads the new series must not
 be merged before the fixture shows it. So a pass opens no branch and no PR: the
 module is kept beside the adoption ledger (:data:`HELD_MODELS`), named for the
-staged digest, until the column is in ``specs/``.
+staged digest, until the column is in ``specs/``. The next cycle then takes it
+as its first candidate (:mod:`sis.staged_cycle`, OMNI-367).
 
 Guardrail code (POLICY-FORBIDDEN): it decides which exam a candidate sits.
 """
@@ -147,7 +148,9 @@ def _event(exam: StagedExam, result: gauntlet.Result, code: str, proposer: str) 
     the same code on the fixture in ``specs/``, so it must not skip it there."""
     return EpisodicEvent(
         cycle_id=EpisodicEvent.new_cycle_id(), ts=now_iso(),
-        outcome=STAGED_PASS if result.passed else "rolled_back", proposer=proposer,
+        outcome=(STAGED_PASS if result.passed else
+                 (result.verdict.neutral if result.verdict else None) or "rolled_back"),
+        proposer=proposer,
         contract=exam.contract.name, candidate_sha=_sha256(code)[:12],
         gauntlet_passed=result.passed,
         reject_gate=None if result.verdict is None else result.verdict.gate,
@@ -156,44 +159,59 @@ def _event(exam: StagedExam, result: gauntlet.Result, code: str, proposer: str) 
         gauntlet_seed=result.seed, worst_miss=result.worst_miss)
 
 
+def allowance(exam: StagedExam, events: Sequence[EpisodicEvent], *, default_budget: int,
+              count_repeats: bool = False) -> holdout.Budget:
+    """The holdout budget *exam* would be judged under, or a refusal.
+
+    Refused for a column with a verdict that is not settled yet, for a spent
+    budget and for weeks the proposing model may remember. A cycle asks this
+    before it pays for a proposal (OMNI-367), :func:`judge` before it judges.
+    """
+    from sis import memorised
+
+    spec, record = exam.contract, exam.record
+    already = adoption.staged_verdict(events, spec.name, record.fixture)
+    if already is not None:
+        raise FixtureRefused(
+            f"{spec.name}: {record.source}/{record.series} already has an "
+            f"unsettled {already} verdict; run `python -m sis.adoption settle`")
+    budget = holdout.budget(
+        spec.name, spec.backtests, spec.holdout_budget, default_budget, events,
+        count_repeats=holdout.counts_repeats(spec.holdout_count_repeats, count_repeats),
+        carried=exam.carried)
+    if budget is None or budget.digest != record.fixture:
+        raise FixtureRefused(f"{spec.name}: the staged fixture is not the one recorded")
+    if budget.exhausted:
+        raise FixtureRefused(holdout.refusal(budget))
+    if (refused := memorised.refusal(spec, memorised.configured_rule())) is not None:
+        raise FixtureRefused(refused)
+    return budget
+
+
 def judge(code: str, spec: FeatureContract, digest: str, *, incumbent_source: str | None,
           approved: Mapping[str, sensor_sources.ApprovedSource], store: EpisodicStore,
           default_budget: int, count_repeats: bool = False, proposer: str = "staged_exam",
           ledger: pathlib.Path = adoption.LEDGER, traces: pathlib.Path = adoption.TRACES,
           text: pathlib.Path = adoption.TEXT_TRACES, staging_dir: pathlib.Path | None = None,
           root: pathlib.Path = PROJECT_ROOT, history_dir: pathlib.Path | None = None,
-          page: Any = None, seed: int | None = None) -> Judgement:
+          page: Any = None, seed: int | None = None,
+          row: Mapping[str, Any] | None = None) -> Judgement:
     """Judge *code* on *spec* with the staged column *digest* in, record it, and settle.
 
     *incumbent_source* is the merged model it must also beat; None says that
     nothing is merged. Refused, with nothing spent, for a column that does not
     pass :func:`opened`'s checks and when the holdout budget is spent. The
     record is written before anything is settled: cut short in between, the
-    next ``sis.adoption settle`` finishes from it.
+    next ``sis.adoption settle`` finishes from it. *row* adds what a cycle knows
+    about its proposal (its id, cost and model) to the record.
     """
     with opened(spec, digest, approved=approved, ledger=ledger, traces=traces, text=text,
                 staging_dir=staging_dir, root=root) as exam:
-        events = holdout.recorded_events(store, history_dir)
-        already = adoption.staged_verdict(events, spec.name, exam.record.fixture)
-        if already is not None:
-            raise FixtureRefused(
-                f"{spec.name}: {exam.record.source}/{exam.record.series} already has an "
-                f"unsettled {already} verdict; run `python -m sis.adoption settle`")
-        budget = holdout.budget(
-            spec.name, exam.contract.backtests, spec.holdout_budget, default_budget, events,
-            count_repeats=holdout.counts_repeats(spec.holdout_count_repeats, count_repeats),
-            carried=exam.carried)
-        if budget is None or budget.digest != exam.record.fixture:
-            raise FixtureRefused(f"{spec.name}: the staged fixture is not the one recorded")
-        if budget.exhausted:
-            raise FixtureRefused(holdout.refusal(budget))
-        from sis import memorised
-
-        if (refused := memorised.refusal(exam.contract, memorised.configured_rule())) is not None:
-            raise FixtureRefused(refused)
+        budget = allowance(exam, holdout.recorded_events(store, history_dir),
+                           default_budget=default_budget, count_repeats=count_repeats)
         result = gauntlet.validate(code, contract=exam.contract, seed=seed,
                                    incumbent_source=incumbent_source)
-        event = _event(exam, result, code, proposer)
+        event = replace(_event(exam, result, code, proposer), **(row or {}))
     store.append(event)
     held: pathlib.Path | None = None
     if result.passed:
@@ -271,7 +289,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     return 0 if done.result.passed else 1
 
 
-__all__ = ["HELD_MODELS", "Judgement", "StagedExam", "judge", "main", "named", "opened"]
+__all__ = ["HELD_MODELS", "Judgement", "StagedExam", "allowance", "judge", "main", "named",
+           "opened"]
 
 
 if __name__ == "__main__":

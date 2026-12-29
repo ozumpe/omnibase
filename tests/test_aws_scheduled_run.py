@@ -198,6 +198,12 @@ esac
 _FAKE_POETRY = """#!/bin/bash
 echo "poetry $*" >> "$HOME/calls"
 case "$*" in *main.py*)
+  # A cycle that judged the staged column (OMNI-367) and passed.
+  if [ -n "${FAKE_STAGED_PASS:-}" ] && [ -d runtime/contract_staging/ca_price_wholesale ]; then
+    mkdir -p runtime/discovery/adoption_models
+    echo "held" > runtime/discovery/adoption_models/d1.py
+    echo passed >> runtime/discovery/adoptions.jsonl
+  fi
   if [ -n "${FAKE_LOOP_SAYS:-}" ]; then echo "$FAKE_LOOP_SAYS"; fi
   echo "[sis] artifacts synced to s3://the-bucket/runs/20261127-1500/ (loop.log)"
   echo "llm ${SIS_LLM_PROVIDER:-} ${SIS_LLM_MODEL:-} ${SIS_REVIEWER_LLM_PROVIDER:-}\
@@ -2017,7 +2023,7 @@ def test_discovery_runs_after_the_loop_and_keeps_its_state(tmp_path: pathlib.Pat
               "sis.scout run", "sis.adoption settle", "sis.adoption stage")]
     assert calls.index("main.py") < order[0] and order == sorted(order)
     assert calls.index("aws s3 sync s3://the-bucket/discovery/state/") < order[0]
-    assert calls.index("aws s3 sync runtime/discovery/ s3://the-bucket/discovery/state/") \
+    assert calls.rindex("aws s3 sync runtime/discovery/ s3://the-bucket/discovery/state/") \
         > order[-1]
     kept = (tmp_path / "bucket" / "discovery" / "state" / "researched.jsonl").read_text()
     assert kept.splitlines() == ['{"week": "earlier"}', '{"week": "w"}']
@@ -2091,6 +2097,55 @@ def test_the_next_box_finds_the_staged_change(tmp_path: pathlib.Path) -> None:
     code, log, calls = _run_box(tmp_path, home, discovery=True)
     assert code == 0, log
     assert "a column waits for a review" in log and kept.read_text() == first
+
+
+def _staged_bucket(tmp_path: pathlib.Path) -> pathlib.Path:
+    """A bucket in which an earlier run left a staged column."""
+    _discovery_bucket(tmp_path)
+    kept = tmp_path / "bucket" / "discovery"
+    (kept / "staging" / "ca_price_wholesale").mkdir()
+    (kept / "staging" / "ca_price_wholesale" / "MANIFEST.json").write_text("m")
+    (kept / "state" / "adoptions.jsonl").write_text("staged\n")
+    return kept
+
+
+@pytest.mark.parametrize("ends", ["", "[loop] crashed: RuntimeError"])
+def test_the_loop_sees_the_staged_column_and_its_verdict_is_kept(
+        tmp_path: pathlib.Path, ends: str) -> None:
+    # OMNI-367: kept however the loop ended, though discovery then is skipped.
+    home, kept = _box(tmp_path, uploaded=None, indexed=None), _staged_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_STAGED_PASS": "1", "FAKE_LOOP_SAYS": ends})
+    assert code == 0, log
+    loop_at = calls.index("main.py")
+    for prefix in ("staging", "state"):
+        assert calls.index(f"aws s3 sync s3://the-bucket/discovery/{prefix}/") < loop_at
+    assert (kept / "state" / "adoption_models" / "d1.py").read_text() == "held\n"
+    assert (kept / "state" / "adoptions.jsonl").read_text() == "staged\npassed\n"
+    assert ("sis.research run" in calls) is not bool(ends)
+
+
+def test_a_staged_column_that_cannot_be_fetched_is_not_judged_or_overwritten(
+        tmp_path: pathlib.Path) -> None:
+    home, kept = _box(tmp_path, uploaded=None, indexed=None), _staged_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True, extra={
+        "FAKE_SYNC_DENIED": "/discovery/state/", "FAKE_STAGED_PASS": "1"})
+    assert code == 0, log
+    assert "no column is judged this run" in log
+    assert (kept / "staging" / "ca_price_wholesale" / "MANIFEST.json").read_text() == "m"
+    assert not (kept / "state" / "adoption_models").exists()
+    assert "aws s3 sync runtime/contract_staging/" not in calls
+
+
+def test_a_verdict_that_cannot_be_kept_pages(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _staged_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True, extra={
+        "FAKE_STAGED_PASS": "1", "FAKE_PUT_DENIED": "discovery/state",
+        "SIS_NOTIFY_SNS_TOPIC_ARN": "arn:aws:sns:x:1:t"})
+    assert code == 0, log
+    assert "could not write discovery/state/ back after the loop" in log
+    assert "sns publish" in calls
 
 
 def test_a_failing_adoption_never_ends_the_run(tmp_path: pathlib.Path) -> None:
