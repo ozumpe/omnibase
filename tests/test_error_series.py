@@ -422,13 +422,19 @@ def test_score_trace_merges_approved_adopted_traces(
                              for line in _capture([], PRICES, 0)), encoding="utf-8")
 
     ext_series = "EXT.SIGNAL.W"
+    unadopted_series = "EXT.UNADOPTED.W"
     ext_rules = SourceRules(source="ext", series={
         ext_series: SeriesRule(unit=UNIT, minimum=0.0, maximum=10.0),
+        unadopted_series: SeriesRule(unit=UNIT, minimum=0.0, maximum=10.0),
     })
     ext_lines = capture_lines(
         [],
-        [Fetched(ext_series, UNIT,
-                 [(eia_period(d.strftime("%Y%m%d")), 0.25) for d in DAYS])],
+        [
+            Fetched(ext_series, UNIT,
+                    [(eia_period(d.strftime("%Y%m%d")), 0.25) for d in DAYS]),
+            Fetched(unadopted_series, UNIT,
+                    [(eia_period(d.strftime("%Y%m%d")), 9.99) for d in DAYS]),
+        ],
         ext_rules, capture="ext-capture-0", fetched_at=FETCHED,
         published=lambda _s, d: d + datetime.timedelta(days=1),
         provenance=PROVENANCE)
@@ -447,11 +453,15 @@ def test_score_trace_merges_approved_adopted_traces(
     monkeypatch.setattr(sensor_sources, "APPROVED_SOURCES", sources_file)
     monkeypatch.setattr(scout, "TRACES", discovered_dir)
     monkeypatch.setitem(scout.ADAPTERS, "ext", SimpleNamespace(source_id="ext", rules=ext_rules))
+    monkeypatch.setattr(error_series, "_contract_series",
+                        lambda _name, **_kw: frozenset({"PET.EMM_EPMRR_PTE_SCA_DPG.W", ext_series}))
 
     predictor = error_series.Predictor(
         contract="ca_price_persistence", entry="predict_next_week",
         source=(
             "def predict_next_week(state):\n"
+            f"    if any(r['series'] == {unadopted_series!r} for r in state['readings']):\n"
+            "        raise RuntimeError('unadopted series leaked into live scoring')\n"
             f"    ext = [r['value'] for r in state['readings'] if r['series'] == {ext_series!r}]\n"
             "    if not ext:\n"
             "        raise RuntimeError('adopted column missing')\n"

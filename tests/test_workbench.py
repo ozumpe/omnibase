@@ -443,7 +443,7 @@ def test_turn0_closed_counts_closed_note_and_heavy_escaping_fits_bound(
     monkeypatch.setenv("SIS_WORKBENCH_SPEND_USD", f"{tight:.8f}")
     client = _Fake(_answer())
     monkeypatch.setattr(llm, "get_llm_client", lambda *a, **k: client)
-    with pytest.raises(proposer.WorkbenchSpent, match="spend limit"):
+    with pytest.raises(workbench.WorkbenchRefused, match="cannot cover even the answer"):
         proposer.propose("", 0.0, contract=_spec())
     assert client.requests == []
 

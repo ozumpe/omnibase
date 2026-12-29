@@ -749,6 +749,24 @@ def test_review_rules_allow_shadowed_locals_and_catch_zoneinfo_and_computed_form
     )
     assert check(split_fmt)
 
+    two_step_split_fmt = (
+        "def f(x):\n    u = '__'\n    tpl = '{0.' + u + 'class' + u + '}'\n"
+        "    return tpl.format(x)\n"
+    )
+    assert check(two_step_split_fmt)
+
+    param_fmt = "def f(fmt, x):\n    return fmt.format(x)\n"
+    assert check(param_fmt)
+
+    # 3. Module-level and local constant format templates are allowed.
+    const_fmt = (
+        "FMT = '{:.3f}'\n"
+        "def f(x):\n"
+        "    local_fmt = '{:.2f}'\n"
+        "    return FMT.format(x), local_fmt.format(x)\n"
+    )
+    assert check(const_fmt) == []
+
 
 def test_transition_error_after_open_pr_preserves_pr_id_and_clears_feature(
         world: _World) -> None:

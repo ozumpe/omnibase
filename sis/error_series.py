@@ -35,8 +35,10 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import hashlib
+import json
 import pathlib
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -479,19 +481,61 @@ def last_capture(lines: Sequence[dict[str, Any]]) -> str:
     return str(captures[-1]["capture"]) if captures else "no-capture"
 
 
+def _contract_series(contract_name: str, *,
+                     root: pathlib.Path | None = None) -> frozenset[str]:
+    """Every series currently shown in *contract_name*'s training or episode fixtures."""
+    import hashlib
+
+    from sis import sensor_trace
+    from sis.paths import PROJECT_ROOT
+
+    spec = next((c for c in forecasters() if c.name == contract_name), None)
+    if spec is None:
+        return frozenset()
+    base = root or PROJECT_ROOT
+    shown: set[str] = set()
+    if spec.training is not None:
+        training_path = base / spec.training.path
+        if training_path.is_file():
+            data = json.loads(training_path.read_text(encoding="utf-8"))
+            state = data.get("state") or {}
+            for rec in [*state.get("readings", ()), *state.get("absent", ())]:
+                if isinstance(rec, Mapping) and "series" in rec:
+                    shown.add(str(rec["series"]))
+        else:
+            shown.update(spec.training.series())
+    for b in spec.backtests:
+        ep = base / b.fixture
+        if not ep.is_file():
+            continue
+        raw = ep.read_bytes()
+        if b.fixture_sha256 is not None and hashlib.sha256(raw).hexdigest() != b.fixture_sha256:
+            raise sensor_trace.TraceRefused(
+                f"{b.fixture} does not match the sha256 listed in its private index")
+        for state in json.loads(raw.decode("utf-8")).get("args", ()):
+            if isinstance(state, Mapping):
+                for rec in [*state.get("readings", ()), *state.get("absent", ())]:
+                    if isinstance(rec, Mapping) and "series" in rec:
+                        shown.add(str(rec["series"]))
+    return frozenset(shown)
+
+
 def adopted_traces(
     contract_name: str, *,
     sources_path: pathlib.Path | None = None,
     discovered_dir: pathlib.Path | None = None,
     text_dir: pathlib.Path | None = None,
+    allowed_series: AbstractSet[str] | None = None,
 ) -> tuple[list[Reading], list[Absent]]:
     """Readings and absences from approved discovered and text traces on disk (OMNI-377).
 
     Reads each approved source whose adapter and trace file exist back through
-    the sensor door (:func:`sis.sensor_trace.read_back`), so a merged model
-    that reads an adopted sensor column still receives it during live scoring.
-    A source with no trace file on disk is skipped; an unreadable or tampered
-    trace raises :class:`~sis.sensor_trace.TraceRefused`.
+    the sensor door (:func:`sis.sensor_trace.read_back`), filtered to series
+    actually adopted in *contract_name*'s fixture (*allowed_series*), so a
+    merged model receives its adopted columns during live scoring without
+    leaking unadopted or reverted candidate series. A source with no trace file
+    on disk is skipped; an unreadable or tampered trace raises
+    :class:`~sis.sensor_trace.TraceRefused`.
     """
     from sis import scout, sensor_sources, sensor_trace, text_signals
 
@@ -501,17 +545,24 @@ def adopted_traces(
     approved = sensor_sources.load(approved_file)
     if not approved:
         return [], []
+    wanted = (frozenset(allowed_series) if allowed_series is not None
+              else _contract_series(contract_name))
+    if not wanted:
+        return [], []
     d_dir = discovered_dir or scout.TRACES
-    t_dir = text_dir or text_signals.TRACES
+    t_dir = text_signals.TRACES if text_dir is None else text_dir
     schema = text_signals.schema_for(contract_name)
     readings: list[Reading] = []
     absent: list[Absent] = []
     for source_id in sorted(approved):
         entries: list[tuple[pathlib.Path, SourceRules]] = []
         if (adapter := scout.ADAPTERS.get(source_id)) is not None:
-            entries.append((d_dir / f"{source_id}.jsonl", adapter.rules))
+            if any(s in wanted for s in adapter.rules.series):
+                entries.append((d_dir / f"{source_id}.jsonl", adapter.rules))
         if source_id in text_signals.TEXT_ADAPTERS and schema is not None:
-            entries.append((t_dir / f"{source_id}.jsonl", schema.rules(source_id)))
+            src_rules = schema.rules(source_id)
+            if any(s in wanted for s in src_rules.series):
+                entries.append((t_dir / f"{source_id}.jsonl", src_rules))
         for path, src_rules in entries:
             if not path.is_file():
                 continue
@@ -519,8 +570,8 @@ def adopted_traces(
             if not lines:
                 continue
             src_readings, src_absent = sensor_trace.read_back(lines, src_rules)
-            readings.extend(src_readings)
-            absent.extend(src_absent)
+            readings.extend(r for r in src_readings if r.series in wanted)
+            absent.extend(a for a in src_absent if a.series in wanted)
     return readings, absent
 
 

@@ -46,10 +46,11 @@ release renames that heading to the new tag.
 - OMNI-380 (M73): `sis.parallel.stands_for` now prefers judged failures over
   `not_proposed` proposer errors so a transient proposer error cannot close an
   open model-error retrain, and `RetrainBrake.started` re-queues unproposed
-  `"error"`/`"paused"` work instead of dropping the firing as idle.
+  first-cycle `"error"` work instead of dropping the firing as idle.
 - OMNI-379 (M72): a surviving detached `CEO` actor now reconciles newer
-  disk-persisted brake state from offline commands (`CEO.sync_from_disk`),
-  `episodic.superseded` rejects divergent equal-version writes, and
+  disk-persisted brake state from offline commands (`CEO.sync_from_disk` in
+  `org.bootstrap`, `org.run_cycle`, and `sis.admin`), firing the breaker alarm
+  if settling an orphaned offline reservation newly opens the breaker, and
   `sis.text_signals.run` exits early before reserving when no approved source
   has a registered adapter (and clamps reservations with `affordable()`).
 - OMNI-378 (M71): `scripts/aws_scheduled_run.py` now syncs

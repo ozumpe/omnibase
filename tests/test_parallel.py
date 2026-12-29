@@ -379,12 +379,12 @@ def test_sync_from_disk_and_superseded_preserve_offline_discovery_spend(
     charged = brakes.charge_saved(store.load_state("ceo"), 0.25, cfg)
     assert store.save_state("ceo", charged) is True
 
-    # A stale actor catching up to the same version with divergent spend is refused.
-    divergent = {**initial, "version": charged["version"], "spent_usd": 0.01}
-    assert episodic.superseded(charged, divergent) is True
-    assert store.save_state("ceo", divergent) is False
-    # Exact identical snapshot is still idempotent (not superseded).
-    assert episodic.superseded(charged, dict(charged)) is False
+    # An un-reconciled stale snapshot at an older version cannot overwrite disk spend.
+    stale = {**initial, "version": initial["version"] + 1, "spent_usd": 0.01}
+    assert episodic.superseded(charged, stale) is True
+    assert store.save_state("ceo", stale) is False
+    # Same-version updates remain allowed per OMNI-158.
+    assert episodic.superseded(charged, {**charged, "paused": "maintenance"}) is False
 
     # Reconciling the surviving CEO actor picks up the offline $0.25 spend.
     assert ceo.sync_from_disk(store.load_state("ceo")) is True

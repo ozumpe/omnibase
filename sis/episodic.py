@@ -311,11 +311,7 @@ def superseded(saved: object, value: dict[str, Any]) -> bool:
     if not isinstance(saved, dict) or saved.get("lineage") != value.get("lineage"):
         return False
     new, old = value.get("version"), saved.get("version")
-    if not (type(new) is int and type(old) is int):
-        return False
-    # Refuse both strictly older versions and divergent equal-version writes
-    # from a split-brained actor catching up to an offline writer (OMNI-379).
-    return old > new or (old == new and saved != value)
+    return type(new) is int and type(old) is int and old > new
 
 
 class EpisodicStore(Protocol):

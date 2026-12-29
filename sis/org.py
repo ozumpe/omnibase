@@ -1460,13 +1460,16 @@ def run_cycle(
     def _cycle() -> dict[str, Any]:
         # 1. Budget & goal gate (CEO). Reconcile any newer offline spend on disk
         # (sis.research, sis.text_signals, sis.admin) before checking brakes (OMNI-379).
+        was_open = bool(ray.get(ceo.breaker_open.remote()))
+        synced_offline = False
+        disk_ceo: dict[str, Any] | None = None
         if hasattr(ceo, "sync_from_disk"):
             try:
                 disk_ceo = store.load_state("ceo")
             except episodic.StateUnreadable:
                 disk_ceo = None
             if disk_ceo is not None:
-                ray.get(ceo.sync_from_disk.remote(disk_ceo))
+                synced_offline = bool(ray.get(ceo.sync_from_disk.remote(disk_ceo)))
         # A pause is checked first and recorded as
         # its own status: an operator's decision, not a brake that tripped.
         if (paused := ray.get(ceo.pause_reason.remote())) is not None:
@@ -1474,6 +1477,11 @@ def run_cycle(
             # gauntlet rejection, and an operator's note is not one.
             return _record({"status": "paused", "pause_reason": paused})
         if ray.get(ceo.breaker_open.remote()):
+            if (synced_offline and not was_open
+                    and not (isinstance(disk_ceo, Mapping) and disk_ceo.get("tripped"))):
+                why = ray.get(ceo.state_snapshot.remote())["trip_reason"]
+                return _record({"status": "circuit_breaker_open",
+                                "breaker_bug_id": _breaker_alarm(why)})
             return _record({"status": "circuit_breaker_open"})
         # The holdout budget (OMNI-207, D5), before any spend: a contract whose
         # held-out fixture has judged its limit of candidates runs no more.

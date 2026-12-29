@@ -792,3 +792,6 @@ def test_settle_staged_matches_sibling_contract_on_shared_fixture(human_env) -> 
                                   staging_dir=staging_dir, root=root, page=page)
     assert done is not None and done.state == adoption.REJECTED
     assert not (staging_dir / NAME).exists()
+    # Neither NAME nor sibling re-stages the series that just lost on these weeks.
+    assert _stage(env, backtests, page, name=sibling) is None
+    assert _stage(env, backtests, page, name=NAME) is None
