@@ -301,8 +301,11 @@ def test_nothing_staged_means_nothing_is_read(
     monkeypatch.setattr(staged_cycle, "where", lambda: {
         **world.paths, "traces": adoption.TRACES, "text": adoption.TEXT_TRACES})
     monkeypatch.setattr(holdout, "recorded_events", lambda *_: pytest.fail("read the log"))
+    monkeypatch.setattr(adoption, "contract_files", lambda *a, **k: pytest.fail("read fixtures"))
     assert staged_cycle.turn(world.spec, world.store, default_budget=5) is None
     assert staged_cycle.turn(ROMAN, world.store, default_budget=5) is None
+    assert staged_cycle.sibling(world.spec) is None
+    assert staged_cycle.sibling(ROMAN) is None
 
 
 # --- the held model, once its column is in specs/ ---------------------------------

@@ -239,10 +239,16 @@ def sibling(spec: Any) -> str | None:
     if not isinstance(spec, FeatureContract) or not spec.backtests:
         return None
     files = where()
+    records = adoption.read_ledger(files["ledger"])
+    if not any(r.contract != spec.name and r.state in (adoption.STAGED, adoption.PASSED)
+               for r in records):
+        return None
     home = (holdout.fixture_home(spec.backtests) or "").removeprefix("specs/")
+    staged = adoption.staged_digest(home, files["staging_dir"])
+    if not staged:
+        return None
     other = blocked_by(
-        adoption.read_ledger(files["ledger"]), contract=spec.name,
-        staged=adoption.staged_digest(home, files["staging_dir"]),
+        records, contract=spec.name, staged=staged,
         fixture=adoption.fixture_digest(
             spec.backtests, adoption.contract_files(spec.backtests, root=files["root"])),
         weeks=holdout.weeks_key(spec.backtests))
