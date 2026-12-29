@@ -13,6 +13,27 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-378 (M71): `scripts/aws_scheduled_run.py` now syncs
+  `runtime/contract_staging/` to S3 with `--delete` so settled/dropped staged
+  columns are not resurrected on the next ephemeral box, and
+  `sis.adoption.settle_staged` matches staged digests across sibling contracts
+  sharing a fixture home.
+- OMNI-377 (M70): `sis.error_series.score_trace` now loads and merges approved
+  discovered and text sensor traces (`adopted_traces`) through the sensor door
+  alongside `eia.jsonl`, and `scripts/aws_scheduled_run.py` syncs them from S3
+  before `scripts/capture_sensor.py` scores live predictors.
+- OMNI-376 (M69): `scripts/score_capture.py --predictor` and `sis/viewer.py` now
+  support stochastic contracts (`ca_price_wholesale_dist`) and pass
+  `error_series.samples(contract)` to the sandboxed predictor.
+- OMNI-375 (M68): `specs/ca_price_wholesale_dist/oracle.py`'s
+  `persistence_samples` now derives up to 52 trailing weekly changes directly
+  from `state["readings"]` instead of hardcoding 2018–2019 `TRAINING_CHANGES`,
+  `tests/test_ca_price_wholesale_dist.py` drops rotation-breaking equality pins,
+  and `scripts/aws_scheduled_run.py --redraft` validates rotatable private
+  fixtures locally before launching EC2.
+- OMNI-374 (M67): `sis/research.py` now opens its researcher LLM client with
+  `record_prompt=False`, matching `sis/text_signals.py`, so raw third-party web
+  pages from `fetch_page` are never persisted to `llm_calls.jsonl` or S3.
 - OMNI-373 (H25): `CEO.reserve` and `CEO.reserve_slots` now settle an orphaned
   reservation before checking the breaker and hard cap, and `CEO.reserve`
   returns `bool` so a single-slot cycle on a surviving detached `CEO` halts,

@@ -671,7 +671,8 @@ def run(contract_name: str, *, web: WebResearch, tracker: ProposalTracker,
         raise ResearchRefused(f"{contract_name}: no forecasting contract with a training split")
     limits = limits or Limits.from_config()
     if client is None:
-        made = llm.get_llm_client(role="researcher")
+        # Never persist fetched third-party page bodies in llm_calls.jsonl (OMNI-374).
+        made = llm.get_llm_client(role="researcher", record_prompt=False)
         if not isinstance(made, llm.ToolLLMClient):
             raise ResearchRefused(f"the {made.model} client cannot use tools")
         client = made

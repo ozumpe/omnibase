@@ -218,14 +218,18 @@ def verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str
     return None
 
 
-def staged_verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str | None:
+def staged_verdict(events: Iterable[EpisodicEvent],
+                   contract: str | AbstractSet[str], fixture: str) -> str | None:
     """PASSED or REJECTED from the judgements made from staging on *fixture*, else None. Pure.
 
     The first one that says something about the column decides, as in
     :func:`verdict`: a pass, or a candidate the backtest gate itself refused.
+    *contract* may name one contract or a set of sibling contracts sharing
+    *fixture* (OMNI-378).
     """
+    allowed = {contract} if isinstance(contract, str) else contract
     for event in sorted(events, key=lambda e: e.ts):
-        if event.contract != contract or event.holdout_digest != fixture \
+        if event.contract not in allowed or event.holdout_digest != fixture \
                 or event.staged_weeks is None or not holdout.judged_holdout(event):
             continue
         if event.outcome == STAGED_PASS:
@@ -661,8 +665,10 @@ def settle_staged(name: str, backtests: Sequence[Backtest], events: Iterable[Epi
     """
     home = _home(backtests)
     digest = _staged_digest(home, staging_dir)
-    about = [r for r in read_ledger(ledger) if digest and r.digest == digest
-             and r.contract == name]
+    # Match by staged digest across sibling contracts sharing *home* (OMNI-378),
+    # just as awaiting() does, so switching between ca_price_wholesale and
+    # ca_price_wholesale_dist still settles and drops the staged change.
+    about = [r for r in read_ledger(ledger) if digest and r.digest == digest]
     if not about or about[-1].weeks != weeks_key(backtests):
         return None
     if about[-1].state == REJECTED and all(r.state in (STAGED, PASSED, REJECTED) for r in about):
@@ -670,7 +676,7 @@ def settle_staged(name: str, backtests: Sequence[Backtest], events: Iterable[Epi
         return None
     if any(r.state != STAGED for r in about):
         return None
-    outcome = staged_verdict(events, name, about[-1].fixture)
+    outcome = staged_verdict(events, {name, about[-1].contract}, about[-1].fixture)
     if outcome is None:
         return None
     done = replace(about[-1], state=outcome,

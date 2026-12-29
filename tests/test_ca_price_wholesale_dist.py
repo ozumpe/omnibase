@@ -27,6 +27,7 @@ import pytest
 from sis import gauntlet, policy
 from sis.backtest import FIXTURE_SCHEMA, PRIVATE_INDEX, target_changes
 from sis.contract import (
+    CA_PRICE_WHOLESALE,
     CA_PRICE_WHOLESALE_DIST,
     CA_PRICE_WHOLESALE_INDEX,
     CA_PRICE_WHOLESALE_TRAINING,
@@ -77,7 +78,8 @@ def test_it_is_judged_as_olaf_designed_it() -> None:
     assert [b.describe() for bound in spec.bounds for b in bound.bounds] \
         == ["median(after) > median(before)"]
     # The same held-out weeks and training split as the deterministic contract.
-    assert len(spec.backtests) == 354
+    assert CA_PRICE_WHOLESALE is not None
+    assert len(spec.backtests) == len(CA_PRICE_WHOLESALE.backtests) >= 13
     assert spec.training is not None and spec.training.path == CA_PRICE_WHOLESALE_TRAINING
     assert spec.stub_candidate_path == "runtime/candidates/ca_price_wholesale_dist.py"
 
@@ -92,20 +94,44 @@ def test_its_files_are_classified() -> None:
 def test_the_shock_threshold_is_fitted_on_the_training_split() -> None:
     spec = CA_PRICE_WHOLESALE_DIST
     assert spec is not None and spec.training is not None
-    assert shock_threshold(target_changes(spec.training), 0.9) == pytest.approx(0.121)
+    # Structural check on the live split (survives rotations that append 2020+ weeks),
+    # plus exact value check on the initial 2018-2019 training slice (OMNI-375).
+    threshold = shock_threshold(target_changes(spec.training), 0.9)
+    assert math.isfinite(threshold) and threshold > 0.0
+    initial_readings = [
+        r for r in spec.training.state["readings"]
+        if str(r["event_time"])[:10] <= "2019-12-30"
+    ]
+    initial = replace(spec.training, state={**spec.training.state, "readings": initial_readings})
+    assert shock_threshold(target_changes(initial), 0.9) == pytest.approx(0.121)
 
 
 # --- the oracle ---------------------------------------------------------------
 
 
-def test_the_baselines_changes_are_the_training_splits() -> None:
+def test_the_baseline_derives_trailing_weekly_changes_from_state() -> None:
+    # OMNI-375 (M68, Option B): persistence_samples uses up to WINDOW (52)
+    # trailing latest-vintage weekly changes already in state["readings"], so
+    # it stays self-contained in the harness and adapts across rotations.
     oracle = _load(ORACLE, "dist_oracle")
-    data = json.loads((PROJECT_ROOT / CA_PRICE_WHOLESALE_TRAINING).read_text(encoding="utf-8"))
-    prices = [r["value"] for r in sorted(
-        (r for r in data["state"]["readings"] if r["series"] == CA),
-        key=lambda r: r["event_time"])]
-    changes = tuple(round(b - a, 3) for a, b in zip(prices, prices[1:], strict=False))
-    assert oracle.TRAINING_CHANGES == pytest.approx(changes)
+    start = datetime.date(2020, 1, 6)
+    prices = [3.0 + 0.01 * i + (0.05 if i % 7 == 0 else 0.0) for i in range(60)]
+    readings = [_reading(CA, start + datetime.timedelta(weeks=i), p)
+                for i, p in enumerate(prices)]
+    # Older vintage on the last week must not displace the latest vintage.
+    last_day = start + datetime.timedelta(weeks=59)
+    readings.insert(0, {**_reading(CA, last_day, 9.99),
+                        "known_at": f"{last_day.isoformat()}T01:00:00-04:00"})
+    samples = oracle.persistence_samples({"readings": readings, "absent": []})
+    expected_changes = [b - a for a, b in zip(prices, prices[1:], strict=False)][-oracle.WINDOW:]
+    assert len(samples) == oracle.WINDOW == 52
+    assert samples == pytest.approx([prices[-1] + c for c in expected_changes])
+
+    # Single known price falls back cleanly to point persistence; none raises.
+    assert oracle.persistence_samples({"readings": [_reading(CA, start, 4.25)], "absent": []}) \
+        == pytest.approx([4.25])
+    with pytest.raises(ValueError, match="no California price"):
+        oracle.persistence_samples({"readings": [], "absent": []})
 
 
 def _reading(series: str, day: datetime.date, value: float) -> dict[str, Any]:
@@ -169,9 +195,14 @@ def test_shock_context_and_stub_deduplicate_revisions_by_event_time() -> None:
 
 
 def test_stub_spread_uses_only_training_persistence_errors() -> None:
-    oracle = _load(ORACLE, "dist_oracle")
     stub = _load(STUB, "dist_stub")
-    expected_mae = sum(abs(c) for c in oracle.TRAINING_CHANGES) / len(oracle.TRAINING_CHANGES)
+    data = json.loads((PROJECT_ROOT / CA_PRICE_WHOLESALE_TRAINING).read_text(encoding="utf-8"))
+    prices = [r["value"] for r in sorted(
+        (r for r in data["state"]["readings"]
+         if r["series"] == CA and str(r["event_time"])[:10] <= "2019-12-30"),
+        key=lambda r: r["event_time"])]
+    changes = [b - a for a, b in zip(prices, prices[1:], strict=False)]
+    expected_mae = sum(abs(c) for c in changes) / len(changes)
     assert stub.TRAINING_MAE == pytest.approx(expected_mae)
     assert stub.SCALE == pytest.approx(expected_mae / (2 * math.sqrt(3) / math.pi))
 
@@ -189,11 +220,12 @@ def test_stub_clamps_extreme_student_t_tails_to_plausible_range(
         assert sample == (stub.LOW if extreme < 0 else stub.HIGH)
 
 
-def test_the_baseline_is_persistence_plus_the_training_changes() -> None:
+def test_the_baseline_is_persistence_plus_the_trailing_changes() -> None:
     oracle = _load(ORACLE, "dist_oracle")
+    # _steady() emits 10 identical weekly prices of 4.5 -> 9 zero changes.
     samples = oracle.persistence_samples(_steady())
-    assert len(samples) == len(oracle.TRAINING_CHANGES) == 56
-    assert samples == pytest.approx([4.5 + c for c in oracle.TRAINING_CHANGES])
+    assert len(samples) == 9
+    assert samples == pytest.approx([4.5] * 9)
 
 
 def test_plausible_prices_and_the_supply_shock_scenario() -> None:
@@ -275,15 +307,18 @@ def test_the_stub_passes_the_gauntlet(index: str) -> None:
 
 
 def test_a_copy_of_the_baseline_is_refuted_and_never_passes(index: str) -> None:
-    oracle = _load(ORACLE, "dist_oracle")
-    copy = ("import datetime\nimport random\nfrom typing import Any\n\n"
-            f"CHANGES = {tuple(oracle.TRAINING_CHANGES)!r}\n\n\n"
+    copy = ("import random\nfrom typing import Any\n\n\n"
             "def predict_next_week(state: dict[str, Any], seed: int = 0) -> float:\n"
-            "    prices = sorted((str(r['event_time']), float(r['value']))\n"
-            f"                    for r in state['readings'] if r['series'] == {CA!r})\n"
+            "    prices = [float(v) for _, v in sorted(\n"
+            "        (str(r['event_time']), r['value'])\n"
+            f"        for r in state['readings'] if r['series'] == {CA!r})]\n"
             "    if not prices:\n"
             "        raise ValueError('no California price is known yet')\n"
-            "    return prices[-1][1] + random.Random(seed).choice(CHANGES)\n")
+            "    changes = [b - a for a, b in zip(prices, prices[1:])][-52:]\n"
+            "    rng = random.Random(seed)\n"
+            "    if not changes or all(c == 0.0 for c in changes):\n"
+            "        return prices[-1] + rng.gauss(0.0, 1e-4)\n"
+            "    return prices[-1] + rng.choice(changes)\n")
     spec = ca_price_wholesale_dist(index)
     result = gauntlet.validate(copy, contract=spec, seed=316)
     # Persistence ignores the spot price, so the supply-shock bound refutes it.

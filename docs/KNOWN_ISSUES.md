@@ -163,6 +163,11 @@ None open.
 
 ## Resolved
 
+- [OMNI-378] **M71 — `scripts/aws_scheduled_run.py` synced `runtime/contract_staging/` to S3 without `--delete`, resurrecting dropped staged columns on the next ephemeral box, and `adoption.settle_staged` filtered only by its own contract name; staging write-back now uses `--delete` and `settle_staged` / `staged_verdict` match across sibling contracts sharing a fixture home**
+- [OMNI-377] **M70 — live capture scoring (`error_series.score_trace` and `aws_scheduled_run.py`) read `eia.jsonl` alone, omitting adopted discovered/text sensor columns; `score_trace` now merges approved discovered/text traces through the sensor door (`adopted_traces`) and `aws_scheduled_run.py` syncs them before `capture_sensor.py` scores**
+- [OMNI-376] **M69 — `scripts/score_capture.py --predictor` omitted `samples` (causing `TypeError` rows on `ca_price_wholesale_dist`) and `sis/viewer.py` omitted `ca_price_wholesale_dist` and `samples`; both now resolve all forecasters and thread `error_series.samples(contract)`**
+- [OMNI-375] **M68 — `specs/ca_price_wholesale_dist/oracle.py` hardcoded 2018–2019 `TRAINING_CHANGES` and `tests/test_ca_price_wholesale_dist.py` pinned `354` / `0.121` / `TRAINING_CHANGES`, breaking on the first `ca_price_wholesale` rotation, and `aws_scheduled_run.py --redraft ca_price_wholesale_dist` booted EC2 before failing; `persistence_samples` now uses up to 52 trailing weekly changes from `state["readings"]` (Option B), tests survive rotation, and `--redraft` validates against `ROTATABLE_FIXTURES` locally**
+- [OMNI-374] **M67 — `sis/research.py` left `record_prompt=True` on its researcher LLM client, persisting raw unapproved third-party web pages from `fetch_page` into `runtime/llm_calls.jsonl` and S3; it now passes `record_prompt=False` like `sis/text_signals.py`**
 - [OMNI-373] **H25 — `CEO.reserve` on a surviving detached `CEO` did not stop when settling an orphaned reservation tripped the circuit breaker, letting a single-slot cycle spend LLM budget and open/merge a PR while suppressing the breaker alarm; `CEO.reserve` and `CEO.reserve_slots` now settle first and refuse when tripped or over budget, and `org.run_cycle` persists the settled state and fires `_breaker_alarm` before any spend**
 - [OMNI-372] **H24 — `DevOps.observe_merge`'s `"already live"` early return left `SelfModel`'s deploy slot held after `adopt_open_pr` saw a lagging PR list, deadlocking `loop.serve` and duplicating merge decisions; `"already live"` now releases only its own hold, `loop.serve` clears stale merged holds, and `org.decision_result` ignores repeat `"already live"` observations**
 - [OMNI-344] **H23 — the backtest gate passed its script to Python as one argument, which Linux caps at 128 KiB; `ca_price_wholesale_dist`'s (354 weeks, 32 seeds each) is 218 KB, so every candidate ended as a harness fault after its proposal was paid for; a harness script now goes in on standard input**
@@ -511,3 +516,8 @@ None open.
 [OMNI-371]: https://olafzumpe.atlassian.net/browse/OMNI-371
 [OMNI-372]: https://olafzumpe.atlassian.net/browse/OMNI-372
 [OMNI-373]: https://olafzumpe.atlassian.net/browse/OMNI-373
+[OMNI-374]: https://olafzumpe.atlassian.net/browse/OMNI-374
+[OMNI-375]: https://olafzumpe.atlassian.net/browse/OMNI-375
+[OMNI-376]: https://olafzumpe.atlassian.net/browse/OMNI-376
+[OMNI-377]: https://olafzumpe.atlassian.net/browse/OMNI-377
+[OMNI-378]: https://olafzumpe.atlassian.net/browse/OMNI-378

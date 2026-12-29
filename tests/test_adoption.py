@@ -771,3 +771,24 @@ def test_a_ledger_line_from_before_the_tag_was_kept_still_reads(tmp_path: pathli
                                 "state": "staged", "at": "2026-12-25T00:00:00+00:00"}) + "\n")
     [record] = adoption.read_ledger(path)
     assert record.tag == "" and record.score is None
+
+
+def test_settle_staged_matches_sibling_contract_on_shared_fixture(human_env) -> None:
+    # OMNI-378 (M71): a column staged under NAME settles and drops when
+    # settle_staged is invoked under sibling NAME_dist (and vice versa).
+    env, _, page = human_env
+    root, backtests, ledger = env
+    staged = _stage(env, backtests, page, name=NAME)
+    assert staged is not None
+    staging_dir = root / "staging"
+    assert (staging_dir / NAME).is_dir()
+
+    sibling = f"{NAME}_dist"
+    [record] = adoption.read_ledger(ledger)
+    evt = _event(record.fixture, "rolled_back", "backtest")
+    evt.contract = sibling
+    evt.staged_weeks = adoption.weeks_key(backtests)
+    done = adoption.settle_staged(sibling, backtests, [evt], ledger=ledger,
+                                  staging_dir=staging_dir, root=root, page=page)
+    assert done is not None and done.state == adoption.REJECTED
+    assert not (staging_dir / NAME).exists()

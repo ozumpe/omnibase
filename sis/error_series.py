@@ -479,13 +479,61 @@ def last_capture(lines: Sequence[dict[str, Any]]) -> str:
     return str(captures[-1]["capture"]) if captures else "no-capture"
 
 
+def adopted_traces(
+    contract_name: str, *,
+    sources_path: pathlib.Path | None = None,
+    discovered_dir: pathlib.Path | None = None,
+    text_dir: pathlib.Path | None = None,
+) -> tuple[list[Reading], list[Absent]]:
+    """Readings and absences from approved discovered and text traces on disk (OMNI-377).
+
+    Reads each approved source whose adapter and trace file exist back through
+    the sensor door (:func:`sis.sensor_trace.read_back`), so a merged model
+    that reads an adopted sensor column still receives it during live scoring.
+    A source with no trace file on disk is skipped; an unreadable or tampered
+    trace raises :class:`~sis.sensor_trace.TraceRefused`.
+    """
+    from sis import scout, sensor_sources, sensor_trace, text_signals
+
+    approved_file = sources_path or sensor_sources.APPROVED_SOURCES
+    if not approved_file.is_file():
+        return [], []
+    approved = sensor_sources.load(approved_file)
+    if not approved:
+        return [], []
+    d_dir = discovered_dir or scout.TRACES
+    t_dir = text_dir or text_signals.TRACES
+    schema = text_signals.schema_for(contract_name)
+    readings: list[Reading] = []
+    absent: list[Absent] = []
+    for source_id in sorted(approved):
+        entries: list[tuple[pathlib.Path, SourceRules]] = []
+        if (adapter := scout.ADAPTERS.get(source_id)) is not None:
+            entries.append((d_dir / f"{source_id}.jsonl", adapter.rules))
+        if source_id in text_signals.TEXT_ADAPTERS and schema is not None:
+            entries.append((t_dir / f"{source_id}.jsonl", schema.rules(source_id)))
+        for path, src_rules in entries:
+            if not path.is_file():
+                continue
+            lines = sensor_trace.load(path)
+            if not lines:
+                continue
+            src_readings, src_absent = sensor_trace.read_back(lines, src_rules)
+            readings.extend(src_readings)
+            absent.extend(src_absent)
+    return readings, absent
+
+
 def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor,
                 store: EpisodicStore, since: datetime.datetime | None = None,
-                timeout_s: float = 120.0, telemetry: Telemetry | None = None) -> Scored:
+                timeout_s: float = 120.0, telemetry: Telemetry | None = None,
+                extra_traces: Sequence[tuple[pathlib.Path, SourceRules]] | None = None) -> Scored:
     """Read *trace* back through the door and :func:`score_new` *predictor* on it.
 
     The target and its unit are those of the modelled actor *predictor*'s
-    contract belongs to. The predictor runs in a sandbox worker. Raises
+    contract belongs to. Approved discovered/text traces on disk (or
+    *extra_traces* when given) are merged in through the sensor door too
+    (OMNI-377). The predictor runs in a sandbox worker. Raises
     :class:`~sis.sensor_trace.TraceRefused` for a trace that is missing or
     does not read back, and ``ValueError`` for a store that keeps nothing, a
     contract no modelled actor declares, or a series in another unit than the
@@ -502,7 +550,23 @@ def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor
     if not lines:
         raise sensor_trace.TraceRefused(
             f"no trace at {trace}: capture one first (scripts/capture_sensor.py)")
-    readings, absent = sensor_trace.read_back(lines, rules)
+    base_r, base_a = sensor_trace.read_back(lines, rules)
+    readings: list[Reading] = list(base_r)
+    absent: list[Absent] = list(base_a)
+    if extra_traces is not None:
+        for path, src_rules in extra_traces:
+            if not path.is_file():
+                continue
+            extra_lines = sensor_trace.load(path)
+            if not extra_lines:
+                continue
+            extra_r, extra_a = sensor_trace.read_back(extra_lines, src_rules)
+            readings.extend(extra_r)
+            absent.extend(extra_a)
+    else:
+        adopted_r, adopted_a = adopted_traces(predictor.contract)
+        readings.extend(adopted_r)
+        absent.extend(adopted_a)
     source = predictor.source
     units = {r.unit for r in readings if r.series == actor.target}
     if units - {actor.unit}:
@@ -519,7 +583,7 @@ def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor
                      origin=predictor.origin, ask_after=predictor.ask_after)
 
 
-__all__ = ["FIRST_WEEKS", "Plan", "Predictor", "Scored", "actual_known_at", "as_steps",
-           "base_reader", "default_since", "forecast_contract", "forecasters", "last_capture",
-           "latest", "live_contract", "live_predictor", "plan", "resolve", "rows", "samples",
-           "score_new", "score_trace", "scored_contracts", "version"]
+__all__ = ["FIRST_WEEKS", "Plan", "Predictor", "Scored", "actual_known_at", "adopted_traces",
+           "as_steps", "base_reader", "default_since", "forecast_contract", "forecasters",
+           "last_capture", "latest", "live_contract", "live_predictor", "plan", "resolve",
+           "rows", "samples", "score_new", "score_trace", "scored_contracts", "version"]
