@@ -876,8 +876,10 @@ class SWE(Role):
         with contextlib.suppress(Exception):
             ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=reason))
         # The step's own tally, the review's cost included (OMNI-131): a step
-        # that asked for no proposal is not charged an earlier one's.
-        return {"passed": False, **verdict_mod.carried(reason, "error"), "pr_id": None,
+        # that asked for no proposal is not charged an earlier one's. Preserve
+        # pr_id if open_pr already succeeded before a later error (OMNI-387).
+        return {"passed": False, **verdict_mod.carried(reason, "error"),
+                "pr_id": paid.get("pr_id"),
                 "cost_usd": float(paid.get("cost", 0.0)),
                 "candidate_sha": paid.get("candidate_sha"),
                 "contract": paid["contract"], "model": paid.get("model")}
@@ -1286,14 +1288,19 @@ class SWE(Role):
             head, spec.target_path,
             feature_mod.pr_body(spec.name, feature, finished_because, building=building,
                                 review=review_mod.pr_section(verdict, rounds))))
-        ray.get(self._ws.transition.remote(
-            story_id, IssueStatus.READY_FOR_REVIEW, f"Feature PR {pr.id} ready"))
+        # Record the opened PR and clear active feature state immediately so a
+        # transient Jira transition error cannot strand pr_id or restore the
+        # finished feature in SelfModel (OMNI-387).
+        paid["pr_id"] = str(pr.id)
+        paid["feature"] = None
         # The canary needs this PR's contract later (oracle, entry point,
         # margin, route) and has only the PR id to go on by then.
         ray.get(self._sm.set_pr_contract.remote(pr.id, spec.name))
         # The next feature starts from a new plan, and so a new story.
         ray.get(self._sm.set_feature.remote(spec.name, None))
         ray.get(self._sm.set_plan.remote(spec.name, None))
+        ray.get(self._ws.transition.remote(
+            story_id, IssueStatus.READY_FOR_REVIEW, f"Feature PR {pr.id} ready"))
         first, last = feature["steps"][0], feature["steps"][-1]
         authored_models, model_unknown = feature_mod.step_models(feature)
         reported_model = authored_models[-1] if authored_models else model
@@ -1382,6 +1389,8 @@ class QA(Role):
         ok = bool(pr.artifact) and issue.status == IssueStatus.READY_FOR_REVIEW
         reason: str | None = None
         judged: verdict_mod.Verdict | None = None
+        qa_seed: int | None = None
+        qa_worst_miss: float | None = None
         if ok:
             # Re-run the gauntlet: the candidate executes ONLY inside its sandbox.
             # Benchmark against the same merged baseline the SWE used (the target
@@ -1400,12 +1409,17 @@ class QA(Role):
             ok = report.passed
             reason = report.reason
             judged = verdict_mod.of_result(report)
+            qa_seed = report.seed
+            qa_worst_miss = report.worst_miss
         if ok:
             ray.get(self._ws.transition.remote(story_id, IssueStatus.DONE, "QA verified"))
         else:
             ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, "QA found discrepancy"))
         ray.get(self._sm.record.remote("outcome", story_id, passed=ok, by="QA"))
-        return ok, reason, judged.to_dict() if judged else None
+        meta: dict[str, Any] | None = None
+        if judged is not None:
+            meta = {**judged.to_dict(), "gauntlet_seed": qa_seed, "worst_miss": qa_worst_miss}
+        return ok, reason, meta
 
 
 def qa_incumbent(retrain: bool, baseline_source: str | None) -> str | None:

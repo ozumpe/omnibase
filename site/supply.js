@@ -97,38 +97,44 @@
 
   // Both sides of one month's balance. A stock change or an adjustment is a
   // source in one month and a use in another, so its side follows its sign.
+  // Each item carries a stable key so YoY deltas survive sign flips (OMNI-386).
   function sides(data, index) {
     const v = Object.fromEntries(data.balance.map((b) => [b.key, b.values.at(index)]));
-    const into = [["Produced in the U.S.", v.field_production], ["Imported", v.imports], ["Biofuel plants", v.biofuels],
-      ["Gained in refining", v.refinery_output - v.refinery_input]];
-    const out = [["Used in the U.S.", v.product_supplied], ["Exported", v.exports]];
-    if (v.stock_change < 0) into.push(["Drawn from storage", -v.stock_change]);
-    else out.push(["Put into storage", v.stock_change]);
-    if (v.adjustment >= 0) into.push(["EIA's adjustment", v.adjustment]);
-    else out.push(["EIA's adjustment", -v.adjustment]);
+    const into = [["prod", "Produced in the U.S.", v.field_production],
+      ["imp", "Imported", v.imports], ["bio", "Biofuel plants", v.biofuels],
+      ["gain", "Gained in refining", v.refinery_output - v.refinery_input]];
+    const out = [["used", "Used in the U.S.", v.product_supplied], ["exp", "Exported", v.exports]];
+    if (v.stock_change < 0) into.push(["stock", "Drawn from storage", -v.stock_change]);
+    else out.push(["stock", "Put into storage", v.stock_change]);
+    if (v.adjustment >= 0) into.push(["adj", "EIA's adjustment", v.adjustment]);
+    else out.push(["adj", "EIA's adjustment", -v.adjustment]);
     return { into, out };
   }
 
   function drawBalance(data) {
     const now = sides(data, -1), then = data.months.length > 12 ? sides(data, -13) : null;
-    const widest = Math.max(...[...now.into, ...now.out].map(([, v]) => v));
+    const widest = Math.max(...[...now.into, ...now.out].map(([, , v]) => v));
     for (const side of ["into", "out"]) {
+      const other = side === "into" ? "out" : "into";
       const body = document.getElementById(`balance-${side}`);
       body.replaceChildren();
-      const before = Object.fromEntries(then ? then[side] : []);
-      for (const [name, value] of now[side]) {
+      const beforeSame = Object.fromEntries(then ? then[side].map(([k, , v]) => [k, v]) : []);
+      const beforeOther = Object.fromEntries(then ? then[other].map(([k, , v]) => [k, v]) : []);
+      for (const [key, name, value] of now[side]) {
+        const prev = key in beforeSame ? beforeSame[key]
+          : (key in beforeOther ? -beforeOther[key] : null);
         const row = node("tr");
         const cell = node("td", { class: "bar-cell" });
         const bar = node("i", { class: side });
         bar.style.width = `${Math.max(0.5, (100 * value) / widest)}%`;
         cell.append(bar);
         row.append(node("th", { scope: "row" }, name), cell, node("td", { class: "num level" }, million(value)),
-          node("td", { class: "num" }, name in before ? signed(value - before[name]) : "–"));
+          node("td", { class: "num" }, prev !== null ? signed(value - prev) : "–"));
         body.append(row);
       }
       const total = node("tr", { class: "total" });
       total.append(node("th", { scope: "row" }, "Total"), node("td"),
-        node("td", { class: "num level" }, million(now[side].reduce((sum, [, v]) => sum + v, 0))), node("td"));
+        node("td", { class: "num level" }, million(now[side].reduce((sum, [, , v]) => sum + v, 0))), node("td"));
       body.append(total);
     }
   }

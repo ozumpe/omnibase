@@ -602,7 +602,8 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
                "runtime/sensor_traces/text:discovery/traces/text"; do
     _local=${{_pair%%:*}} _prefix=${{_pair#*:}}
     mkdir -p "$_local"
-    aws s3 sync "s3://$ARTIFACTS_BUCKET/$_prefix/" "$_local/" --only-show-errors >/dev/null 2>&1 || true
+    aws s3 sync "s3://$ARTIFACTS_BUCKET/$_prefix/" "$_local/" \\
+      --only-show-errors >/dev/null 2>&1 || true
   done
   # What the bucket's series held is earlier runs' rows (OMNI-251).
   poetry run python -m sis.artifact_sync mark {SERIES_PATH.rsplit("/", 1)[-1]} >/dev/null 2>&1 \\

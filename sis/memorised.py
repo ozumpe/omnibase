@@ -66,14 +66,38 @@ def _in_number(value: complex) -> int:
     return _by_digits(len(repr(value).partition("e")[0].replace(".", "").strip("-0")))
 
 
+# Ordinary prose Unicode punctuation and math symbols that appear in docstrings
+# without encoding tables (OMNI-383). Arbitrary non-ASCII characters (CJK, PUA,
+# control chars, etc.) still count as 1 embedded number each.
+_PROSE_UNICODE = frozenset("—–‘’“”…±≤≥×÷·•°→←≈≠−─│")
+# Consecutive equal-length tokens (len >= 2) that indicate a fixed-width table
+# encoded as space-separated short ASCII words (OMNI-383).
+_FIXED_WIDTH_RUN = 16
+
+
 def _in_text(text: str) -> int:
     """How many numbers a string literal could hold. Pure."""
     count = 0
-    for word in text.split():
+    words = text.split()
+    for word in words:
         digits = sum(_by_digits(len(found.replace(".", ""))) for found in _NUMBER.findall(word))
-        odd = sum(not (" " <= char <= "~") for char in word)
+        odd = sum(not (" " <= char <= "~") and char not in _PROSE_UNICODE for char in word)
         packed = len(word) if len(word) > LONGEST_WORD else 0
         count += max(digits, odd, math.ceil(packed / CHARS_PER_NUMBER))
+    # Catch space-separated fixed-width ASCII tables (e.g. 100 4-letter codes).
+    run = 0
+    prev_len = 0
+    for word in words:
+        length = len(word)
+        if length >= 2 and length == prev_len:
+            run += 1
+        else:
+            if run >= _FIXED_WIDTH_RUN:
+                count += run
+            run = 1 if length >= 2 else 0
+            prev_len = length
+    if run >= _FIXED_WIDTH_RUN:
+        count += run
     return count
 
 
@@ -198,8 +222,9 @@ def refusal(spec: Contract | None, rule: Rule) -> str | None:
             _narrowed(spec, cutoff)
             return None
         why = "" if cutoff is None else f"; it takes {rule.min_weeks}"
-    except ValueError as exc:
-        why = f"; {exc}"
+    except ValueError:
+        # standing(spec, rule) already includes the ValueError reason (OMNI-383).
+        why = ""
     return (f"{standing(spec, rule)}{why}. proposer.memorised_weeks=refuse judges only weeks "
             "after the cutoff. Rotate in later weeks, propose with a model trained earlier, or "
             "set it to warn")

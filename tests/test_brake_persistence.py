@@ -298,7 +298,8 @@ def test_settling_a_dead_reservation_that_trips_the_breaker_stops_the_next_cycle
     assert (state["spent_usd"], state["reserved_usd"]) == (pytest.approx(0.5), 0.0)
     assert state["consecutive_failures"] == 3
     saved = store.load_state("ceo")
-    assert saved is not None and saved["tripped"] is True and saved["spent_usd"] == pytest.approx(0.5)
+    assert saved is not None and saved["tripped"] is True
+    assert saved["spent_usd"] == pytest.approx(0.5)
     alerts_after = [e for e in ray.get(handles["Workspace"].events.remote())
                     if e["event"] == "notify.sent"]
     assert len(alerts_after) == alerts_before + 1

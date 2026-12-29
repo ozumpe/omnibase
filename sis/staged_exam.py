@@ -187,6 +187,10 @@ def judge(code: str, spec: FeatureContract, digest: str, *, incumbent_source: st
             raise FixtureRefused(f"{spec.name}: the staged fixture is not the one recorded")
         if budget.exhausted:
             raise FixtureRefused(holdout.refusal(budget))
+        from sis import memorised
+
+        if (refused := memorised.refusal(exam.contract, memorised.configured_rule())) is not None:
+            raise FixtureRefused(refused)
         result = gauntlet.validate(code, contract=exam.contract, seed=seed,
                                    incumbent_source=incumbent_source)
         event = _event(exam, result, code, proposer)

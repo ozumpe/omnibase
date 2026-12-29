@@ -1872,6 +1872,13 @@ def run_cycle(
             qa.review.remote(story_id, impl["pr_id"], contract_name,
                              retrain or bool(impl.get("retrain"))))
         qa_verdict = verdict.from_dict(qa_typed)
+        # Preserve QA's own gauntlet_seed and worst_miss on QA rejection or
+        # inconclusive runs so stochastic/benchmark failures stay reproducible (OMNI-388).
+        if not approved and isinstance(qa_typed, Mapping):
+            if qa_typed.get("gauntlet_seed") is not None:
+                called["gauntlet_seed"] = qa_typed["gauntlet_seed"]
+            if "worst_miss" in qa_typed:
+                called["worst_miss"] = qa_typed["worst_miss"]
 
         # QA re-measures, so it can land on a neutral verdict the SWE's run did not
         # (OMNI-41: an inconclusive benchmark). Same fact, same handling — spend

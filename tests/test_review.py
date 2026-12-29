@@ -710,3 +710,62 @@ def test_a_resumed_committed_retrain_still_reports_retrain_to_qa(world: _World) 
     assert resumed["passed"] is True
     assert resumed["retrain"] is True
     assert len(world.proposed) == 1, "resumed committed step did not re-propose"
+
+
+def test_review_rules_allow_shadowed_locals_and_catch_zoneinfo_and_computed_format() -> None:
+    # OMNI-385 (L111):
+    def check(code: str) -> list[str]:
+        return review.rule_findings(review.Subject(default_contract(), BASE, code, ()))
+
+    # 1. Local variables/params shadowing safe module names are not flagged.
+    clean = (
+        "import copy\nimport time\n\n"
+        "def f(values, time=0):\n"
+        "    copy = list(values)\n"
+        "    return copy, time\n"
+    )
+    assert check(clean) == []
+
+    # 2. ZoneInfo.no_cache with a path, aliased ZoneInfo, and variable-split .format are caught.
+    no_cache_bad = (
+        "from zoneinfo import ZoneInfo\n"
+        "def f(): return ZoneInfo.no_cache('/etc/passwd')\n"
+    )
+    assert check(no_cache_bad)
+    no_cache_ok = (
+        "from zoneinfo import ZoneInfo\n"
+        "def f(): return ZoneInfo.no_cache('America/Los_Angeles')\n"
+    )
+    assert check(no_cache_ok) == []
+
+    aliased = (
+        "from zoneinfo import ZoneInfo\n"
+        "def f():\n    z = ZoneInfo\n    return z('/etc/passwd')\n"
+    )
+    assert check(aliased)
+
+    split_fmt = (
+        "def f(x):\n    u = '__'\n    return ('{0.' + u + 'class' + u + '}').format(x)\n"
+    )
+    assert check(split_fmt)
+
+
+def test_transition_error_after_open_pr_preserves_pr_id_and_clears_feature(
+        world: _World) -> None:
+    # OMNI-387 (L113): if Jira transition fails right after open_pr succeeds,
+    # pr_id stays on the error result and SelfModel does not restore the finished feature.
+    world.proposals = [HEAD]
+    world.verdicts = [review.Review(approved=True, cost_usd=0.05, reviewer="r")]
+    real_transition = world.ws.answers.get("transition")
+
+    def fail_ready(story: str, status: Any, *args: Any) -> Any:
+        if status is roles.IssueStatus.READY_FOR_REVIEW:
+            raise RuntimeError("Jira 503 during transition")
+        return real_transition(story, status, *args) if real_transition else None
+
+    world.ws.answers["transition"] = fail_ready
+    result = world.step()
+    assert not result["passed"]
+    assert result["pr_id"] == "PR-1"
+    assert world.features[world.spec.name] is None
+    assert world.sm.called("set_pr_contract") == [("PR-1", world.spec.name)]

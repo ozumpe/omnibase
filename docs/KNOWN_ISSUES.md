@@ -85,6 +85,12 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-388] **L114** — `QA.review` discarded its re-run `gauntlet.validate` `seed` and `worst_miss`, leaving SWE's passing `gauntlet_seed` on `qa_rejected` and QA `inconclusive` episodic events; `QA.review` now carries `gauntlet_seed` and `worst_miss` on its verdict dict and `org.run_cycle` records them on QA rejections/inconclusives
+- [OMNI-387] **L113** — a transient Jira `transition` error right after `open_pr` in `SWE._finish_feature` dropped `pr_id` and restored the finished feature in `SelfModel`; `pr_id` and `SelfModel` updates are now recorded immediately after `open_pr` before `transition`
+- [OMNI-386] **L112** — `site/supply.js` `drawBalance` rendered `–` for Year-over-Year deltas whenever `stock_change` or `adjustment` flipped sign vs. 12 months earlier; `sides()` now tags items with stable keys and `drawBalance` compares against the signed opposite-side entry on sign flips
+- [OMNI-385] **L111** — `sis/review.py` `rule_findings` falsely flagged local variables shadowing safe module names (`copy`, `time`) while missing `ZoneInfo.no_cache`, aliased `ZoneInfo`, and variable-split `.format` dunders; it now tracks local scope shadowing, validates `ZoneInfo.no_cache` and bare `ZoneInfo` aliases, and flags non-constant `.format()`/`.format_map()` strings
+- [OMNI-384] **L110** — `sis/staged_exam.py` `judge` skipped `memorised.refusal` upfront, writing a spurious `rolled_back` (`reject_gate="harness"`) episodic row under `proposer.memorised_weeks=refuse`; it now checks `memorised.refusal` before `gauntlet.validate` and raises `FixtureRefused`
+- [OMNI-383] **L109** — `sis/memorised.py` counted ordinary prose Unicode punctuation (`—`, `±`, `≤`) in docstrings as embedded numbers, scored `0` on space-separated 4-char ASCII tables, and duplicated `standing()` text on `_after` `ValueError`; prose punctuation is now allowlisted, runs of 16+ fixed-width tokens are counted, and `refusal()` no longer repeats the error
 - [OMNI-370] **L107** — one failed model call in `sis/text_signals.py` threw away every flag read so far and marked no document read, so the next run paid for them all again; each source is now written and marked read before the next, also when a call fails or the run is stopped, and a failure ends its own source only
 - [OMNI-369] **L106** — the scout never scored direction, because no caller gave it the target's own moves, so a series that moved the wrong way ranked as high as one that explains the price, and each wrong try costs a held-out judgement; `sis.scout` now reads the target's move over the week forecast from its captured trace, and reports why when it cannot
 - [OMNI-371] **L108** — the text-signal step refused `ca_price_wholesale_dist`, the contract the weekly run names, and the scout ranked no text flags for it, because the schema was looked up by contract name alone; both now find the schema of the contract whose fixture it is judged on
@@ -529,3 +535,9 @@ None open.
 [OMNI-380]: https://olafzumpe.atlassian.net/browse/OMNI-380
 [OMNI-381]: https://olafzumpe.atlassian.net/browse/OMNI-381
 [OMNI-382]: https://olafzumpe.atlassian.net/browse/OMNI-382
+[OMNI-383]: https://olafzumpe.atlassian.net/browse/OMNI-383
+[OMNI-384]: https://olafzumpe.atlassian.net/browse/OMNI-384
+[OMNI-385]: https://olafzumpe.atlassian.net/browse/OMNI-385
+[OMNI-386]: https://olafzumpe.atlassian.net/browse/OMNI-386
+[OMNI-387]: https://olafzumpe.atlassian.net/browse/OMNI-387
+[OMNI-388]: https://olafzumpe.atlassian.net/browse/OMNI-388

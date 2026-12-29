@@ -553,9 +553,8 @@ def _main(argv: list[str] | None = None) -> int:
         print(notice, file=sys.stderr)
     if mode != resolved.value:
         config.apply_cli_overrides({"sandbox.mode": mode})
-    from sis.sandbox_worker import WorkerError
-
     from sis import error_series
+    from sis.sandbox_worker import WorkerError
 
     try:
         contract = forecaster(args.contract)

@@ -13,6 +13,27 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-388 (L114): `QA.review` now returns its re-run `gauntlet_seed` and
+  `worst_miss` on rejections and inconclusive results, and `org.run_cycle`
+  records them on the episodic event instead of keeping SWE's passing seed.
+- OMNI-387 (L113): `SWE._finish_feature` now records `pr_id` and updates
+  `SelfModel` (`set_pr_contract`, clearing active feature/plan) immediately
+  after `open_pr` succeeds, before `transition`, so a transient Jira error
+  cannot lose the opened PR or restore the finished feature.
+- OMNI-386 (L112): `site/supply.js` `drawBalance` now computes Year-over-Year
+  deltas across both sides of the balance sheet when `stock_change` or
+  `adjustment` flips sign vs. 12 months earlier instead of showing `–`.
+- OMNI-385 (L111): `sis/review.py` `rule_findings` now respects local variable
+  shadowing of safe module names (`copy`, `time`), validates
+  `ZoneInfo.no_cache` and bare `ZoneInfo` aliases, and flags `.format()` /
+  `.format_map()` on non-constant strings.
+- OMNI-384 (L110): `sis/staged_exam.py` `judge` now checks `memorised.refusal`
+  upfront before `gauntlet.validate`, refusing cleanly without writing a
+  spurious `rolled_back` harness row.
+- OMNI-383 (L109): `sis/memorised.py` allowlists prose Unicode punctuation in
+  docstrings, counts space-separated fixed-width ASCII token tables (16+
+  consecutive equal-length tokens), and stops duplicating `standing()` text in
+  `refusal()` on non-date episode names.
 - OMNI-382 (M75): `infra/aws/site.tf` now permits `s3:ListBucket` on
   `series/*` alongside `runs/*`, and `scripts/export_site_data.py` treats a
   missing `series/episodic_scored.jsonl` (`NoSuchKey`/`404`) as an empty scored

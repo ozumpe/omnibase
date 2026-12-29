@@ -339,3 +339,32 @@ def test_a_cut_off_cycle_logs_its_token_counts_and_limit(
     assert (event.input_tokens, event.output_tokens, event.output_limit) == (5210, 8000, 8000)
     assert (event.cache_creation_tokens, event.cache_read_tokens) == (1200, 0)
     assert event.stop_reason == "max_tokens"
+
+
+def test_qa_rejection_and_inconclusive_record_qas_gauntlet_seed_and_worst_miss(
+    handles: dict[str, Any], store: episodic.JsonlEpisodicStore,
+) -> None:
+    # OMNI-388 (L114): QA's re-run gauntlet_seed and worst_miss override SWE's passing ones.
+    swe_passed = {**_PASSED, "gauntlet_seed": 111, "worst_miss": None}
+    qa_rejected = (False, "backtest failed", {
+        "gate": "backtest", "kind": "rejected", "detail": "backtest failed",
+        "gauntlet_seed": 222, "worst_miss": 0.42,
+    })
+    res = org.run_cycle({**handles, "SWE": _swe(_returns(swe_passed)),
+                         "QA": SimpleNamespace(review=_returns(qa_rejected))}, "t", "b")
+    assert res["status"] == "qa_rejected"
+    assert res["gauntlet_seed"] == 222 and res["worst_miss"] == pytest.approx(0.42)
+    assert store.events()[-1].gauntlet_seed == 222
+    assert store.events()[-1].worst_miss == pytest.approx(0.42)
+
+    qa_inconclusive = (False, "backtest inconclusive: interval straddles margin", {
+        "gate": "backtest_inconclusive", "kind": "neutral",
+        "detail": "backtest inconclusive: interval straddles margin",
+        "gauntlet_seed": 333, "worst_miss": 0.31,
+    })
+    res2 = org.run_cycle({**handles, "SWE": _swe(_returns(swe_passed)),
+                          "QA": SimpleNamespace(review=_returns(qa_inconclusive))}, "t", "b")
+    assert res2["status"] == "inconclusive"
+    assert res2["gauntlet_seed"] == 333 and res2["worst_miss"] == pytest.approx(0.31)
+    assert store.events()[-1].gauntlet_seed == 333
+    assert store.events()[-1].worst_miss == pytest.approx(0.31)
