@@ -35,8 +35,10 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import hashlib
+import json
 import pathlib
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -479,13 +481,110 @@ def last_capture(lines: Sequence[dict[str, Any]]) -> str:
     return str(captures[-1]["capture"]) if captures else "no-capture"
 
 
+def _contract_series(contract_name: str, *,
+                     root: pathlib.Path | None = None) -> frozenset[str]:
+    """Every series currently shown in *contract_name*'s training or episode fixtures."""
+    import hashlib
+
+    from sis import sensor_trace
+    from sis.paths import PROJECT_ROOT
+
+    spec = next((c for c in forecasters() if c.name == contract_name), None)
+    if spec is None:
+        return frozenset()
+    base = root or PROJECT_ROOT
+    shown: set[str] = set()
+    if spec.training is not None:
+        training_path = base / spec.training.path
+        if training_path.is_file():
+            data = json.loads(training_path.read_text(encoding="utf-8"))
+            state = data.get("state") or {}
+            for rec in [*state.get("readings", ()), *state.get("absent", ())]:
+                if isinstance(rec, Mapping) and "series" in rec:
+                    shown.add(str(rec["series"]))
+        else:
+            shown.update(spec.training.series())
+    for b in spec.backtests:
+        ep = base / b.fixture
+        if not ep.is_file():
+            continue
+        raw = ep.read_bytes()
+        if b.fixture_sha256 is not None and hashlib.sha256(raw).hexdigest() != b.fixture_sha256:
+            raise sensor_trace.TraceRefused(
+                f"{b.fixture} does not match the sha256 listed in its private index")
+        for state in json.loads(raw.decode("utf-8")).get("args", ()):
+            if isinstance(state, Mapping):
+                for rec in [*state.get("readings", ()), *state.get("absent", ())]:
+                    if isinstance(rec, Mapping) and "series" in rec:
+                        shown.add(str(rec["series"]))
+    return frozenset(shown)
+
+
+def adopted_traces(
+    contract_name: str, *,
+    sources_path: pathlib.Path | None = None,
+    discovered_dir: pathlib.Path | None = None,
+    text_dir: pathlib.Path | None = None,
+    allowed_series: AbstractSet[str] | None = None,
+) -> tuple[list[Reading], list[Absent]]:
+    """Readings and absences from approved discovered and text traces on disk (OMNI-377).
+
+    Reads each approved source whose adapter and trace file exist back through
+    the sensor door (:func:`sis.sensor_trace.read_back`), filtered to series
+    actually adopted in *contract_name*'s fixture (*allowed_series*), so a
+    merged model receives its adopted columns during live scoring without
+    leaking unadopted or reverted candidate series. A source with no trace file
+    on disk is skipped; an unreadable or tampered trace raises
+    :class:`~sis.sensor_trace.TraceRefused`.
+    """
+    from sis import scout, sensor_sources, sensor_trace, text_signals
+
+    approved_file = sources_path or sensor_sources.APPROVED_SOURCES
+    if not approved_file.is_file():
+        return [], []
+    approved = sensor_sources.load(approved_file)
+    if not approved:
+        return [], []
+    wanted = (frozenset(allowed_series) if allowed_series is not None
+              else _contract_series(contract_name))
+    if not wanted:
+        return [], []
+    d_dir = discovered_dir or scout.TRACES
+    t_dir = text_signals.TRACES if text_dir is None else text_dir
+    schema = text_signals.schema_for(contract_name)
+    readings: list[Reading] = []
+    absent: list[Absent] = []
+    for source_id in sorted(approved):
+        entries: list[tuple[pathlib.Path, SourceRules]] = []
+        if (adapter := scout.ADAPTERS.get(source_id)) is not None:
+            if any(s in wanted for s in adapter.rules.series):
+                entries.append((d_dir / f"{source_id}.jsonl", adapter.rules))
+        if source_id in text_signals.TEXT_ADAPTERS and schema is not None:
+            src_rules = schema.rules(source_id)
+            if any(s in wanted for s in src_rules.series):
+                entries.append((t_dir / f"{source_id}.jsonl", src_rules))
+        for path, src_rules in entries:
+            if not path.is_file():
+                continue
+            lines = sensor_trace.load(path)
+            if not lines:
+                continue
+            src_readings, src_absent = sensor_trace.read_back(lines, src_rules)
+            readings.extend(r for r in src_readings if r.series in wanted)
+            absent.extend(a for a in src_absent if a.series in wanted)
+    return readings, absent
+
+
 def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor,
                 store: EpisodicStore, since: datetime.datetime | None = None,
-                timeout_s: float = 120.0, telemetry: Telemetry | None = None) -> Scored:
+                timeout_s: float = 120.0, telemetry: Telemetry | None = None,
+                extra_traces: Sequence[tuple[pathlib.Path, SourceRules]] | None = None) -> Scored:
     """Read *trace* back through the door and :func:`score_new` *predictor* on it.
 
     The target and its unit are those of the modelled actor *predictor*'s
-    contract belongs to. The predictor runs in a sandbox worker. Raises
+    contract belongs to. Approved discovered/text traces on disk (or
+    *extra_traces* when given) are merged in through the sensor door too
+    (OMNI-377). The predictor runs in a sandbox worker. Raises
     :class:`~sis.sensor_trace.TraceRefused` for a trace that is missing or
     does not read back, and ``ValueError`` for a store that keeps nothing, a
     contract no modelled actor declares, or a series in another unit than the
@@ -502,7 +601,23 @@ def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor
     if not lines:
         raise sensor_trace.TraceRefused(
             f"no trace at {trace}: capture one first (scripts/capture_sensor.py)")
-    readings, absent = sensor_trace.read_back(lines, rules)
+    base_r, base_a = sensor_trace.read_back(lines, rules)
+    readings: list[Reading] = list(base_r)
+    absent: list[Absent] = list(base_a)
+    if extra_traces is not None:
+        for path, src_rules in extra_traces:
+            if not path.is_file():
+                continue
+            extra_lines = sensor_trace.load(path)
+            if not extra_lines:
+                continue
+            extra_r, extra_a = sensor_trace.read_back(extra_lines, src_rules)
+            readings.extend(extra_r)
+            absent.extend(extra_a)
+    else:
+        adopted_r, adopted_a = adopted_traces(predictor.contract)
+        readings.extend(adopted_r)
+        absent.extend(adopted_a)
     source = predictor.source
     units = {r.unit for r in readings if r.series == actor.target}
     if units - {actor.unit}:
@@ -519,7 +634,7 @@ def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor
                      origin=predictor.origin, ask_after=predictor.ask_after)
 
 
-__all__ = ["FIRST_WEEKS", "Plan", "Predictor", "Scored", "actual_known_at", "as_steps",
-           "base_reader", "default_since", "forecast_contract", "forecasters", "last_capture",
-           "latest", "live_contract", "live_predictor", "plan", "resolve", "rows", "samples",
-           "score_new", "score_trace", "scored_contracts", "version"]
+__all__ = ["FIRST_WEEKS", "Plan", "Predictor", "Scored", "actual_known_at", "adopted_traces",
+           "as_steps", "base_reader", "default_since", "forecast_contract", "forecasters",
+           "last_capture", "latest", "live_contract", "live_predictor", "plan", "resolve",
+           "rows", "samples", "score_new", "score_trace", "scored_contracts", "version"]

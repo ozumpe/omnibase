@@ -256,7 +256,8 @@ def test_the_bound_holds_for_a_run_and_the_answer_after_it() -> None:
                               spend_usd=1.5, turn_limit=8000)
     model = "claude-opus-4-8"
     worst = (workbench.turn_bound_usd(20000, 8000, model)
-             + workbench.turn_bound_usd(20000 + 8000 + 6000 + 400, 16000, model))
+             + workbench.turn_bound_usd(
+                 20000 + 8000 + 6000 + 2 * workbench._RESULT_OVERHEAD, 16000, model))
     assert workbench.may_run_code(1.5 - worst, 20000, limits, 16000, model)
     assert not workbench.may_run_code(1.5 - worst + 0.001, 20000, limits, 16000, model)
 
@@ -427,4 +428,32 @@ def test_final_turn_respects_spend_limit_and_counted_tokens_bound_worst_case(
     by_tokens = llm.worst_case_usd(big_req, "claude-fable-5-1", input_tokens=10_000)
     assert by_tokens == pytest.approx(workbench.turn_bound_usd(10_000, 16_000, "claude-fable-5-1"))
     assert by_tokens < by_bytes
+
+
+def test_turn0_closed_counts_closed_note_and_heavy_escaping_fits_bound(
+        real_proposer: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-381 (M74):
+    # 1. On Turn 0 when open_ is False, _WORKBENCH_CLOSED bytes are counted in size
+    #    before turn_bound_usd is checked.
+    closed_bytes = len(proposer._WORKBENCH_CLOSED.encode("utf-8"))
+    base_bound = workbench.turn_bound_usd(5000, 16_000, "claude-opus-4-8")
+    with_closed = workbench.turn_bound_usd(5000 + closed_bytes, 16_000, "claude-opus-4-8")
+    tight = (base_bound + with_closed) / 2.0
+    monkeypatch.setenv("SIS_WORKBENCH_RUNS", "1")
+    monkeypatch.setenv("SIS_WORKBENCH_SPEND_USD", f"{tight:.8f}")
+    client = _Fake(_answer())
+    monkeypatch.setattr(llm, "get_llm_client", lambda *a, **k: client)
+    with pytest.raises(workbench.WorkbenchRefused, match="cannot cover even the answer"):
+        proposer.propose("", 0.0, contract=_spec())
+    assert client.requests == []
+
+    # 2. Heavy escaping / non-ASCII tool output is bounded in JSON bytes so
+    #    a turn that passed may_run_code still fits its closed final answer.
+    import json
+
+    noisy = '"\n—±≤' * 2000
+    text = workbench.tool_result_text(0, noisy, 4000)
+    results = [{"type": "tool_result", "tool_use_id": "t1", "content": text, "is_error": False}]
+    grown = workbench.next_input_size(5000, 8000, json.dumps(results)) + closed_bytes
+    assert grown <= 5000 + 8000 + 4000 + 2 * workbench._RESULT_OVERHEAD
 

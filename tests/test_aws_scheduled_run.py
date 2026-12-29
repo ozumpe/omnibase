@@ -117,7 +117,9 @@ case "$1 $2" in
         echo "upload failed: An error occurred (AccessDenied) when calling PutObject" >&2
         exit 1
       fi
-      dst="$FAKE_BUCKET/${4#s3://*/}"; mkdir -p "$dst"; cp -R "$3/." "$dst"; exit 0 ;;
+      dst="$FAKE_BUCKET/${4#s3://*/}"
+      if [[ " $* " == *" --delete "* ]]; then rm -rf "$dst"; fi
+      mkdir -p "$dst"; cp -R "$3/." "$dst"; exit 0 ;;
     esac
     src="$FAKE_BUCKET/${3#s3://*/}"
     if [ -n "${FAKE_SYNC_DENIED:-}" ] && [[ $3 == *"$FAKE_SYNC_DENIED"* ]]; then
@@ -2223,3 +2225,44 @@ def test_the_limit_must_leave_the_loop_time_before_discovery() -> None:
     with pytest.raises(SystemExit):
         sr.main(["run", "--contract", "roman", "--discovery", "--limit-minutes", "40",
                  "--dry-run"])
+
+
+def test_redraft_rejects_sibling_contract_locally_before_aws(
+        capsys: pytest.CaptureFixture[str]) -> None:
+    # OMNI-375 (M68): --redraft ca_price_wholesale_dist fails locally with a hint
+    # naming ca_price_wholesale instead of booting an ephemeral EC2 box first.
+    import importlib.util
+
+    from sis.paths import PROJECT_ROOT
+
+    spec = importlib.util.spec_from_file_location(
+        "build_fixture_check", PROJECT_ROOT / "scripts" / "build_fixture.py")
+    assert spec is not None and spec.loader is not None
+    bf = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = bf
+    try:
+        spec.loader.exec_module(bf)
+    finally:
+        sys.modules.pop(spec.name, None)
+    assert set(sr.ROTATABLE_FIXTURES) == {k for k, v in bf.FIXTURES.items() if v.private}
+
+    with pytest.raises(SystemExit) as raised:
+        sr.main(["run", "--contract", "ca_price_wholesale_dist", "--box", "ephemeral",
+                 "--redraft", "ca_price_wholesale_dist", "--dry-run"])
+    assert raised.value.code == 2
+    assert "ca_price_wholesale" in capsys.readouterr().err
+
+
+def test_discovery_staging_syncs_with_delete_and_trace_fetches_adopted_traces() -> None:
+    # OMNI-377 (M70) & OMNI-378 (M71).
+    script = sr.runner_script(_cfg(discovery=True))
+    # Adopted discovered/text traces are fetched before capture_sensor.py scores.
+    call_at = script.index("  capture_trace\n")
+    assert script.index("discovery/traces/discovered") < call_at
+    assert script.index("discovery/traces/text") < call_at
+    # Dropped staged columns are removed from S3 via --delete, while append-only
+    # state/traces are synced without --delete.
+    assert ('aws s3 sync runtime/contract_staging/ "s3://$ARTIFACTS_BUCKET/discovery/staging/" \\\n'
+            '      --delete --only-show-errors') in script
+    assert ('aws s3 sync runtime/discovery/ "s3://$ARTIFACTS_BUCKET/discovery/state/" \\\n'
+            '      --only-show-errors') in script

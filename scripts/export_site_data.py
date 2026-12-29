@@ -53,6 +53,15 @@ _RUN_KEY = re.compile(r"^runs/\d{8}-\d{4}/(" + "|".join(map(re.escape, RUN_FILES
 _PRICES_READ = 60
 
 
+def _missing_object(exc: Exception) -> bool:
+    response = getattr(exc, "response", None)
+    if not isinstance(response, dict):
+        return False
+    code = str((response.get("Error") or {}).get("Code") or "")
+    status = (response.get("ResponseMetadata") or {}).get("HTTPStatusCode")
+    return code in ("NoSuchKey", "404", "NotFound") or status == 404
+
+
 def fetch(client: Any, bucket: str, into: pathlib.Path) -> None:
     """Copy what the export reads from *bucket* to *into*, under the same keys."""
     keys = [SERIES_KEY]
@@ -61,7 +70,13 @@ def fetch(client: Any, bucket: str, into: pathlib.Path) -> None:
     for key in keys:
         path = into / key
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(client.get_object(Bucket=bucket, Key=key)["Body"].read())
+        try:
+            body = client.get_object(Bucket=bucket, Key=key)["Body"].read()
+        except Exception as exc:
+            if key == SERIES_KEY and _missing_object(exc):
+                continue
+            raise
+        path.write_bytes(body)
 
 
 def _records(path: pathlib.Path) -> list[dict[str, Any]]:

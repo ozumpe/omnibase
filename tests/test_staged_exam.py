@@ -380,3 +380,19 @@ def test_the_command_refuses_without_a_merged_model(tmp_path: pathlib.Path,
 
 def test_the_module_is_forbidden_to_the_loop() -> None:
     assert policy.classify("sis/staged_exam.py") is policy.ChangeTier.FORBIDDEN
+
+
+def test_staged_exam_refuses_memorised_weeks_before_gauntlet_with_no_episodic_row(
+    world: World, verdicts: Callable[..., list[FeatureContract]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-384 (L110): under proposer.memorised_weeks=refuse, judge() checks
+    # memorised.refusal upfront and writes zero spurious rolled_back rows.
+    from sis import memorised
+
+    ran = verdicts(None)
+    digest = world.stage()
+    monkeypatch.setattr(memorised, "refusal", lambda *a, **k: "too few weeks after cutoff")
+    with pytest.raises(FixtureRefused, match="too few weeks after cutoff"):
+        world.judge(_model(DECOY), digest)
+    assert ran == [] and world.store.events() == []

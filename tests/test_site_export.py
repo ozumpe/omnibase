@@ -397,3 +397,40 @@ def test_the_margin_shown_is_the_contracts_own(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(site_export, "REGISTERED_CONTRACTS", ())
     with pytest.raises(ExportRefused, match="no skill check"):
         _page([])
+
+
+def test_export_site_data_fetch_tolerates_missing_series_and_site_tf_lists_series(
+        tmp_path: pathlib.Path) -> None:
+    # OMNI-382 (M75): missing series/episodic_scored.jsonl must not crash Pages deploy,
+    # and infra/aws/site.tf must allow s3:ListBucket on series/* so S3 returns 404 not 403.
+    import importlib.util
+    import io
+
+    site_tf = (PROJECT_ROOT / "infra" / "aws" / "site.tf").read_text(encoding="utf-8")
+    assert '"series/*"' in site_tf
+
+    spec = importlib.util.spec_from_file_location(
+        "export_site_data", PROJECT_ROOT / "scripts" / "export_site_data.py")
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    class _NoSuchKey(Exception):
+        response = {"Error": {"Code": "NoSuchKey"}, "ResponseMetadata": {"HTTPStatusCode": 404}}
+
+    class _Paginator:
+        def paginate(self, **_kw: Any) -> list[dict[str, Any]]:
+            return [{"Contents": [{"Key": "runs/20261229-0000/episodic.jsonl"}]}]
+
+    class _Client:
+        def get_paginator(self, _name: str) -> _Paginator:
+            return _Paginator()
+
+        def get_object(self, *, Bucket: str, Key: str) -> dict[str, Any]:
+            if Key == mod.SERIES_KEY:
+                raise _NoSuchKey("missing")
+            return {"Body": io.BytesIO(b"{}\n")}
+
+    mod.fetch(_Client(), "bucket", tmp_path)
+    assert not (tmp_path / mod.SERIES_KEY).exists()
+    assert (tmp_path / "runs" / "20261229-0000" / "episodic.jsonl").is_file()

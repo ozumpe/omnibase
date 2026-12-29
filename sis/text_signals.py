@@ -65,7 +65,7 @@ import re
 import sys
 import unicodedata
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol
 
 from sis import config, cost, llm, sensor_sources, sensor_trace
@@ -549,11 +549,17 @@ def signals(contract: str, *, client: llm.LLMClient, fetch: Callable[[str], str]
 def run(contract: str, *, fetch: Callable[[str], str], client: llm.LLMClient | None = None,
         store: Any | None = None, **kwargs: Any) -> Outcome:
     """One run: the spend reserved under the hard cap first, what was spent charged after."""
-    from sis import brakes, episodic, run_lock
+    from sis import brakes, episodic, research, run_lock
 
     if schema_for(contract) is None:
         raise TextRefused(f"{contract}: no text schema")
     bounds = kwargs.pop("bounds", None) or Bounds.from_config()
+    adapters = kwargs.get("adapters", TEXT_ADAPTERS)
+    approved = kwargs.get("approved")
+    if approved is None:
+        approved = sensor_sources.load(kwargs.get("sources", sensor_sources.APPROVED_SOURCES))
+    if not any(source_id in adapters for source_id in approved):
+        return Outcome()
     # Copyright / no-stored-text rule: never store raw third-party documents in llm_calls.jsonl.
     client = client or llm.get_llm_client(role="researcher", record_prompt=False)
     store = store if store is not None else episodic.get_episodic_store()
@@ -562,7 +568,10 @@ def run(contract: str, *, fetch: Callable[[str], str], client: llm.LLMClient | N
                           "the hard cap, so nothing is read")
     cfg = brakes.ceo_config_from_env()
     with run_lock.acquire():
-        reserved = brakes.reserve_saved(store.load_state("ceo"), bounds.spend_usd, cfg)
+        saved = store.load_state("ceo")
+        spend = research.affordable(saved, bounds.spend_usd, cfg)
+        bounds = replace(bounds, spend_usd=spend)
+        reserved = brakes.reserve_saved(saved, spend, cfg) if spend > 0 else None
         if reserved is None or not store.save_state("ceo", reserved):
             raise TextRefused(f"the text budget ${bounds.spend_usd:.2f} does not fit under the "
                               "hard spend cap (or the breaker is open): nothing was spent")

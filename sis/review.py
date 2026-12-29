@@ -36,7 +36,7 @@ import json
 import re
 import sys
 import types
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -237,38 +237,43 @@ _DUNDER_IN_TEXT = re.compile(r"__[A-Za-z0-9_]+__")
 _MAX_FOLDED = 1000
 
 
-def _folded(node: ast.AST) -> str | None:
+def _folded(node: ast.AST, env: Mapping[str, str] | None = None) -> str | None:
     """The string a constant expression builds, if it builds one.
 
-    Folds ``+``, ``*`` by a literal count, f-strings of constants and
-    ``"sep".join([...])`` of constants, so ``'__' + 'class' + '__'`` is read as
-    the dunder it spells. Anything computed at run time is ``None``.
+    Folds ``+``, ``*`` by a literal count, f-strings of constants,
+    ``"sep".join([...])`` of constants, and single-assignment constant string
+    names in *env*, so ``'__' + 'class' + '__'`` (or the same split across
+    variables) is read as the dunder it spells while ``FMT.format(x)`` on a
+    constant template is allowed (OMNI-385). Anything computed at run time is
+    ``None``.
     """
     if isinstance(node, ast.Constant):
         return node.value if isinstance(node.value, str) else None
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load):
+        return env.get(node.id) if env is not None else None
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
-        left, right = _folded(node.left), _folded(node.right)
+        left, right = _folded(node.left, env), _folded(node.right, env)
         if left is None or right is None or len(left) + len(right) > _MAX_FOLDED:
             return None
         return left + right
     if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Mult):
         for text_node, count_node in ((node.left, node.right), (node.right, node.left)):
-            text = _folded(text_node)
+            text = _folded(text_node, env)
             count = count_node.value if isinstance(count_node, ast.Constant) else None
             if text is not None and type(count) is int and 0 <= count \
                     and len(text) * count <= _MAX_FOLDED:
                 return text * count
         return None
     if isinstance(node, ast.JoinedStr):
-        parts = [_folded(part.value) if isinstance(part, ast.FormattedValue)
-                 and part.format_spec is None else _folded(part) for part in node.values]
+        parts = [_folded(part.value, env) if isinstance(part, ast.FormattedValue)
+                 and part.format_spec is None else _folded(part, env) for part in node.values]
         return None if any(part is None for part in parts) else "".join(
             part for part in parts if part is not None)
     if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) \
             and node.func.attr == "join" and len(node.args) == 1 and not node.keywords \
             and isinstance(node.args[0], (ast.List, ast.Tuple)):
-        sep = _folded(node.func.value)
-        items = [_folded(item) for item in node.args[0].elts]
+        sep = _folded(node.func.value, env)
+        items = [_folded(item, env) for item in node.args[0].elts]
         if sep is None or any(item is None for item in items):
             return None
         joined = sep.join(item for item in items if item is not None)
@@ -293,13 +298,220 @@ def _is_dunder(name: str) -> bool:
     return len(name) > 4 and name.startswith("__") and name.endswith("__")
 
 
+def _bound_targets(node: ast.AST, out: set[str]) -> None:
+    """Collect variable names assigned inside a scope (excluding nested scopes)."""
+    if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
+        if not isinstance(node, ast.Lambda):
+            out.add(node.name)
+        return
+    if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
+        out.add(node.id)
+    elif isinstance(node, ast.ExceptHandler) and node.name:
+        out.add(node.name)
+    for child in ast.iter_child_nodes(node):
+        _bound_targets(child, out)
+
+
+def _local_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> frozenset[str]:
+    """Names bound locally in *fn* (parameters and assignments, minus global/nonlocal)."""
+    names: set[str] = set()
+    args = fn.args
+    for arg in (*args.posonlyargs, *args.args, *args.kwonlyargs):
+        names.add(arg.arg)
+    if args.vararg:
+        names.add(args.vararg.arg)
+    if args.kwarg:
+        names.add(args.kwarg.arg)
+    if isinstance(fn, ast.Lambda):
+        return frozenset(names)
+    declared_outer: set[str] = set()
+    for stmt in fn.body:
+        if isinstance(stmt, ast.Global | ast.Nonlocal):
+            declared_outer.update(stmt.names)
+        else:
+            _bound_targets(stmt, names)
+    return frozenset(names - declared_outer)
+
+
+def _shadowed_nodes(tree: ast.AST) -> dict[int, frozenset[str]]:
+    """Map node id -> locally shadowed variable names in scope (OMNI-385)."""
+    result: dict[int, frozenset[str]] = {}
+
+    def walk(node: ast.AST, shadowed: frozenset[str]) -> None:
+        result[id(node)] = shadowed
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            # Decorators and defaults evaluate in the enclosing scope.
+            for child in (*node.decorator_list, *node.args.defaults,
+                          *(d for d in node.args.kw_defaults if d is not None)):
+                walk(child, shadowed)
+            inner = shadowed | _local_bindings(node)
+            for stmt in node.body:
+                walk(stmt, inner)
+            return
+        if isinstance(node, ast.Lambda):
+            for child in (*node.args.defaults,
+                          *(d for d in node.args.kw_defaults if d is not None)):
+                walk(child, shadowed)
+            walk(node.body, shadowed | _local_bindings(node))
+            return
+        if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+            comp_inner: set[str] = set(shadowed)
+            for gen in node.generators:
+                walk(gen.iter, frozenset(comp_inner))
+                _bound_targets(gen.target, comp_inner)
+                for cond in gen.ifs:
+                    walk(cond, frozenset(comp_inner))
+            for sub in ast.iter_child_nodes(node):
+                if not isinstance(sub, ast.comprehension):
+                    walk(sub, frozenset(comp_inner))
+            return
+        for sub in ast.iter_child_nodes(node):
+            walk(sub, shadowed)
+
+    walk(tree, frozenset())
+    return result
+
+
+def _scope_bindings(body: list[ast.stmt], extra_tainted: Iterable[str] = ()
+                    ) -> tuple[dict[str, int], set[str]]:
+    """Count all Store/Del sites and non-constant binding kinds within one scope body."""
+    counts: dict[str, int] = {}
+    tainted: set[str] = set(extra_tainted)
+
+    def scan(node: ast.AST) -> None:
+        child: ast.AST
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            tainted.add(node.name)
+            for child in (*node.decorator_list, *node.args.defaults,
+                          *(d for d in node.args.kw_defaults if d is not None)):
+                scan(child)
+            return
+        if isinstance(node, ast.ClassDef):
+            tainted.add(node.name)
+            for child in (*node.decorator_list, *node.bases, *node.keywords):
+                scan(child)
+            return
+        if isinstance(node, ast.Lambda):
+            for child in (*node.args.defaults,
+                          *(d for d in node.args.kw_defaults if d is not None)):
+                scan(child)
+            return
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store | ast.Del):
+            counts[node.id] = counts.get(node.id, 0) + 1
+        elif isinstance(node, ast.ExceptHandler) and node.name:
+            tainted.add(node.name)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            for alias in node.names:
+                tainted.add(alias.asname or alias.name.split(".")[0])
+        elif isinstance(node, ast.Global | ast.Nonlocal):
+            tainted.update(node.names)
+        elif isinstance(node, ast.MatchAs | ast.MatchStar) and node.name:
+            tainted.add(node.name)
+        elif isinstance(node, ast.MatchMapping) and node.rest:
+            tainted.add(node.rest)
+        for sub in ast.iter_child_nodes(node):
+            scan(sub)
+
+    for stmt in body:
+        scan(stmt)
+    return counts, tainted
+
+
+def _const_string_envs(tree: ast.AST) -> dict[int, dict[str, str]]:
+    """Map node id -> constant string variable bindings visible at that AST node (OMNI-385)."""
+    result: dict[int, dict[str, str]] = {}
+    mutated_outer: set[str] = set()
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Global | ast.Nonlocal):
+            mutated_outer.update(n.names)
+
+    def walk_scope(scope_node: ast.AST, body: list[ast.stmt],
+                   inherited: dict[str, str], params: Iterable[str] = ()) -> None:
+        counts, tainted = _scope_bindings(body, (*params, *mutated_outer))
+        bound_here = tainted | set(counts)
+        current = {k: v for k, v in inherited.items() if k not in bound_here}
+        result[id(scope_node)] = dict(current)
+        for stmt in body:
+            walk_node(stmt, dict(current))
+            target_name: str | None = None
+            val_node: ast.AST | None = None
+            if (isinstance(stmt, ast.Assign) and len(stmt.targets) == 1
+                    and isinstance(stmt.targets[0], ast.Name)):
+                target_name, val_node = stmt.targets[0].id, stmt.value
+            elif (isinstance(stmt, ast.AnnAssign)
+                  and isinstance(stmt.target, ast.Name) and stmt.value is not None):
+                target_name, val_node = stmt.target.id, stmt.value
+            if (target_name is not None and val_node is not None
+                    and target_name not in tainted and counts.get(target_name) == 1):
+                folded = _folded(val_node, current)
+                if folded is not None:
+                    current[target_name] = folded
+
+    def walk_node(node: ast.AST, env: dict[str, str]) -> None:
+        child: ast.AST
+        result[id(node)] = env
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+            for child in (*node.decorator_list, *node.args.defaults,
+                          *(d for d in node.args.kw_defaults if d is not None)):
+                walk_node(child, env)
+            args = node.args
+            params = [a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)]
+            if args.vararg:
+                params.append(args.vararg.arg)
+            if args.kwarg:
+                params.append(args.kwarg.arg)
+            walk_scope(node, node.body, env, params)
+            return
+        if isinstance(node, ast.ClassDef):
+            for child in (*node.decorator_list, *node.bases, *node.keywords):
+                walk_node(child, env)
+            counts, tainted = _scope_bindings(node.body, mutated_outer)
+            masked = {k: v for k, v in env.items() if k not in (tainted | set(counts))}
+            for stmt in node.body:
+                walk_node(stmt, masked)
+            return
+        if isinstance(node, ast.Lambda):
+            for child in (*node.args.defaults,
+                          *(d for d in node.args.kw_defaults if d is not None)):
+                walk_node(child, env)
+            masked = {k: v for k, v in env.items() if k not in _local_bindings(node)}
+            walk_node(node.body, masked)
+            return
+        if isinstance(node, ast.ListComp | ast.SetComp | ast.DictComp | ast.GeneratorExp):
+            comp_env = dict(env)
+            for gen in node.generators:
+                walk_node(gen.iter, dict(comp_env))
+                targets: set[str] = set()
+                _bound_targets(gen.target, targets)
+                for t in targets:
+                    comp_env.pop(t, None)
+                walk_node(gen.target, dict(comp_env))
+                for cond in gen.ifs:
+                    walk_node(cond, dict(comp_env))
+            for sub in ast.iter_child_nodes(node):
+                if not isinstance(sub, ast.comprehension):
+                    walk_node(sub, dict(comp_env))
+            return
+        for sub in ast.iter_child_nodes(node):
+            walk_node(sub, env)
+
+    if isinstance(tree, ast.Module):
+        walk_scope(tree, tree.body, {})
+    else:
+        walk_node(tree, {})
+    return result
+
+
 def _indirect_reaches(tree: ast.AST) -> set[str]:
     """Ways to a builtin that name no import and call no I/O builtin by name."""
     found: set[str] = set()
     modules = _module_aliases(tree)
     getters = _from_imports(tree, "operator", _NAME_GETTERS)
-    zones = set(_from_imports(tree, "zoneinfo", {"ZoneInfo"}))
-    zones |= {alias for alias, module in modules.items() if module == "zoneinfo"}
+    zone_classes = set(_from_imports(tree, "zoneinfo", {"ZoneInfo"}))
+    zone_modules = {alias for alias, module in modules.items() if module == "zoneinfo"}
+    zones = zone_classes | zone_modules
+    shadowed = _shadowed_nodes(tree)
+    const_envs = _const_string_envs(tree)
     docstrings = _docstrings(tree)
     called = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
     # A module name may appear as ``module.member`` or as getattr's first
@@ -309,37 +521,61 @@ def _indirect_reaches(tree: ast.AST) -> set[str]:
     module_uses |= {id(node.args[0]) for node in ast.walk(tree)
                     if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                     and node.func.id in ("getattr", "hasattr") and node.args}
+    # ZoneInfo.no_cache(...) is validated as a zone_call below; allow ZoneInfo as its receiver.
+    zone_attr_uses = {
+        id(node.value) for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr in ("no_cache", *_ZONEINFO_FILE_ACCESS)
+    }
     for node in ast.walk(tree):
+        local = shadowed.get(id(node), frozenset())
         if isinstance(node, ast.Name) and id(node) not in called \
                 and (node.id in IO_CALLS or node.id in _REFLECTION or node.id in getters):
             found.add(f"names {getters.get(node.id, node.id)} without calling it")
-        elif isinstance(node, ast.Name) and node.id in modules \
+        elif isinstance(node, ast.Name) and node.id in zone_classes \
+                and isinstance(node.ctx, ast.Load) and node.id not in local \
+                and id(node) not in called and id(node) not in zone_attr_uses:
+            found.add(f"names {node.id} without calling it")
+        elif isinstance(node, ast.Name) and node.id in modules and node.id not in local \
                 and isinstance(node.ctx, ast.Load) and id(node) not in module_uses:
             found.add(f"uses module {node.id} as a value")
         elif isinstance(node, ast.Attribute) and not _is_dunder(node.attr) \
+                and not (isinstance(node.value, ast.Name) and node.value.id in local) \
                 and (owner := _resolve_module(node.value, modules)) is not None \
                 and _unsafe_member(node.attr, owner):
             found.add(f"reaches {ast.unparse(node.value)}.{node.attr}")
         elif isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load) \
+                and not (isinstance(node.value, ast.Name) and node.value.id in local) \
                 and id(node) not in module_uses \
                 and _resolve_module(node, modules) is not None:
             found.add(f"uses module {ast.unparse(node)} as a value")
         elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
-                and node.value.id in modules and node.attr in _NAME_GETTERS \
+                and node.value.id in modules and node.value.id not in local \
+                and node.attr in _NAME_GETTERS \
                 and modules[node.value.id] == "operator" and id(node) not in called:
             found.add(f"names {node.value.id}.{node.attr} without calling it")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
+                and node.value.id in zone_modules and node.value.id not in local \
+                and node.attr == "ZoneInfo" and id(node) not in called \
+                and id(node) not in zone_attr_uses:
+            found.add(f"names {node.value.id}.ZoneInfo without calling it")
         elif isinstance(node, ast.ImportFrom) and not node.level and node.module:
             for alias in node.names:
                 if node.module != "__future__" and _unsafe_member(alias.name, node.module):
                     found.add(f"imports {node.module}.{alias.name}")
         elif isinstance(node, (ast.Constant, ast.BinOp, ast.JoinedStr, ast.Call)) \
-                and id(node) not in docstrings and (text := _folded(node)) is not None:
+                and id(node) not in docstrings \
+                and (text := _folded(node, const_envs.get(id(node)))) is not None:
             for dunder in sorted(set(_DUNDER_IN_TEXT.findall(text)) - PLAIN_DUNDERS):
                 found.add(f"names {dunder} in a string")  # "{0.__class__}".format
         if isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name) \
-                and node.value.id in zones and node.attr in _ZONEINFO_FILE_ACCESS:
+                and node.value.id in zones and node.value.id not in local \
+                and node.attr in _ZONEINFO_FILE_ACCESS:
             found.add(f"reaches {node.value.id}.{node.attr}")
         if isinstance(node, ast.Call):
+            if isinstance(node.func, ast.Attribute) \
+                    and node.func.attr in ("format", "format_map") \
+                    and _folded(node.func.value, const_envs.get(id(node))) is None:
+                found.add(f"calls .{node.func.attr}() on a computed string")
             getter = (getters.get(node.func.id, node.func.id) if isinstance(node.func, ast.Name)
                       else node.func.attr if isinstance(node.func, ast.Attribute) else None)
             if getter in _NAME_GETTERS:
@@ -348,9 +584,24 @@ def _indirect_reaches(tree: ast.AST) -> set[str]:
                         found.add(f"{getter}() with a computed name")
                     elif any(part.startswith("_") for part in arg.value.split(".")):
                         found.add(f"{getter}() with a private name")
-            zone_call = (isinstance(node.func, ast.Name) and node.func.id in zones) or (
-                isinstance(node.func, ast.Attribute) and node.func.attr == "ZoneInfo"
-                and isinstance(node.func.value, ast.Name) and node.func.value.id in zones)
+            zone_call = (
+                (isinstance(node.func, ast.Name) and node.func.id in zone_classes
+                 and node.func.id not in local)
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == "ZoneInfo"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id in zone_modules and node.func.value.id not in local)
+                or (isinstance(node.func, ast.Attribute) and node.func.attr == "no_cache"
+                    and (
+                        (isinstance(node.func.value, ast.Name)
+                         and node.func.value.id in zone_classes
+                         and node.func.value.id not in local)
+                        or (isinstance(node.func.value, ast.Attribute)
+                            and node.func.value.attr == "ZoneInfo"
+                            and isinstance(node.func.value.value, ast.Name)
+                            and node.func.value.value.id in zone_modules
+                            and node.func.value.value.id not in local)
+                    ))
+            )
             if zone_call:
                 key = node.args[0] if node.args else None
                 if node.keywords or not (isinstance(key, ast.Constant)

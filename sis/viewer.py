@@ -84,10 +84,9 @@ Ask = Callable[[Sequence[Question]], list[Any]]
 def forecaster(name: str | None = None) -> FeatureContract:
     """The forecasting contract *name*, else ``contracts.default`` if it forecasts, else
     the first one."""
-    from sis.contract import CA_PRICE_PERSISTENCE, CA_PRICE_WHOLESALE
+    from sis import error_series
 
-    held: tuple[FeatureContract, ...] = (
-        CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()))
+    held = error_series.forecasters()
     wanted = name if name is not None else str(config.get("contracts.default") or "")
     found = next((c for c in held if c.name == wanted), None)
     if found is None and name is not None:
@@ -109,13 +108,14 @@ def predictor_source(path: pathlib.Path | None = None, *,
     return path.read_text(encoding="utf-8")
 
 
-def sandboxed(source: str, *, entry: str | None = None, timeout_s: float = 120.0) -> Ask:
+def sandboxed(source: str, *, entry: str | None = None, timeout_s: float = 120.0,
+              samples: int = 0) -> Ask:
     """Ask *source*'s predictor, *entry*, in a sandbox worker, one batch per replay."""
     asked_entry = entry if entry is not None else forecaster().entry
 
     def ask(asked: Sequence[Question]) -> list[Any]:
         return prediction_error.ask_in_sandbox(source, asked_entry, asked,
-                                               timeout_s=timeout_s)
+                                               timeout_s=timeout_s, samples=samples)
 
     return ask
 
@@ -553,12 +553,13 @@ def _main(argv: list[str] | None = None) -> int:
         print(notice, file=sys.stderr)
     if mode != resolved.value:
         config.apply_cli_overrides({"sandbox.mode": mode})
+    from sis import error_series
     from sis.sandbox_worker import WorkerError
 
     try:
         contract = forecaster(args.contract)
         ask = sandboxed(predictor_source(args.predictor, contract=contract),
-                        entry=contract.entry)
+                        entry=contract.entry, samples=error_series.samples(contract))
         recorded = (load_trace(args.trace, ask=ask, start=args.start, end=args.end,
                                ask_after=contract.ask_after)
                     if args.trace is not None

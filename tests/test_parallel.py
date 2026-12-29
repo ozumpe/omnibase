@@ -356,3 +356,61 @@ def test_a_rejection_that_is_not_judged_uses_no_held_out_judgement() -> None:
     assert (event.step_id, event.slot, event.cost_usd) == ("s1", 2, 0.4)
     assert event.gauntlet_passed is None and not holdout.judged_holdout(event)
     assert holdout.spent([event, replace(event, cycle_id="z")], "x", "d") == 0
+
+
+# --- OMNI-379 (M72) & OMNI-380 (M73) ------------------------------------------
+
+
+def test_sync_from_disk_and_superseded_preserve_offline_discovery_spend(
+    tmp_path: Any,
+) -> None:
+    from sis import brakes, episodic
+
+    ceo = _ceo(budget_usd=2.5, slo_min_spend_usd=10.0)
+    store = episodic.JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    initial = ceo.state_snapshot()
+    assert store.save_state("ceo", initial) is True
+
+    # Offline research/text_signals advances version on disk (v -> v+2).
+    cfg = brakes.CEOConfig(budget_usd=2.5, breaker_threshold=3, max_cost_per_accepted_usd=2.0,
+                           slo_min_spend_usd=10.0, slo_failure_weight=0.5)
+    reserved = brakes.reserve_saved(store.load_state("ceo"), 0.5, cfg)
+    assert reserved is not None and store.save_state("ceo", reserved) is True
+    charged = brakes.charge_saved(store.load_state("ceo"), 0.25, cfg)
+    assert store.save_state("ceo", charged) is True
+
+    # An un-reconciled stale snapshot at an older version cannot overwrite disk spend.
+    stale = {**initial, "version": initial["version"] + 1, "spent_usd": 0.01}
+    assert episodic.superseded(charged, stale) is True
+    assert store.save_state("ceo", stale) is False
+    # Same-version updates remain allowed per OMNI-158.
+    assert episodic.superseded(charged, {**charged, "paused": "maintenance"}) is False
+
+    # Reconciling the surviving CEO actor picks up the offline $0.25 spend.
+    assert ceo.sync_from_disk(store.load_state("ceo")) is True
+    assert ceo.state_snapshot()["spent_usd"] == pytest.approx(0.25)
+    assert ceo.state_snapshot()["version"] == charged["version"]
+
+
+def test_stands_for_prefers_judged_failure_and_retrain_brake_requeues_unproposed(
+    tmp_path: Any,
+) -> None:
+    from sis import episodic, futility, loop
+    from sis.adapters import InMemoryNotifier, InMemoryTelemetry
+
+    # OMNI-380 (M73): slot 0 rolled_back, slot 1 transient proposer error.
+    results = [
+        {"status": "rolled_back", "not_proposed": False},
+        {"status": "error", "not_proposed": True},
+    ]
+    assert parallel.stands_for(results) == 0
+
+    store = episodic.JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    guard = futility.Guard(store, InMemoryNotifier(InMemoryTelemetry()),
+                           futility.Rule(3, 0.05))
+    brake = loop.RetrainBrake(guard=guard, contract="ca_price_wholesale", basis="b")
+    work = loop.Work("retrain", "body", trigger="model_error",
+                     evidence={"error_budget": {"mae": 0.2, "through": "2026-12-01"}})
+    brake.started(work, {"status": "error", "proposed": False})
+    resumed = brake.resume()
+    assert resumed is not None and resumed.continued is False and resumed.title == "retrain"

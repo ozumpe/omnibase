@@ -33,6 +33,7 @@ else here is the I/O around it.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime
 import logging
 import sys
@@ -274,6 +275,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         # RuntimeError: what Ray raises when no cluster is there to reach.
         return _offline(args.action, args.reason, unreachable=str(exc))
 
+    if hasattr(ceo, "sync_from_disk"):
+        with contextlib.suppress(Exception):
+            disk_ceo = episodic.get_episodic_store().load_state("ceo")
+            if disk_ceo is not None:
+                ray.get(ceo.sync_from_disk.remote(disk_ceo))
     before: dict[str, Any] = ray.get(ceo.state_snapshot.remote())
     decided = plan(args.action, before, args.reason)
     if decided.method is None:

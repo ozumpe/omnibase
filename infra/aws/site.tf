@@ -51,7 +51,7 @@ resource "aws_iam_role_policy" "site" {
         Effect    = "Allow"
         Action    = "s3:ListBucket"
         Resource  = aws_s3_bucket.artifacts.arn
-        Condition = { StringLike = { "s3:prefix" = ["runs/*"] } }
+        Condition = { StringLike = { "s3:prefix" = ["runs/*", "series/*"] } }
       },
       {
         Sid    = "ReadRunRecords"

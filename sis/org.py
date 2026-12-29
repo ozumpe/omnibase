@@ -568,7 +568,9 @@ def decision_result(
     """
     if (released := release_result(seen)) is not None:
         return released
-    if not seen.get("merged"):
+    # An already-live repeat observation (promoted=False) was recorded when it
+    # was first promoted; ignore it so lagging PR lists never duplicate rows (OMNI-372).
+    if not (seen.get("merged") and seen.get("promoted")):
         return None
     status = AGENT_MERGED if merged_by == "agent" else HUMAN_MERGED
     return {"status": status, "pr_id": seen.get("pr"), "contract": seen.get("contract")}
@@ -830,7 +832,8 @@ def _restore_one(handles: Mapping[str, Any], store: episodic.EpisodicStore,
     if outcome.get("promoted") or outcome.get("merged"):
         record_decision(store, outcome, merged_by=str(record.get("merged_by", "human")))
         forget_pending_pr(store, pr_id)
-        return f"[sis] {label} was merged since the last run: promoted; cycles build on it"
+        detail = "promoted; cycles build on it" if outcome.get("promoted") else "already live"
+        return f"[sis] {label} was merged since the last run: {detail}"
     if outcome.get("released"):
         record_decision(store, outcome)
         forget_pending_pr(store, pr_id)
@@ -883,7 +886,8 @@ def hold_for_open_prs(
     if outcome.get("promoted") or outcome.get("merged"):
         record_decision(store, outcome, merged_by=pending_merged_by(store, pr_id))
         forget_pending_pr(store, pr_id)
-        return bool(others), f"[sis] PR {pr_id} was merged: promoted; cycles build on it{also}"
+        detail = "promoted; cycles build on it" if outcome.get("promoted") else "already live"
+        return bool(others), f"[sis] PR {pr_id} was merged: {detail}{also}"
     return True, (f"[sis] HOLDING: PR {pr_id} is open and awaits a human merge or close"
                   f"{also}. No cycle starts until then.")
 
@@ -947,6 +951,10 @@ def bootstrap() -> dict[str, Any]:
     # org (OMNI-250), and a role that never comes up stops bootstrap with its
     # name instead of hanging it (OMNI-268).
     wait_ready(handles, READY_TIMEOUT_S)
+    # Reconcile a surviving detached CEO actor if offline tools (research,
+    # text_signals, admin) advanced the saved brake state on disk (OMNI-379).
+    if ceo_state is not None:
+        ray.get(handles["CEO"].sync_from_disk.remote(ceo_state))
 
     # The CEO sets the top-level charter once (idempotent) — the goal the
     # provenance graph roots at: charter → spec → epic → story → outcome.
@@ -1450,13 +1458,30 @@ def run_cycle(
         return bug_id
 
     def _cycle() -> dict[str, Any]:
-        # 1. Budget & goal gate (CEO). A pause is checked first and recorded as
+        # 1. Budget & goal gate (CEO). Reconcile any newer offline spend on disk
+        # (sis.research, sis.text_signals, sis.admin) before checking brakes (OMNI-379).
+        was_open = bool(ray.get(ceo.breaker_open.remote()))
+        synced_offline = False
+        disk_ceo: dict[str, Any] | None = None
+        if hasattr(ceo, "sync_from_disk"):
+            try:
+                disk_ceo = store.load_state("ceo")
+            except episodic.StateUnreadable:
+                disk_ceo = None
+            if disk_ceo is not None:
+                synced_offline = bool(ray.get(ceo.sync_from_disk.remote(disk_ceo)))
+        # A pause is checked first and recorded as
         # its own status: an operator's decision, not a brake that tripped.
         if (paused := ray.get(ceo.pause_reason.remote())) is not None:
             # "pause_reason", not "reason": the episodic log reads "reason" as a
             # gauntlet rejection, and an operator's note is not one.
             return _record({"status": "paused", "pause_reason": paused})
         if ray.get(ceo.breaker_open.remote()):
+            if (synced_offline and not was_open
+                    and not (isinstance(disk_ceo, Mapping) and disk_ceo.get("tripped"))):
+                why = ray.get(ceo.state_snapshot.remote())["trip_reason"]
+                return _record({"status": "circuit_breaker_open",
+                                "breaker_bug_id": _breaker_alarm(why)})
             return _record({"status": "circuit_breaker_open"})
         # The holdout budget (OMNI-207, D5), before any spend: a contract whose
         # held-out fixture has judged its limit of candidates runs no more.
@@ -1486,27 +1511,32 @@ def run_cycle(
                 print(f"[sis] {wanted} candidates at once asked for, "
                       f"{slots.width if slots else 1} fit what is left of the spend cap and "
                       "the holdout budget", file=sys.stderr)
+        # Reserved and saved before anything is spent (OMNI-157, H12; OMNI-373, H25):
+        # both single-slot and parallel reservations settle any orphaned hold from a
+        # killed driver first, so a resulting breaker trip stops the cycle before
+        # any LLM spend and pages once.
+        before_version = int(ray.get(ceo.state_snapshot.remote())["version"])
         if slots is not None:
             approved = ray.get(ceo.reserve_slots.remote(slots.reservations()))
-            if not approved and ray.get(ceo.breaker_open.remote()):
-                # Settling a step that never reported opened it.
+        else:
+            approved = ray.get(ceo.reserve.remote(estimate_usd))
+        if not approved:
+            settled = int(ray.get(ceo.state_snapshot.remote())["version"]) != before_version
+            if settled and (unsaved := _persist_brakes()) is not None:
+                bug_id = _stop_unpersisted(unsaved)
+                return _record({"status": "circuit_breaker_open", "breaker_bug_id": bug_id,
+                                "brakes_unpersisted": str(unsaved)})
+            if ray.get(ceo.breaker_open.remote()):
+                # Settling a cycle or step that never reported opened it.
                 why = ray.get(ceo.state_snapshot.remote())["trip_reason"]
                 return _record({"status": "circuit_breaker_open",
                                 "breaker_bug_id": _breaker_alarm(why)})
-        else:
-            approved = ray.get(ceo.approve_budget.remote(estimate_usd))
-        if not approved:
             econ = ray.get(ceo.economics.remote())
             page(ws, store, Severity.CRITICAL, "spend cap reached: cycle refused",
                  f"A cycle estimated at ${estimate_usd:.2f} would exceed the budget: "
                  f"spent ${econ['spent_usd']:.4f} of ${econ['budget_usd']:.2f}. No cycle "
                  "runs until the budget (brakes.budget_usd) is raised.")
             return _record({"status": "budget_denied"})
-        # Reserved and saved before anything is spent (OMNI-157, H12): if this
-        # process dies, or a later save fails, a restart still counts the cycle.
-        # If the reservation cannot be saved, nothing is spent at all.
-        if slots is None:
-            ray.get(ceo.reserve.remote(estimate_usd))
         if (unsaved := _persist_brakes()) is not None:
             bug_id = _stop_unpersisted(unsaved)
             return _record({"status": "circuit_breaker_open", "breaker_bug_id": bug_id,
@@ -1850,6 +1880,13 @@ def run_cycle(
             qa.review.remote(story_id, impl["pr_id"], contract_name,
                              retrain or bool(impl.get("retrain"))))
         qa_verdict = verdict.from_dict(qa_typed)
+        # Preserve QA's own gauntlet_seed and worst_miss on QA rejection or
+        # inconclusive runs so stochastic/benchmark failures stay reproducible (OMNI-388).
+        if not approved and isinstance(qa_typed, Mapping):
+            if qa_typed.get("gauntlet_seed") is not None:
+                called["gauntlet_seed"] = qa_typed["gauntlet_seed"]
+            if "worst_miss" in qa_typed:
+                called["worst_miss"] = qa_typed["worst_miss"]
 
         # QA re-measures, so it can land on a neutral verdict the SWE's run did not
         # (OMNI-41: an inconclusive benchmark). Same fact, same handling — spend

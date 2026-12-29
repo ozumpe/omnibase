@@ -274,3 +274,54 @@ def test_the_pages_workflow_refreshes_the_card_from_the_maps_download() -> None:
     assert "- scripts/export_supply.py" in triggers
     refresh = steps.index("scripts/export_supply.py --max-age-days")
     assert steps.index("--keep-bulk") < refresh < steps.index("upload-pages-artifact")
+
+
+def test_supply_balance_yoy_handles_sign_flips() -> None:
+    # OMNI-386 (L112): drawBalance matches stock_change and adjustment across
+    # both sides so sign flips vs 12 months earlier still render a signed YoY delta.
+    import shutil
+    import subprocess
+
+    script = (SITE / "supply.js").read_text(encoding="utf-8")
+    assert "beforeOther" in script and "-beforeOther[key]" in script
+    node_bin = shutil.which("node")
+    if node_bin is None:
+        return
+    # Run sides() + cross-side YoY lookup in Node against a 13-month synthetic dataset
+    # where stock_change flips from +100 (build/out) to -50 (draw/into).
+    probe = r"""
+const fs = require("fs");
+const src = fs.readFileSync(process.argv[1], "utf8");
+const m = src.match(/function sides\(data, index\)[\s\S]*?\n  \}/);
+if (!m) throw new Error("sides() not found");
+const sides = eval("(" + m[0] + ")");
+const zeros = Array(13).fill(1000);
+const stock = [100, ...Array(11).fill(0), -50];
+const adj = [-30, ...Array(11).fill(0), 20];
+const data = {
+  months: Array.from({length: 13}, (_, i) => `2025-${String(i + 1).padStart(2, "0")}`),
+  balance: [
+    {key: "field_production", values: zeros},
+    {key: "imports", values: zeros},
+    {key: "biofuels", values: zeros},
+    {key: "refinery_output", values: zeros},
+    {key: "refinery_input", values: zeros},
+    {key: "product_supplied", values: zeros},
+    {key: "exports", values: zeros},
+    {key: "stock_change", values: stock},
+    {key: "adjustment", values: adj},
+  ],
+};
+const now = sides(data, -1), then = sides(data, -13);
+const beforeSame = Object.fromEntries(then.into.map(([k, , v]) => [k, v]));
+const beforeOther = Object.fromEntries(then.out.map(([k, , v]) => [k, v]));
+const stockEntry = now.into.find(([k]) => k === "stock");
+const adjEntry = now.into.find(([k]) => k === "adj");
+const sPrev = stockEntry[0] in beforeSame ? beforeSame[stockEntry[0]] : -beforeOther[stockEntry[0]];
+const aPrev = adjEntry[0] in beforeSame ? beforeSame[adjEntry[0]] : -beforeOther[adjEntry[0]];
+if (stockEntry[2] - sPrev !== 150) throw new Error("bad stock YoY: " + (stockEntry[2] - sPrev));
+if (adjEntry[2] - aPrev !== 50) throw new Error("bad adj YoY: " + (adjEntry[2] - aPrev));
+"""
+    done = subprocess.run([node_bin, "-e", probe, str(SITE / "supply.js")],
+                          capture_output=True, text=True, check=False)
+    assert done.returncode == 0, done.stderr

@@ -666,7 +666,9 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": [{"type": "text", "text": user_prompt}]}]
     size = client.count_input(system=system, messages=messages, tools=tools)
-    if (workbench.turn_bound_usd(size, final_limit, client.model) > limits.spend_usd):
+    closed_bytes = len(_WORKBENCH_CLOSED.encode("utf-8"))
+    if (workbench.turn_bound_usd(size + closed_bytes, final_limit, client.model)
+            > limits.spend_usd):
         raise workbench.WorkbenchRefused(
             f"proposer.workbench_spend_usd={limits.spend_usd:g} cannot cover even the "
             f"answer (output limit {final_limit}) on a {size}-token prompt")
@@ -682,8 +684,7 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
                                             client.model))
         if not open_:
             _add_text(messages[-1], _WORKBENCH_CLOSED)
-            if turns > 0:
-                size += len(_WORKBENCH_CLOSED.encode("utf-8"))
+            size += len(_WORKBENCH_CLOSED.encode("utf-8"))
         limit = limits.turn_limit if open_ else final_limit
         if _last_cost_usd + workbench.turn_bound_usd(size, limit, client.model) > limits.spend_usd:
             raise WorkbenchSpent(

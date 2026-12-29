@@ -82,7 +82,8 @@ def _given(path: pathlib.Path, contract: str | None) -> error_series.Predictor:
     chosen = error_series.forecast_contract(contract or config.get("contracts.default"))
     return error_series.Predictor(contract=chosen.name, entry=chosen.entry,
                                   source=path.read_text(encoding="utf-8"), origin=str(path),
-                                  ask_after=chosen.ask_after)
+                                  ask_after=chosen.ask_after,
+                                  samples=error_series.samples(chosen))
 
 
 if __name__ == "__main__":

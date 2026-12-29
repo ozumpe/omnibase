@@ -132,10 +132,12 @@ class NotYet(FixtureRefused):
 # --- pure parts ----------------------------------------------------------------
 
 
-def closed(records: Iterable[Record], contract: str, weeks: str) -> frozenset[tuple[str, str]]:
+def closed(records: Iterable[Record], contract: str | AbstractSet[str],
+           weeks: str) -> frozenset[tuple[str, str]]:
     """The (source, series) already rejected or adopted on these weeks. Pure."""
+    allowed = {contract} if isinstance(contract, str) else contract
     return frozenset((r.source, r.series) for r in records
-                     if r.contract == contract and r.weeks == weeks
+                     if r.contract in allowed and r.weeks == weeks
                      and r.state in (REJECTED, ADOPTED))
 
 
@@ -185,7 +187,8 @@ def awaiting(records: Sequence[Record], staged: str, fixture: str, weeks: str) -
     return last if last.weeks == weeks and last.fixture != fixture else None
 
 
-def verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str | None:
+def verdict(events: Iterable[EpisodicEvent],
+            contract: str | AbstractSet[str], fixture: str) -> str | None:
     """ADOPTED or REJECTED from the judgements on *fixture*, else None. Pure.
 
     REJECTED only for a candidate the backtest gate itself refused: a broken
@@ -195,12 +198,14 @@ def verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str
     is declined and no other waits, the next judgement decides. A feature
     step that passed holds nothing open: it has no PR to wait for. Read in
     time order, each cycle once, since the records of several runs are joined
-    file by file.
+    file by file. *contract* may name one contract or sibling contracts sharing
+    *fixture* (OMNI-378).
     """
+    allowed = {contract} if isinstance(contract, str) else contract
     seen: set[str] = set()
     waiting: set[str] = set()       # the PRs of candidates that passed
     for event in sorted(events, key=lambda e: e.ts):
-        if event.contract != contract or event.cycle_id in seen:
+        if event.contract not in allowed or event.cycle_id in seen:
             continue
         seen.add(event.cycle_id)
         if event.outcome in _MERGED and event.pr_id in waiting:
@@ -218,14 +223,18 @@ def verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str
     return None
 
 
-def staged_verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str | None:
+def staged_verdict(events: Iterable[EpisodicEvent],
+                   contract: str | AbstractSet[str], fixture: str) -> str | None:
     """PASSED or REJECTED from the judgements made from staging on *fixture*, else None. Pure.
 
     The first one that says something about the column decides, as in
     :func:`verdict`: a pass, or a candidate the backtest gate itself refused.
+    *contract* may name one contract or a set of sibling contracts sharing
+    *fixture* (OMNI-378).
     """
+    allowed = {contract} if isinstance(contract, str) else contract
     for event in sorted(events, key=lambda e: e.ts):
-        if event.contract != contract or event.holdout_digest != fixture \
+        if event.contract not in allowed or event.holdout_digest != fixture \
                 or event.staged_weeks is None or not holdout.judged_holdout(event):
             continue
         if event.outcome == STAGED_PASS:
@@ -385,10 +394,11 @@ def stage(name: str, backtests: Sequence[Backtest], *,
                                               digest, weeks)) is not None:
         raise NotYet(f"{waits.source}/{waits.series} is staged and waits for a review "
                      f"(digest {waits.digest}): python -m sis.contract_author review {home}")
-    # Another contract on the same fixture may have adopted a series already.
+    # Another contract on the same fixture may have adopted or rejected a series already.
     shown = _series(old)
+    siblings = _siblings(name, home, records, ledger=ledger)
     choice = pick((c for c in candidates if c.series not in shown), contract=name,
-                  approved=frozenset(approved), skip=closed(records, name, weeks))
+                  approved=frozenset(approved), skip=closed(records, siblings, weeks))
     if choice is None:
         return None
     rules, readings, absent = series_input(name, choice.source, choice.series, home=home,
@@ -439,6 +449,24 @@ def _page_review(page: Any, record: Record, home: str, digest: str, what: str) -
           f"tag {record.tag or 'not recorded'}, score {score}, staged digest {digest}. "
           "Nothing changes until you promote it: docs/SENSOR_ADOPTION.md, "
           "\"Reviewing a change the AWS run staged\".")
+
+
+def _siblings(name: str, home: str, records: Iterable[Record] = (), *,
+              ledger: pathlib.Path = LEDGER) -> frozenset[str]:
+    """*name*, *home*, and any sibling contract sharing ``specs/<home>/`` (OMNI-378)."""
+    from sis.contract import REGISTERED_CONTRACTS, FeatureContract
+
+    shared = {
+        c.name for c in REGISTERED_CONTRACTS
+        if isinstance(c, FeatureContract) and c.backtests
+        and holdout.fixture_home(c.backtests) == f"specs/{home}"
+    }
+    base = BACKUPS if ledger == LEDGER else ledger.parent / BACKUPS.name
+    from_backups = {
+        r.contract for r in records
+        if r.digest and _SHA256.match(r.digest) and (base / home / f"{r.digest}.json").is_file()
+    }
+    return frozenset({name, home, *shared, *from_backups})
 
 
 def _backup_path(ledger: pathlib.Path, name: str, digest: str) -> pathlib.Path:
@@ -628,9 +656,11 @@ def settle(name: str, backtests: Sequence[Backtest], events: Iterable[EpisodicEv
     record, state = current
     # A column that already helped a model pass from staging is in because a
     # human promoted it: that settles it (OMNI-350).
+    home = _home(backtests)
+    siblings = _siblings(name, home, records, ledger=ledger) | {record.contract}
     passed = any(r.digest == record.digest and r.state == PASSED for r in records)
     outcome = (REJECTED if state == REJECTED else ADOPTED if passed
-               else verdict(events, record.contract, fixture))
+               else verdict(events, siblings, fixture))
     if outcome is None:
         return None
     at = (now or datetime.datetime.now(datetime.UTC)).isoformat()
@@ -661,8 +691,10 @@ def settle_staged(name: str, backtests: Sequence[Backtest], events: Iterable[Epi
     """
     home = _home(backtests)
     digest = _staged_digest(home, staging_dir)
-    about = [r for r in read_ledger(ledger) if digest and r.digest == digest
-             and r.contract == name]
+    # Match by staged digest across sibling contracts sharing *home* (OMNI-378),
+    # just as awaiting() does, so switching between ca_price_wholesale and
+    # ca_price_wholesale_dist still settles and drops the staged change.
+    about = [r for r in read_ledger(ledger) if digest and r.digest == digest]
     if not about or about[-1].weeks != weeks_key(backtests):
         return None
     if about[-1].state == REJECTED and all(r.state in (STAGED, PASSED, REJECTED) for r in about):
@@ -670,7 +702,8 @@ def settle_staged(name: str, backtests: Sequence[Backtest], events: Iterable[Epi
         return None
     if any(r.state != STAGED for r in about):
         return None
-    outcome = staged_verdict(events, name, about[-1].fixture)
+    siblings = _siblings(name, home, about, ledger=ledger) | {about[-1].contract}
+    outcome = staged_verdict(events, siblings, about[-1].fixture)
     if outcome is None:
         return None
     done = replace(about[-1], state=outcome,

@@ -13,6 +13,77 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-388 (L114): `QA.review` now returns its re-run `gauntlet_seed` and
+  `worst_miss` on rejections and inconclusive results, and `org.run_cycle`
+  records them on the episodic event instead of keeping SWE's passing seed.
+- OMNI-387 (L113): `SWE._finish_feature` now records `pr_id` and updates
+  `SelfModel` (`set_pr_contract`, clearing active feature/plan) immediately
+  after `open_pr` succeeds, before `transition`, so a transient Jira error
+  cannot lose the opened PR or restore the finished feature.
+- OMNI-386 (L112): `site/supply.js` `drawBalance` now computes Year-over-Year
+  deltas across both sides of the balance sheet when `stock_change` or
+  `adjustment` flips sign vs. 12 months earlier instead of showing `–`.
+- OMNI-385 (L111): `sis/review.py` `rule_findings` now respects local variable
+  shadowing of safe module names (`copy`, `time`), validates
+  `ZoneInfo.no_cache` and bare `ZoneInfo` aliases, and flags `.format()` /
+  `.format_map()` on non-constant strings.
+- OMNI-384 (L110): `sis/staged_exam.py` `judge` now checks `memorised.refusal`
+  upfront before `gauntlet.validate`, refusing cleanly without writing a
+  spurious `rolled_back` harness row.
+- OMNI-383 (L109): `sis/memorised.py` allowlists prose Unicode punctuation in
+  docstrings, counts space-separated fixed-width ASCII token tables (16+
+  consecutive equal-length tokens), and stops duplicating `standing()` text in
+  `refusal()` on non-date episode names.
+- OMNI-382 (M75): `infra/aws/site.tf` now permits `s3:ListBucket` on
+  `series/*` alongside `runs/*`, and `scripts/export_site_data.py` treats a
+  missing `series/episodic_scored.jsonl` (`NoSuchKey`/`404`) as an empty scored
+  series instead of aborting GitHub Pages deploys.
+- OMNI-381 (M74): `_workbench_complete` now counts `_WORKBENCH_CLOSED` bytes on
+  Turn 0 as well as later turns, `workbench.tool_result_text` bounds
+  JSON-encoded output bytes to `limit`, and `workbench.may_run_code` budgets
+  both tool-result framing and `_WORKBENCH_CLOSED` so a permitted code turn
+  still fits its final answer.
+- OMNI-380 (M73): `sis.parallel.stands_for` now prefers judged failures over
+  `not_proposed` proposer errors so a transient proposer error cannot close an
+  open model-error retrain, and `RetrainBrake.started` re-queues unproposed
+  first-cycle `"error"` work instead of dropping the firing as idle.
+- OMNI-379 (M72): a surviving detached `CEO` actor now reconciles newer
+  disk-persisted brake state from offline commands (`CEO.sync_from_disk` in
+  `org.bootstrap`, `org.run_cycle`, and `sis.admin`), firing the breaker alarm
+  if settling an orphaned offline reservation newly opens the breaker, and
+  `sis.text_signals.run` exits early before reserving when no approved source
+  has a registered adapter (and clamps reservations with `affordable()`).
+- OMNI-378 (M71): `scripts/aws_scheduled_run.py` now syncs
+  `runtime/contract_staging/` to S3 with `--delete` so settled/dropped staged
+  columns are not resurrected on the next ephemeral box, and
+  `sis.adoption.settle_staged` matches staged digests across sibling contracts
+  sharing a fixture home.
+- OMNI-377 (M70): `sis.error_series.score_trace` now loads and merges approved
+  discovered and text sensor traces (`adopted_traces`) through the sensor door
+  alongside `eia.jsonl`, and `scripts/aws_scheduled_run.py` syncs them from S3
+  before `scripts/capture_sensor.py` scores live predictors.
+- OMNI-376 (M69): `scripts/score_capture.py --predictor` and `sis/viewer.py` now
+  support stochastic contracts (`ca_price_wholesale_dist`) and pass
+  `error_series.samples(contract)` to the sandboxed predictor.
+- OMNI-375 (M68): `specs/ca_price_wholesale_dist/oracle.py`'s
+  `persistence_samples` now derives up to 52 trailing weekly changes directly
+  from `state["readings"]` instead of hardcoding 2018–2019 `TRAINING_CHANGES`,
+  `tests/test_ca_price_wholesale_dist.py` drops rotation-breaking equality pins,
+  and `scripts/aws_scheduled_run.py --redraft` validates rotatable private
+  fixtures locally before launching EC2.
+- OMNI-374 (M67): `sis/research.py` now opens its researcher LLM client with
+  `record_prompt=False`, matching `sis/text_signals.py`, so raw third-party web
+  pages from `fetch_page` are never persisted to `llm_calls.jsonl` or S3.
+- OMNI-373 (H25): `CEO.reserve` and `CEO.reserve_slots` now settle an orphaned
+  reservation before checking the breaker and hard cap, and `CEO.reserve`
+  returns `bool` so a single-slot cycle on a surviving detached `CEO` halts,
+  persists the settled state, and files/pages the breaker alarm before any LLM
+  spend if settling the dead cycle tripped a brake.
+- OMNI-372 (H24): `DevOps.observe_merge` now frees its own deploy-slot hold on
+  its `"already live"` return path (without touching another PR's hold),
+  `loop.serve` clears stale holds on already-live PRs instead of deadlocking,
+  and `org.decision_result` ignores repeat `"already live"` observations so
+  lagging VCS PR listings never write duplicate merge rows.
 - OMNI-370 (L107): a failed model call no longer throws away the text flags already
   paid for. Each source's flags are written and its documents marked read before
   the next source, also when a call is lost or refused, or the run hits its time

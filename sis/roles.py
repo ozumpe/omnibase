@@ -243,19 +243,40 @@ class CEO(Role):
         # A detached CEO that already exists (get_if_exists) keeps its live state;
         # this path runs on first bootstrap or after a cluster/actor restart.
         if state:
-            self._spent = float(state.get("spent_usd", 0.0))
-            # float(): pre-OMNI-24 snapshots stored an int, which still loads.
-            self._consecutive_failures = float(state.get("consecutive_failures", 0))
-            self._accepted = int(state.get("accepted", 0))
-            self._tripped = bool(state.get("tripped", False))
-            self._trip_reason = state.get("trip_reason")
-            self._paused = state.get("paused")
-            self._version = int(state.get("version", 0))
-            self._lineage = str(state.get("lineage") or self._lineage)
-            reserved = float(state.get("reserved_usd", 0.0))
-            if reserved or state.get("unsettled"):
-                self._held = {"saved": reserved}
-            self._settle_unknown_outcome()
+            self._apply_state(state)
+
+    def _apply_state(self, state: Mapping[str, Any]) -> None:
+        """Hydrate brake/spend counters from a saved snapshot and settle any hold."""
+        self._spent = float(state.get("spent_usd", 0.0))
+        # float(): pre-OMNI-24 snapshots stored an int, which still loads.
+        self._consecutive_failures = float(state.get("consecutive_failures", 0))
+        self._accepted = int(state.get("accepted", 0))
+        self._tripped = bool(state.get("tripped", False))
+        self._trip_reason = state.get("trip_reason")
+        self._paused = state.get("paused")
+        self._version = int(state.get("version", 0))
+        self._lineage = str(state.get("lineage") or self._lineage)
+        reserved = float(state.get("reserved_usd", 0.0))
+        self._held = {"saved": reserved} if (reserved or state.get("unsettled")) else {}
+        self._settle_unknown_outcome()
+
+    def sync_from_disk(self, saved: Mapping[str, Any] | None) -> bool:
+        """Advance a surviving detached CEO when disk state is newer (OMNI-379).
+
+        Offline commands (``sis.research``, ``sis.text_signals``, ``sis.admin``)
+        update ``ceo`` state directly in the episodic store. When a detached CEO
+        outlives them on a persistent Ray cluster, adopt the newer snapshot if it
+        shares this lineage and no cycle is currently in flight.
+        """
+        if not isinstance(saved, Mapping) or self._held:
+            return False
+        if saved.get("lineage") != self._lineage:
+            return False
+        new = saved.get("version")
+        if not (type(new) is int and new > self._version):
+            return False
+        self._apply_state(saved)
+        return True
 
     @property
     def _reserved(self) -> float:
@@ -308,15 +329,20 @@ class CEO(Role):
                                      spent=self._spent, budget=self._budget))
         return True
 
-    def reserve(self, estimate_usd: float) -> None:
+    def reserve(self, estimate_usd: float) -> bool:
         """Reserve what an approved cycle may spend, before it spends anything
         (OMNI-157, H12). The driver persists the state with the reservation in
         it before the cycle goes on, so a restart that finds no outcome counts
         the reservation as spent rather than forgetting the cycle. One still
-        outstanding is a cycle that never reported: it is settled first."""
+        outstanding is a cycle that never reported: it is settled first. False
+        without reserving when the breaker is open (including from settling
+        that dead cycle) or when the estimate does not fit the cap (OMNI-373)."""
         self._settle_unknown_outcome()
+        if not self.approve_budget(estimate_usd):
+            return False
         self._held = {"cycle": float(estimate_usd)}
         self._version += 1
+        return True
 
     def reserve_slots(self, slots: Mapping[str, float]) -> bool:
         """Reserve every entry of *slots* for one step, or none of them (OMNI-351).
@@ -328,10 +354,8 @@ class CEO(Role):
         reported, or when the sum does not fit the cap.
         """
         total = math.fsum(slots.values())
-        if not self.approve_budget(total):
-            return False
         self._settle_unknown_outcome()
-        if self._tripped:
+        if not self.approve_budget(total):
             return False
         self._held = {name: float(usd) for name, usd in slots.items()}
         self._version += 1
@@ -852,8 +876,10 @@ class SWE(Role):
         with contextlib.suppress(Exception):
             ray.get(self._sm.record.remote("outcome", story_id, passed=False, reason=reason))
         # The step's own tally, the review's cost included (OMNI-131): a step
-        # that asked for no proposal is not charged an earlier one's.
-        return {"passed": False, **verdict_mod.carried(reason, "error"), "pr_id": None,
+        # that asked for no proposal is not charged an earlier one's. Preserve
+        # pr_id if open_pr already succeeded before a later error (OMNI-387).
+        return {"passed": False, **verdict_mod.carried(reason, "error"),
+                "pr_id": paid.get("pr_id"),
                 "cost_usd": float(paid.get("cost", 0.0)),
                 "candidate_sha": paid.get("candidate_sha"),
                 "contract": paid["contract"], "model": paid.get("model")}
@@ -1262,14 +1288,19 @@ class SWE(Role):
             head, spec.target_path,
             feature_mod.pr_body(spec.name, feature, finished_because, building=building,
                                 review=review_mod.pr_section(verdict, rounds))))
-        ray.get(self._ws.transition.remote(
-            story_id, IssueStatus.READY_FOR_REVIEW, f"Feature PR {pr.id} ready"))
+        # Record the opened PR and clear active feature state immediately so a
+        # transient Jira transition error cannot strand pr_id or restore the
+        # finished feature in SelfModel (OMNI-387).
+        paid["pr_id"] = str(pr.id)
+        paid["feature"] = None
         # The canary needs this PR's contract later (oracle, entry point,
         # margin, route) and has only the PR id to go on by then.
         ray.get(self._sm.set_pr_contract.remote(pr.id, spec.name))
         # The next feature starts from a new plan, and so a new story.
         ray.get(self._sm.set_feature.remote(spec.name, None))
         ray.get(self._sm.set_plan.remote(spec.name, None))
+        ray.get(self._ws.transition.remote(
+            story_id, IssueStatus.READY_FOR_REVIEW, f"Feature PR {pr.id} ready"))
         first, last = feature["steps"][0], feature["steps"][-1]
         authored_models, model_unknown = feature_mod.step_models(feature)
         reported_model = authored_models[-1] if authored_models else model
@@ -1358,6 +1389,8 @@ class QA(Role):
         ok = bool(pr.artifact) and issue.status == IssueStatus.READY_FOR_REVIEW
         reason: str | None = None
         judged: verdict_mod.Verdict | None = None
+        qa_seed: int | None = None
+        qa_worst_miss: float | None = None
         if ok:
             # Re-run the gauntlet: the candidate executes ONLY inside its sandbox.
             # Benchmark against the same merged baseline the SWE used (the target
@@ -1376,12 +1409,17 @@ class QA(Role):
             ok = report.passed
             reason = report.reason
             judged = verdict_mod.of_result(report)
+            qa_seed = report.seed
+            qa_worst_miss = report.worst_miss
         if ok:
             ray.get(self._ws.transition.remote(story_id, IssueStatus.DONE, "QA verified"))
         else:
             ray.get(self._ws.transition.remote(story_id, IssueStatus.TBD, "QA found discrepancy"))
         ray.get(self._sm.record.remote("outcome", story_id, passed=ok, by="QA"))
-        return ok, reason, judged.to_dict() if judged else None
+        meta: dict[str, Any] | None = None
+        if judged is not None:
+            meta = {**judged.to_dict(), "gauntlet_seed": qa_seed, "worst_miss": qa_worst_miss}
+        return ok, reason, meta
 
 
 def qa_incumbent(retrain: bool, baseline_source: str | None) -> str | None:
@@ -1580,6 +1618,12 @@ class DevOps(Role):
         ray.get(self._sm.set_slot.remote("green", version, slot))
         ray.get(self._sm.set_pending_pr.remote(pr_id, slot))
 
+    def _release_if_held(self, slot: str, pr_id: str, version: str) -> None:
+        """Free *slot* only if it is currently held for *pr_id* or *version* (OMNI-372)."""
+        held = ray.get(self._sm.deployment.remote(slot))
+        if held["pending_pr"] == pr_id or held["slots"]["green"] == version:
+            self._hold(slot, None, None)
+
     def _merged_target_source(self, path: str) -> str:
         """*path* as merged on the base branch, ``""`` when nothing is."""
         return str(ray.get(self._ws.live_target_source.remote(path)))
@@ -1769,6 +1813,7 @@ class DevOps(Role):
             spec = self._contract_for_live_pr(pr_id)
             cloud = self._cloud_for(spec)
             if cloud.live_version() == version:
+                self._release_if_held(slot, pr_id, version)
                 return {"pr": pr_id, "version": version, "merged": True,
                         "promoted": False, "reason": "already live"}
             # What a human merged, not what was canaried, if the PR changed
@@ -1793,6 +1838,7 @@ class DevOps(Role):
                       file=sys.stderr, flush=True)
         else:
             if ray.get(self._ws.live_version.remote(slot)) == version:
+                self._release_if_held(slot, pr_id, version)
                 return {"pr": pr_id, "version": version, "merged": True,
                         "promoted": False, "reason": "already live",
                         **({"fallback": fallback} if fallback else {})}

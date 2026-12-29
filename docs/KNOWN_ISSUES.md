@@ -85,6 +85,12 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-388] **L114** — `QA.review` discarded its re-run `gauntlet.validate` `seed` and `worst_miss`, leaving SWE's passing `gauntlet_seed` on `qa_rejected` and QA `inconclusive` episodic events; `QA.review` now carries `gauntlet_seed` and `worst_miss` on its verdict dict and `org.run_cycle` records them on QA rejections/inconclusives
+- [OMNI-387] **L113** — a transient Jira `transition` error right after `open_pr` in `SWE._finish_feature` dropped `pr_id` and restored the finished feature in `SelfModel`; `pr_id` and `SelfModel` updates are now recorded immediately after `open_pr` before `transition`
+- [OMNI-386] **L112** — `site/supply.js` `drawBalance` rendered `–` for Year-over-Year deltas whenever `stock_change` or `adjustment` flipped sign vs. 12 months earlier; `sides()` now tags items with stable keys and `drawBalance` compares against the signed opposite-side entry on sign flips
+- [OMNI-385] **L111** — `sis/review.py` `rule_findings` falsely flagged local variables shadowing safe module names (`copy`, `time`) while missing `ZoneInfo.no_cache`, aliased `ZoneInfo`, and variable-split `.format` dunders; it now tracks local scope shadowing, validates `ZoneInfo.no_cache` and bare `ZoneInfo` aliases, and flags non-constant `.format()`/`.format_map()` strings
+- [OMNI-384] **L110** — `sis/staged_exam.py` `judge` skipped `memorised.refusal` upfront, writing a spurious `rolled_back` (`reject_gate="harness"`) episodic row under `proposer.memorised_weeks=refuse`; it now checks `memorised.refusal` before `gauntlet.validate` and raises `FixtureRefused`
+- [OMNI-383] **L109** — `sis/memorised.py` counted ordinary prose Unicode punctuation (`—`, `±`, `≤`) in docstrings as embedded numbers, scored `0` on space-separated 4-char ASCII tables, and duplicated `standing()` text on `_after` `ValueError`; prose punctuation is now allowlisted, runs of 16+ fixed-width tokens are counted, and `refusal()` no longer repeats the error
 - [OMNI-370] **L107** — one failed model call in `sis/text_signals.py` threw away every flag read so far and marked no document read, so the next run paid for them all again; each source is now written and marked read before the next, also when a call fails or the run is stopped, and a failure ends its own source only
 - [OMNI-369] **L106** — the scout never scored direction, because no caller gave it the target's own moves, so a series that moved the wrong way ranked as high as one that explains the price, and each wrong try costs a held-out judgement; `sis.scout` now reads the target's move over the week forecast from its captured trace, and reports why when it cannot
 - [OMNI-371] **L108** — the text-signal step refused `ca_price_wholesale_dist`, the contract the weekly run names, and the scout ranked no text flags for it, because the schema was looked up by contract name alone; both now find the schema of the contract whose fixture it is judged on
@@ -163,6 +169,17 @@ None open.
 
 ## Resolved
 
+- [OMNI-382] **M75 — `scripts/export_site_data.py` crashed with `403 AccessDenied` in `pages.yml` when `series/episodic_scored.jsonl` did not exist yet because `infra/aws/site.tf` only allowed `s3:ListBucket` on `runs/*`; `site.tf` now includes `"series/*"` and `fetch()` treats `NoSuchKey`/`404` on `SERIES_KEY` as an empty series**
+- [OMNI-381] **M74 — `_workbench_complete` skipped adding `_WORKBENCH_CLOSED` to `size` on Turn 0 (`turns == 0`), and `workbench.may_run_code` under-bounded JSON/UTF-8 tool-result framing + `_WORKBENCH_CLOSED`; Turn 0 now counts `_WORKBENCH_CLOSED`, `tool_result_text` bounds JSON-encoded bytes to `limit`, and `may_run_code` budgets `2 * _RESULT_OVERHEAD`**
+- [OMNI-380] **M73 — `parallel.stands_for` picked a trailing `not_proposed` proposer error over an earlier `rolled_back` judgement (prematurely closing/dropping model-error retrains), and `RetrainBrake.started` dropped unproposed first-cycle single-slot errors; `stands_for` now prefers judged failures and `RetrainBrake.started` re-queues unproposed first-cycle `"error"` work**
+- [OMNI-379] **M72 — offline `sis.research`/`sis.text_signals` spend split-brained against a surviving detached `CEO` actor, and `text_signals.run` refused when `< $0.50` remained even with zero text adapters; `CEO.sync_from_disk` reconciles newer disk state across `bootstrap`, `run_cycle`, and `sis.admin`, and `text_signals.run` returns early without adapters and clamps remaining budget via `affordable()`**
+- [OMNI-378] **M71 — `scripts/aws_scheduled_run.py` synced `runtime/contract_staging/` to S3 without `--delete`, resurrecting dropped staged columns on the next ephemeral box, and `adoption.settle_staged` filtered only by its own contract name; staging write-back now uses `--delete` and `settle_staged` / `staged_verdict` match across sibling contracts sharing a fixture home**
+- [OMNI-377] **M70 — live capture scoring (`error_series.score_trace` and `aws_scheduled_run.py`) read `eia.jsonl` alone, omitting adopted discovered/text sensor columns; `score_trace` now merges approved discovered/text traces through the sensor door (`adopted_traces`) and `aws_scheduled_run.py` syncs them before `capture_sensor.py` scores**
+- [OMNI-376] **M69 — `scripts/score_capture.py --predictor` omitted `samples` (causing `TypeError` rows on `ca_price_wholesale_dist`) and `sis/viewer.py` omitted `ca_price_wholesale_dist` and `samples`; both now resolve all forecasters and thread `error_series.samples(contract)`**
+- [OMNI-375] **M68 — `specs/ca_price_wholesale_dist/oracle.py` hardcoded 2018–2019 `TRAINING_CHANGES` and `tests/test_ca_price_wholesale_dist.py` pinned `354` / `0.121` / `TRAINING_CHANGES`, breaking on the first `ca_price_wholesale` rotation, and `aws_scheduled_run.py --redraft ca_price_wholesale_dist` booted EC2 before failing; `persistence_samples` now uses up to 52 trailing weekly changes from `state["readings"]` (Option B), tests survive rotation, and `--redraft` validates against `ROTATABLE_FIXTURES` locally**
+- [OMNI-374] **M67 — `sis/research.py` left `record_prompt=True` on its researcher LLM client, persisting raw unapproved third-party web pages from `fetch_page` into `runtime/llm_calls.jsonl` and S3; it now passes `record_prompt=False` like `sis/text_signals.py`**
+- [OMNI-373] **H25 — `CEO.reserve` on a surviving detached `CEO` did not stop when settling an orphaned reservation tripped the circuit breaker, letting a single-slot cycle spend LLM budget and open/merge a PR while suppressing the breaker alarm; `CEO.reserve` and `CEO.reserve_slots` now settle first and refuse when tripped or over budget, and `org.run_cycle` persists the settled state and fires `_breaker_alarm` before any spend**
+- [OMNI-372] **H24 — `DevOps.observe_merge`'s `"already live"` early return left `SelfModel`'s deploy slot held after `adopt_open_pr` saw a lagging PR list, deadlocking `loop.serve` and duplicating merge decisions; `"already live"` now releases only its own hold, `loop.serve` clears stale merged holds, and `org.decision_result` ignores repeat `"already live"` observations**
 - [OMNI-344] **H23 — the backtest gate passed its script to Python as one argument, which Linux caps at 128 KiB; `ca_price_wholesale_dist`'s (354 weeks, 32 seeds each) is 218 KB, so every candidate ended as a harness fault after its proposal was paid for; a harness script now goes in on standard input**
 - [OMNI-334] **H22 — the stochastic backtest sampled every episode with the run's same seeds, so a model drawing from its seed alone showed identical noise on every question and an exact model failed calibration on some runs; each episode now gets its own seeds (`backtest.episode_seeds`).**
 - [OMNI-335] **H21 — `scoring.calibration` now centers each central-interval check and its binomial band on `attainable_coverage(samples, level)` for finite discrete PIT rank grids (threaded from `backtest._stochastic_script` via `samples=len(seeds)`), and `check_stochastic` refuses both degenerate extremes (`attainable_coverage` 0 or 1)**
@@ -507,3 +524,20 @@ None open.
 [OMNI-369]: https://olafzumpe.atlassian.net/browse/OMNI-369
 [OMNI-370]: https://olafzumpe.atlassian.net/browse/OMNI-370
 [OMNI-371]: https://olafzumpe.atlassian.net/browse/OMNI-371
+[OMNI-372]: https://olafzumpe.atlassian.net/browse/OMNI-372
+[OMNI-373]: https://olafzumpe.atlassian.net/browse/OMNI-373
+[OMNI-374]: https://olafzumpe.atlassian.net/browse/OMNI-374
+[OMNI-375]: https://olafzumpe.atlassian.net/browse/OMNI-375
+[OMNI-376]: https://olafzumpe.atlassian.net/browse/OMNI-376
+[OMNI-377]: https://olafzumpe.atlassian.net/browse/OMNI-377
+[OMNI-378]: https://olafzumpe.atlassian.net/browse/OMNI-378
+[OMNI-379]: https://olafzumpe.atlassian.net/browse/OMNI-379
+[OMNI-380]: https://olafzumpe.atlassian.net/browse/OMNI-380
+[OMNI-381]: https://olafzumpe.atlassian.net/browse/OMNI-381
+[OMNI-382]: https://olafzumpe.atlassian.net/browse/OMNI-382
+[OMNI-383]: https://olafzumpe.atlassian.net/browse/OMNI-383
+[OMNI-384]: https://olafzumpe.atlassian.net/browse/OMNI-384
+[OMNI-385]: https://olafzumpe.atlassian.net/browse/OMNI-385
+[OMNI-386]: https://olafzumpe.atlassian.net/browse/OMNI-386
+[OMNI-387]: https://olafzumpe.atlassian.net/browse/OMNI-387
+[OMNI-388]: https://olafzumpe.atlassian.net/browse/OMNI-388

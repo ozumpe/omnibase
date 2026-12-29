@@ -559,3 +559,102 @@ def test_devops_adopts_another_contracts_pr_on_a_surviving_cluster(
     vcs.simulate_human_merge(pr_b.id)
     merged = devops.observe_merge(pr_b.id)
     assert merged["merged"] is True and merged["promoted"] is True
+
+
+# --- OMNI-372 (H24): lagging open_prs() must not wedge an already-live slot --
+
+
+def test_already_live_observation_writes_no_duplicate_decision(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    seen = {"adopted": True, "pr": "13", "merged": True, "promoted": False,
+            "reason": "already live", "open": ["13"], "contract": "sort"}
+    assert org.decision_result(seen) is None
+    assert org.decision_result(seen, merged_by="agent") is None
+    hold, line = _decide(monkeypatch, tmp_path, seen)
+    assert hold is False
+    assert line is not None and "already live" in line
+    assert _store(tmp_path).events() == []
+
+
+def test_observe_merge_already_live_releases_only_its_own_hold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sis import roles
+    from sis.adapters import InMemoryCloud, InMemoryTelemetry, InMemoryVersionControl
+
+    def _remote_proxy(obj: Any) -> Any:
+        class _Proxy:
+            def __getattr__(self, name: str) -> Any:
+                return types.SimpleNamespace(remote=getattr(obj, name))
+        return _Proxy()
+
+    sm = SelfModel.__ray_actor_class__()  # type: ignore[attr-defined]
+    tel = InMemoryTelemetry()
+    vcs = InMemoryVersionControl(tel, default_base="develop")
+    cloud = InMemoryCloud(tel)
+    lagging_open: list[PullRequest] = []
+
+    class _WS:
+        def open_prs(self) -> list[Any]:
+            return list(lagging_open)
+
+        def get_pr(self, pr_id: str, path: str | None = None) -> Any:
+            return vcs.get_pr(pr_id, path=path)
+
+        def emit(self, event: str, **fields: Any) -> None:
+            tel.emit(event, **fields)
+
+        def promote(self, version: str, contract: str = "") -> Any:
+            return cloud.promote(version)
+
+        def live_version(self, contract: str = "") -> str | None:
+            return cloud.live_version()
+
+        def rollback(self, version: str, contract: str = "") -> None:
+            cloud.rollback(version)
+
+        def reads_base_branch(self) -> bool:
+            return False
+
+        def live_target_source(self, path: str) -> str:
+            return ""
+
+    vcs.create_branch("feature/story-1", base="develop")
+    pr_1 = vcs.open_pr("feature/story-1", "Optimise sort: 1 step (OMNI-1)",
+                       artifact="def f(): return 1\n", path="runtime/target.py")
+    sm.set_pr_contract(pr_1.id, "sort")
+    sm.set_slot("green", f"feature/story-1@{pr_1.id}", "sort")
+    sm.set_pending_pr(pr_1.id, "sort")
+
+    devops = object.__new__(roles.DevOps.__ray_actor_class__)  # type: ignore[attr-defined]
+    devops.name, devops.role = "DevOps", "DevOps"
+    devops._ws = _remote_proxy(_WS())
+    devops._sm = _remote_proxy(sm)
+    devops._serve_clouds = {}
+    devops._pr_backend = {}
+    monkeypatch.setattr(roles.ray, "get", lambda ref: ref)
+
+    # PR-1 merges and promotes; slot is now free.
+    vcs.simulate_human_merge(pr_1.id)
+    assert devops.observe_merge(pr_1.id)["promoted"] is True
+    assert sm.deployment("sort")["pending_pr"] is None
+
+    # Simulate GitHub's open_prs() index lagging behind the merge by one tick.
+    lagging_open.append(PullRequest(id=pr_1.id, branch=pr_1.branch, title=pr_1.title))
+    adopted = devops.adopt_open_pr("sort", per_contract=True)
+    assert adopted is not None and adopted["merged"] is True
+    assert adopted["promoted"] is False and adopted["reason"] == "already live"
+    assert sm.deployment("sort")["pending_pr"] is None
+    assert sm.deployment("sort")["slots"]["green"] is None
+
+    # Calling observe_merge on an old already-live PR must not clear a newer PR's hold.
+    vcs.create_branch("feature/story-2", base="develop")
+    pr_2 = vcs.open_pr("feature/story-2", "Optimise sort: 1 step (OMNI-2)",
+                       artifact="def f(): return 2\n", path="runtime/target.py")
+    sm.set_pr_contract(pr_2.id, "sort")
+    sm.set_slot("green", f"feature/story-2@{pr_2.id}", "sort")
+    sm.set_pending_pr(pr_2.id, "sort")
+    again = devops.observe_merge(pr_1.id)
+    assert again["reason"] == "already live"
+    assert sm.deployment("sort")["pending_pr"] == pr_2.id

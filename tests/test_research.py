@@ -855,3 +855,21 @@ def test_sigterm_runs_finally() -> None:
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
     assert ran == [True]
+
+
+def test_research_run_disables_prompt_recording_on_default_client(
+    box: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-374 (M67): fetched third-party pages must never be persisted to llm_calls.jsonl.
+    calls: list[dict[str, Any]] = []
+
+    def fake_get_client(**kw: Any) -> Any:
+        calls.append(kw)
+        return _Fake(_call("web_search", {"query": "PADD 5 refinery utilisation weekly"}, "s1"),
+                     _answer({"candidates": []}))
+
+    monkeypatch.setattr(llm, "get_llm_client", fake_get_client)
+    research.run(CONTRACT, web=_web(), tracker=InMemoryProposalTracker(),
+                 worklist=box["worklist"], researched=box["researched"], project="TES",
+                 limits=_limits(), store=box["store"])
+    assert calls == [{"role": "researcher", "record_prompt": False}]

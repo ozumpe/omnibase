@@ -92,6 +92,9 @@ LLM_KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY",
 # holds them: sis.contract's index paths, written out (the driver imports no
 # engine code); a test holds the two equal.
 PRIVATE_SPEC = {"ca_price_wholesale_dist": "ca_price_wholesale"}
+# Private fixtures that scripts/redraft_fixture.py can rotate and sign (OMNI-375).
+# Written out as above; a test holds this equal to build_fixture.FIXTURES' private entries.
+ROTATABLE_FIXTURES = ("ca_price_wholesale",)
 # What starts a cycle on the box (main.py --loop-trigger). model-error watches
 # a merged model's scored errors (OMNI-242); repeat builds one that has
 # nothing merged yet, such as a new contract's first build.
@@ -593,6 +596,15 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
   }}
   capture_ran=0
 {sides}{fetch_sides}  fetch_series
+  # Fetch any approved discovered/text traces before capture_sensor.py scores
+  # live predictors (OMNI-377); missing prefixes are fine and never block EIA.
+  for _pair in "runtime/sensor_traces/discovered:discovery/traces/discovered" \
+               "runtime/sensor_traces/text:discovery/traces/text"; do
+    _local=${{_pair%%:*}} _prefix=${{_pair#*:}}
+    mkdir -p "$_local"
+    aws s3 sync "s3://$ARTIFACTS_BUCKET/$_prefix/" "$_local/" \\
+      --only-show-errors >/dev/null 2>&1 || true
+  done
   # What the bucket's series held is earlier runs' rows (OMNI-251).
   poetry run python -m sis.artifact_sync mark {SERIES_PATH.rsplit("/", 1)[-1]} >/dev/null 2>&1 \\
     || echo "[scheduled] scored series: its fetched rows are not marked as earlier runs'" \\
@@ -666,8 +678,11 @@ $(tr '\\n' ' ' < "$err" | tail -c 300); skipped" | tee -a "$log"
       return 0
     fi
 """ for local, prefix in DISCOVERY_DIRS)
-    keep = "".join(f"""  if ! aws s3 sync {local}/ "s3://$ARTIFACTS_BUCKET/{prefix}/" \\
-      --only-show-errors 2>"$err"; then
+    # discovery/staging is mirrored with --delete so a settled/dropped staged
+    # column is removed from S3 rather than resurrected on the next box (OMNI-378).
+    keep = "".join(f"""  mkdir -p {local}
+  if ! aws s3 sync {local}/ "s3://$ARTIFACTS_BUCKET/{prefix}/" \\
+      {"--delete " if prefix == "discovery/staging" else ""}--only-show-errors 2>"$err"; then
     discovery_page "could not write {prefix}/ back: $(tr '\\n' ' ' < "$err" | tail -c 300)"
   fi
 """ for local, prefix in DISCOVERY_DIRS)
@@ -1816,6 +1831,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                          f"minutes before --discovery-minutes {cfg.discovery_minutes}")
         if args.redraft is not None and not _CONTRACT.fullmatch(args.redraft):
             parser.error(f"--redraft {args.redraft!r} is not a fixture's name")
+        if args.redraft is not None and args.redraft not in ROTATABLE_FIXTURES:
+            hint = (f" (use --redraft {PRIVATE_SPEC[args.redraft]!r})"
+                    if args.redraft in PRIVATE_SPEC else "")
+            parser.error(
+                f"--redraft {args.redraft!r} is not a rotatable private fixture{hint}; "
+                f"known: {', '.join(ROTATABLE_FIXTURES)}")
         if args.redraft is not None and args.box != "ephemeral":
             parser.error("--redraft needs --box ephemeral: only a box that has never run a "
                          "loop is signed for")

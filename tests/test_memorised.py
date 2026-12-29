@@ -253,3 +253,33 @@ def test_the_cycle_asks_before_it_spends() -> None:
 
     source = inspect.getsource(org.run_cycle)
     assert source.index("memorised.refusal(") < source.index("reserved_usd(")
+
+
+def test_prose_unicode_is_not_counted_fixed_width_tables_are_and_refusal_does_not_repeat() -> None:
+    # OMNI-383 (L109):
+    # 1. Docstrings with prose em-dashes/math symbols do not trip embedded_numbers.
+    prose = '"""Model — uses ± tolerance ≤ threshold → steady state."""\n' + (
+        '"""' + ("— ± ≤ ≥ → ─ " * 20) + '"""\n'
+    ) + "def f(x):\n    return x\n"
+    assert memorised.embedded_numbers(prose) == 0
+
+    # 2. A space-separated table of 4-char ASCII tokens IS counted.
+    table = 'DATA = "' + " ".join(f"ab{chr(97 + i // 26)}{chr(97 + i % 26)}"
+                                  for i in range(80)) + '"\n'
+    assert memorised.embedded_numbers(table) >= 80
+
+    # 3. refusal() does not duplicate ValueError text when an episode name is not a date.
+    from sis.backtest import Backtest, BacktestSkill, Split
+    from sis.contract import FeatureContract
+
+    bad = FeatureContract(
+        name="bad_dates", spec_ref="S", entry="f", entry_module="runtime/target.py",
+        acceptance_tests="specs/sum_of_divisors/tests.py", public_api=("f",),
+        oracle_path="specs/ca_price_next_week/oracle.py",
+        skill=BacktestSkill(baseline="persistence", margin=0.1),
+        backtests=(Backtest(name="not-a-date", fixture="f", expect="e", split=Split.HOLDOUT),),
+    )
+    rule = memorised.Rule(model="m", refuse=True,
+                          cutoffs={"m": datetime.date(2025, 1, 1)}, min_weeks=1)
+    msg = memorised.refusal(bad, rule)
+    assert msg is not None and msg.count("not named for its week") == 1
