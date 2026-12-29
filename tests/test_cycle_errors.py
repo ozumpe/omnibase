@@ -368,3 +368,22 @@ def test_qa_rejection_and_inconclusive_record_qas_gauntlet_seed_and_worst_miss(
     assert res2["gauntlet_seed"] == 333 and res2["worst_miss"] == pytest.approx(0.31)
     assert store.events()[-1].gauntlet_seed == 333
     assert store.events()[-1].worst_miss == pytest.approx(0.31)
+
+
+def test_an_error_after_the_pr_opened_names_that_pr(
+    handles: dict[str, Any], store: episodic.JsonlEpisodicStore,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # OMNI-390 (L115): the SWE reported the PR (OMNI-387), and the cycle dropped it.
+    from sis import verdict
+
+    bodies: list[str] = []
+    monkeypatch.setattr(org, "page", lambda ws, store, severity, title, body: bodies.append(body))
+    failed = {**_PASSED, "passed": False, "pr_id": "42",
+              **verdict.carried("error: Jira 503 during transition", "error")}
+    res = org.run_cycle({**handles, "SWE": _swe(_returns(failed))}, "t", "b")
+    assert res["status"] == "error" and res["pr_id"] == "42"
+    assert store.events()[-1].pr_id == "42"
+    # Left open for a person (UNVERIFIED_PR_STATUSES), who is told which one.
+    assert "pr_closed" not in res
+    assert any("PR 42 was opened before the error" in body for body in bodies)

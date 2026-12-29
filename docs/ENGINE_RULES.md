@@ -478,7 +478,8 @@ touch the code a rule is about. History (what changed when) belongs in
     `embedded_data` gate, right after syntax, refuses a module judged on
     held-out history whose literals could hold more than
     `proposer.embedded_numbers_max` numbers (100; the largest stub has 41),
-    digits in strings and unbroken text included; one of more than 6 digits
+    digits in strings, unbroken text and runs of 16 or more short words of
+    similar length included (OMNI-392); one of more than 6 digits
     counts once per 6, and the prompt says so. It looks at the module only
     and never compares it with the fixture, which would say which numbers were
     right. A static count can be evaded, so (2) does not depend on it.

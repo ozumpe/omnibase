@@ -864,9 +864,10 @@ CA_PRICE_WHOLESALE, _WHOLESALE_PROBLEM = _promoted_wholesale()
 # The first stochastic contract (OMNI-316, Phase C, Olaf's design of
 # 2026-12-19): ca_price_wholesale's question and held-out weeks, answered with
 # seeded samples and scored by CRPS. The deterministic contract stays as the
-# control. Its skill baseline is persistence plus the training split's weekly
-# changes, so noise added to persistence does not beat it. The calibration band
-# is three standard errors, not two: 354 autocorrelated weeks move together.
+# control. Its skill baseline is persistence plus up to 52 trailing weekly changes
+# from the state shown, so noise added to persistence does not beat it. The
+# calibration band is three standard errors, not two: 354 autocorrelated weeks
+# move together.
 # Explained shock weeks (a spot jump, a US retail move, or a stocks drop)
 # weigh 3. Its holdout budget is its own (by contract name).
 

@@ -2266,3 +2266,44 @@ def test_discovery_staging_syncs_with_delete_and_trace_fetches_adopted_traces() 
             '      --delete --only-show-errors') in script
     assert ('aws s3 sync runtime/discovery/ "s3://$ARTIFACTS_BUCKET/discovery/state/" \\\n'
             '      --only-show-errors') in script
+
+
+def _approve(home: pathlib.Path, sources: str) -> None:
+    path = home / "omnibase" / sr.APPROVED_SOURCES
+    path.write_text(json.dumps({"sources": json.loads(sources)}))
+
+
+def test_a_week_is_not_scored_without_an_approved_sources_traces(tmp_path: pathlib.Path) -> None:
+    # OMNI-391 (L116): the failed fetch was silent and the week was scored anyway.
+    from sis.paths import PROJECT_ROOT
+    from sis.sensor_sources import APPROVED_SOURCES
+
+    assert PROJECT_ROOT / sr.APPROVED_SOURCES == APPROVED_SOURCES
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    trace = _seed(tmp_path)
+    _approve(home, '[{"id": "x"}]')
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_SYNC_DENIED": "discovery/traces/text"})
+    assert code == 0, log
+    assert "could not fetch discovery/traces/text/" in log and "AccessDenied" in log
+    assert "capture_sensor.py --contract roman --no-score" in calls
+    assert "score_capture.py" not in calls
+    # EIA's own capture still ran and was kept.
+    assert trace.read_bytes().count(b"\n") == 4
+
+
+@pytest.mark.parametrize("sources, denied", [
+    ('[{"id": "x"}]', ""),                   # fetched; nothing under the prefix yet
+    ("[]", "discovery/traces"),              # no approved source: nothing to fetch
+], ids=["empty-prefix", "none-approved"])
+def test_a_week_is_scored_when_no_approved_trace_is_missing(
+        tmp_path: pathlib.Path, sources: str, denied: str) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    _approve(home, sources)
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_SYNC_DENIED": denied})
+    assert code == 0, log
+    assert "--no-score" not in calls and "score_capture.py" in calls
+    assert "could not fetch discovery" not in log
+    assert ("discovery/traces/discovered/" in calls) is (sources != "[]")

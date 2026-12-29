@@ -70,9 +70,22 @@ def _in_number(value: complex) -> int:
 # without encoding tables (OMNI-383). Arbitrary non-ASCII characters (CJK, PUA,
 # control chars, etc.) still count as 1 embedded number each.
 _PROSE_UNICODE = frozenset("—–‘’“”…±≤≥×÷·•°→←≈≠−─│")
-# Consecutive equal-length tokens (len >= 2) that indicate a fixed-width table
-# encoded as space-separated short ASCII words (OMNI-383).
-_FIXED_WIDTH_RUN = 16
+# This many words in a row whose lengths differ by at most _WIDTH_SPREAD are a
+# table of short codes, not prose (OMNI-383, OMNI-392). A word of one character
+# is skipped: it neither counts nor ends a run.
+_TABLE_RUN = 16
+_WIDTH_SPREAD = 2
+
+
+def _in_table(words: Sequence[str]) -> int:
+    """How many of *words* stand in a run that reads as a table of codes. Pure."""
+    lengths = [len(word) for word in words if len(word) >= 2]
+    table: set[int] = set()
+    for start in range(len(lengths) - _TABLE_RUN + 1):
+        window = lengths[start:start + _TABLE_RUN]
+        if max(window) - min(window) <= _WIDTH_SPREAD:
+            table.update(range(start, start + _TABLE_RUN))
+    return len(table)
 
 
 def _in_text(text: str) -> int:
@@ -84,21 +97,7 @@ def _in_text(text: str) -> int:
         odd = sum(not (" " <= char <= "~") and char not in _PROSE_UNICODE for char in word)
         packed = len(word) if len(word) > LONGEST_WORD else 0
         count += max(digits, odd, math.ceil(packed / CHARS_PER_NUMBER))
-    # Catch space-separated fixed-width ASCII tables (e.g. 100 4-letter codes).
-    run = 0
-    prev_len = 0
-    for word in words:
-        length = len(word)
-        if length >= 2 and length == prev_len:
-            run += 1
-        else:
-            if run >= _FIXED_WIDTH_RUN:
-                count += run
-            run = 1 if length >= 2 else 0
-            prev_len = length
-    if run >= _FIXED_WIDTH_RUN:
-        count += run
-    return count
+    return count + _in_table(words)
 
 
 def embedded_numbers(source: str) -> int:

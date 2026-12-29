@@ -299,7 +299,11 @@ def _is_dunder(name: str) -> bool:
 
 
 def _bound_targets(node: ast.AST, out: set[str]) -> None:
-    """Collect variable names assigned inside a scope (excluding nested scopes)."""
+    """Collect variable names assigned inside a scope (excluding nested scopes).
+
+    A comprehension's target is its own scope's, not the enclosing one's; a
+    ``:=`` inside it does bind outside (OMNI-389).
+    """
     if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef | ast.Lambda):
         if not isinstance(node, ast.Lambda):
             out.add(node.name)
@@ -309,7 +313,11 @@ def _bound_targets(node: ast.AST, out: set[str]) -> None:
     elif isinstance(node, ast.ExceptHandler) and node.name:
         out.add(node.name)
     for child in ast.iter_child_nodes(node):
-        _bound_targets(child, out)
+        if isinstance(child, ast.comprehension):
+            for part in (child.iter, *child.ifs):
+                _bound_targets(part, out)
+        else:
+            _bound_targets(child, out)
 
 
 def _local_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> frozenset[str]:
@@ -333,12 +341,36 @@ def _local_bindings(fn: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> 
     return frozenset(names - declared_outer)
 
 
+def _never_shadowed(tree: ast.AST) -> frozenset[str]:
+    """Names no local binding may excuse from the module checks (OMNI-389).
+
+    An import inside a function or a class binds a local name to the module, so
+    a second, harmless binding of that name says nothing about what it holds
+    where it is used. ``global`` makes a name the module's own again. Neither
+    is followed through the scopes: such a name is checked everywhere.
+    """
+    found: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Global):
+            found.update(node.names)
+        elif isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Import | ast.ImportFrom):
+                    found.update(alias.asname or alias.name.split(".")[0]
+                                 for alias in inner.names)
+    return frozenset(found)
+
+
 def _shadowed_nodes(tree: ast.AST) -> dict[int, frozenset[str]]:
-    """Map node id -> locally shadowed variable names in scope (OMNI-385)."""
+    """Map node id -> locally shadowed variable names in scope (OMNI-385).
+
+    Never a name :func:`_never_shadowed` holds.
+    """
     result: dict[int, frozenset[str]] = {}
+    never = _never_shadowed(tree)
 
     def walk(node: ast.AST, shadowed: frozenset[str]) -> None:
-        result[id(node)] = shadowed
+        result[id(node)] = shadowed - never
         if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
             # Decorators and defaults evaluate in the enclosing scope.
             for child in (*node.decorator_list, *node.args.defaults,

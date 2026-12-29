@@ -283,3 +283,16 @@ def test_prose_unicode_is_not_counted_fixed_width_tables_are_and_refusal_does_no
                           cutoffs={"m": datetime.date(2025, 1, 1)}, min_weeks=1)
     msg = memorised.refusal(bad, rule)
     assert msg is not None and msg.count("not named for its week") == 1
+
+
+def test_a_table_of_codes_of_mixed_widths_is_counted_and_prose_is_not() -> None:
+    # OMNI-392 (L117): one more letter on every second code used to hide the table.
+    codes = [f"ab{chr(97 + i // 26)}{chr(97 + i % 26)}" + "x" * (i % 3) for i in range(80)]
+    assert memorised.embedded_numbers(f'DATA = "{" ".join(codes)}"\n') == 80
+    # A lone character between the codes does not end the run.
+    spaced = " | ".join(codes)
+    assert memorised.embedded_numbers(f'DATA = "{spaced}"\n') == 80
+
+    doc = memorised.__doc__
+    assert doc is not None
+    assert memorised._in_table(doc.split()) == 0

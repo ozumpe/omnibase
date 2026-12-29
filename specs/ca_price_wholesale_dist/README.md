@@ -10,8 +10,8 @@ deterministic contract stays as the control.
 - **Answer:** `predict_next_week(state, seed)` returns one sample; the gauntlet
   draws 32, each held-out week with its own seeds (OMNI-334).
 - **Skill:** mean CRPS at least 10% below `persistence_samples` (the latest
-  price plus each of the training split's 56 weekly changes), so noise added
-  to persistence does not pass.
+  price plus each of up to 52 trailing weekly changes in the state the model is
+  shown), so noise added to persistence does not pass.
 - **Calibration:** coverage of the 50% and 90% intervals within three standard
   errors (z = 3): the weeks are autocorrelated.
 - **Shocks:** a held-out week that moved more than the training split's 90th

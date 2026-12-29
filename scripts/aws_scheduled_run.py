@@ -92,6 +92,8 @@ LLM_KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY",
 # holds them: sis.contract's index paths, written out (the driver imports no
 # engine code); a test holds the two equal.
 PRIVATE_SPEC = {"ca_price_wholesale_dist": "ca_price_wholesale"}
+# The sensor sources a human approved (sis.sensor_sources.APPROVED_SOURCES).
+APPROVED_SOURCES = "specs/sensor_sources.json"
 # Private fixtures that scripts/redraft_fixture.py can rotate and sign (OMNI-375).
 # Written out as above; a test holds this equal to build_fixture.FIXTURES' private entries.
 ROTATABLE_FIXTURES = ("ca_price_wholesale",)
@@ -448,7 +450,8 @@ def trace_lines(run_id: str, contract: str) -> str:
     never written back (this box's rows alone would replace the history), and
     any failure pages and leaves the bucket's copy as it was. The landing
     page's own contract (:data:`SITE_CONTRACT`) is scored too when the run is
-    for another, or its scoreboard would stand still (OMNI-348).
+    for another, or its scoreboard would stand still (OMNI-348). Nothing is
+    scored when an approved source's traces cannot be fetched (OMNI-391).
 
     The traces the capture fills beside it (:data:`SIDE_TRACES`: OMNI-328,
     OMNI-329) are kept in the same way, each seeded by the first run whose
@@ -462,7 +465,8 @@ def trace_lines(run_id: str, contract: str) -> str:
     fetch_sides = "".join(f"  fetch_{side.name}\n" for side in SIDE_TRACES)
     keep_sides = "".join(f"  keep_{side.name}\n" for side in SIDE_TRACES)
     also = "" if contract == SITE_CONTRACT else f"""
-  if ! poetry run python scripts/score_capture.py --contract {SITE_CONTRACT} 2>&1 \\
+  if [ "$score" = 1 ] \\
+      && ! poetry run python scripts/score_capture.py --contract {SITE_CONTRACT} 2>&1 \\
       | sed -u 's/^/[capture] /' | tee -a "$log"; then
     echo "[scheduled] scored series: {SITE_CONTRACT} was not scored; the landing page's" \\
       "scoreboard misses this week" | tee -a "$log"
@@ -497,7 +501,8 @@ seed it once from the canonical trace (docs/SENSOR_RUNBOOK.md)"
     fi
     before=$(wc -l < {TRACE_PATH})
     capture_ran=1
-    poetry run python scripts/capture_sensor.py --contract {contract} 2>&1 \\
+    [ "$score" = 1 ] || set -- --no-score
+    poetry run python scripts/capture_sensor.py --contract {contract} "$@" 2>&1 \\
       | sed -u 's/^/[capture] /' | tee -a "$log"
     code=${{PIPESTATUS[0]}}
     if ! poetry run python -c "{_READ_BACK}" >"$err" 2>&1; then
@@ -596,15 +601,28 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
   }}
   capture_ran=0
 {sides}{fetch_sides}  fetch_series
-  # Fetch any approved discovered/text traces before capture_sensor.py scores
-  # live predictors (OMNI-377); missing prefixes are fine and never block EIA.
-  for _pair in "runtime/sensor_traces/discovered:discovery/traces/discovered" \
-               "runtime/sensor_traces/text:discovery/traces/text"; do
-    _local=${{_pair%%:*}} _prefix=${{_pair#*:}}
-    mkdir -p "$_local"
-    aws s3 sync "s3://$ARTIFACTS_BUCKET/$_prefix/" "$_local/" \\
-      --only-show-errors >/dev/null 2>&1 || true
-  done
+  # An approved source's traces may hold a column the merged model reads
+  # (OMNI-377). One that cannot be fetched stops this run's scoring: a week
+  # scored without its column would be kept (OMNI-391). An empty prefix is no
+  # failure, and with no approved source there is nothing to fetch.
+  score=1
+  fetch_adopted() {{
+    local err="$HOME/.sis-adopted.err" prefix dir
+    [ -f {APPROVED_SOURCES} ] || return 0
+    [ "$(jq '.sources | length' {APPROVED_SOURCES} 2>/dev/null)" != 0 ] || return 0
+    for prefix in discovery/traces/discovered discovery/traces/text; do
+      dir="runtime/sensor_traces/${{prefix##*/}}"
+      mkdir -p "$dir"
+      if ! aws s3 sync "s3://$ARTIFACTS_BUCKET/$prefix/" "$dir/" \\
+          --only-show-errors >/dev/null 2>"$err"; then
+        score=0
+        series_failed "could not fetch $prefix/: \\
+$(tr '\\n' ' ' < "$err" | tail -c 300); nothing is scored this run, the next one catches up"
+        return 0
+      fi
+    done
+  }}
+  fetch_adopted
   # What the bucket's series held is earlier runs' rows (OMNI-251).
   poetry run python -m sis.artifact_sync mark {SERIES_PATH.rsplit("/", 1)[-1]} >/dev/null 2>&1 \\
     || echo "[scheduled] scored series: its fetched rows are not marked as earlier runs'" \\
