@@ -13,6 +13,22 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+## v0.13.0 — 2026-12-29
+
+Second Phase C release, cut before the 2026-12-31 AWS run, the first weekly one
+with `--discovery`. Sensor discovery now goes all the way: the run settles and
+stages columns (OMNI-349), a candidate can be judged on a staged column before
+`specs/` changes (OMNI-350), and the loop does so by itself (OMNI-367). A
+forecast is judged over all held-out weeks together (OMNI-216), with a gate
+against remembered values (OMNI-226) and a hash-chained sensor trace (OMNI-192).
+Several candidates can be proposed at once, off by default (OMNI-212). Each
+modelled actor is declared once and has its own deploy slot (OMNI-356, 357).
+Fixture re-drafts can be signed without a review by hand, off by default
+(OMNI-215). The landing page refreshes itself and shows stocks, supply and
+sensor lags (OMNI-348, 328, 329, 332). Also: the weekly review's fixes
+(OMNI-368..393). Two things need the base stack applied: signed re-drafts, and
+the box's right to delete a dropped column under `discovery/staging/`.
+
 - OMNI-367: the loop judges a staged sensor column by itself
   (`sis/staged_cycle.py`, FORBIDDEN). While a column waits for a verdict, a
   cycle on its contract proposes with the column in and judges it from staging:
