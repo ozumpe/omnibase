@@ -61,7 +61,7 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 | `policy.target_paths` | `runtime/target.py`, `runtime/sort_target.py`, `runtime/roman.py`, `runtime/scenarios.py`, `runtime/ca_price_persistence.py`, `runtime/ca_price_wholesale.py`, `runtime/ca_price_wholesale_dist.py` | `SIS_TARGET_PATHS` | forbidden | Repo-relative paths in the SOFT tier — the designated optimisation targets. Guardrail paths always win over this list. |
 | `policy.allow_strict_changes` | `false` | `SIS_ALLOW_STRICT_CHANGES` | forbidden | Let the loop propose changes to STRICT engine code (still requires human approval and a justification). |
 | `policy.feature_promotion` | `human` | `SIS_FEATURE_PROMOTION` | forbidden | Who merges a feature PR into develop: 'human' (a person, as always) or 'ai' (the loop merges a PR its own review approved and every gate verified). Never into main. Set only by the env var or the CLI flag. One of `human`, `ai`. Env or CLI only; the file keeps the default. |
-| `policy.sensor_adoption` | `human` | `SIS_SENSOR_ADOPTION` | forbidden | Who writes a staged sensor column into specs/: 'human' (a person promotes it) or 'auto_new_approved' (the loop promotes one new input column from an approved source, and removes it after a failed judgement). Set only by the env var or the CLI flag. One of `human`, `auto_new_approved`. Env or CLI only; the file keeps the default. |
+| `policy.sensor_adoption` | `human` | `SIS_SENSOR_ADOPTION` | forbidden | Who writes a staged sensor column into specs/: 'human' (a person promotes it) or 'auto_new_approved' (the loop promotes one new input column from an approved source, after a model passed on it from staging). Set only by the env var or the CLI flag. One of `human`, `auto_new_approved`. Env or CLI only; the file keeps the default. |
 
 ### episodic
 
@@ -80,7 +80,7 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 | `adapters.aws_secret_id` | unset | `SIS_AWS_SECRET_ID` | forbidden | Secrets Manager secret id (required when env=aws). |
 | `adapters.http_timeout_seconds` | `30.0` | `SIS_HTTP_TIMEOUT` | soft | Per-request timeout for real-adapter HTTP calls. Above 0. |
 | `adapters.notify_sns_topic_arn` | unset | `SIS_NOTIFY_SNS_TOPIC_ARN` | forbidden | SNS topic that pages the operator. Unset: pages are only recorded in memory, and a real-adapter run warns that nobody will be paged. |
-| `adapters.artifacts_bucket` | unset | `SIS_ARTIFACTS_BUCKET` | forbidden | S3 bucket that receives the episodic log, the operator audit and the console log under runs/<start time>/, while the loop runs and when it stops. Unset: nothing is synced and nothing fails; the box's user_data sets it. |
+| `adapters.artifacts_bucket` | unset | `SIS_ARTIFACTS_BUCKET` | forbidden | S3 bucket that receives the episodic log, the operator audit, the console log and every LLM prompt and answer under runs/<start time>/, while the loop runs and when it stops. Unset: nothing is synced and nothing fails; the box's user_data sets it. |
 | `adapters.gemini_base_url` | `https://generativelanguage.googleapis.com/v1beta` | `SIS_GEMINI_BASE_URL` | forbidden | Base URL of the 'gemini' LLM provider (the Gemini API). Its models still need a price row in sis/cost.py. |
 | `adapters.openai_base_url` | `https://api.openai.com/v1` | `SIS_OPENAI_BASE_URL` | forbidden | Base URL of the 'openai' LLM provider's Chat Completions API. Any server that speaks it may be named here (a local one too); its models still need a price row in sis/cost.py. |
 
@@ -93,6 +93,9 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 | `proposer.llm_model` | unset | `SIS_LLM_MODEL` | strict | Model id; unset uses the provider's default. |
 | `proposer.output_limit` | `16000` | `SIS_PROPOSER_OUTPUT_LIMIT` | strict | Output token limit of one proposal, thinking included. An answer cut off at it is not judged. Above 0. |
 | `proposer.retry_output_limit` | `32000` | `SIS_PROPOSER_RETRY_OUTPUT_LIMIT` | forbidden | Output limit of the one retry a proposal cut off at output_limit gets. Cut off again, the run stops. Above 0. |
+| `proposer.embedded_numbers_max` | `100` | `SIS_EMBEDDED_NUMBERS_MAX` | forbidden | Numbers a module judged on held-out history may carry in its literals, text included. More is a table of remembered values, refused before it runs. A number of more than 6 digits counts once per 6. Above 0. |
+| `proposer.memorised_weeks` | `warn` | `SIS_MEMORISED_WEEKS` | forbidden | Held-out weeks from before the proposing model's training cutoff: 'warn' judges on all weeks and says how many are after it; 'refuse' judges only on those, and refuses a cycle with fewer than brakes.holdout_rotation_min_weeks. One of `warn`, `refuse`. |
+| `proposer.training_cutoffs` | `claude-opus-5-6=2026-10-31`, `claude-opus-5-5=2026-06-30`, `claude-opus-5=2026-05-31`, `claude-opus-4-8=2026-01-31`, `claude-sonnet-5-5=2026-06-30`, `claude-sonnet-5=2026-01-31`, `claude-haiku-5-5=2026-06-30`, `claude-fable-5-1=2026-06-30`, `claude-fable-5=2026-01-31`, `claude-sonnet-4-6=2026-01-31`, `claude-haiku-4-5=2025-07-31`, `gemini-4-carbon=2026-11-30`, `gemini-4-neon=2026-11-30`, `gemini-4-hydrogen=2026-11-30`, `gemini-3.1-pro-preview=2026-02-28`, `gemini-3.8-flash=2026-09-30`, `gemini-3-flash-preview=2025-12-31` | `SIS_TRAINING_CUTOFFS` | forbidden | Training cutoff per model, one model=YYYY-MM-DD each: the last day the model may have read about. Vendors name a month; its last day is used. |
 | `proposer.workbench_runs` | `8` | `SIS_WORKBENCH_RUNS` | forbidden | Programs the proposer may run on the training split before it submits, one per turn. 0 turns the workbench off (one-shot proposals). |
 | `proposer.workbench_run_seconds` | `60.0` | `SIS_WORKBENCH_RUN_SECONDS` | forbidden | Wall time of one workbench run; a run past it is stopped. Above 0. |
 | `proposer.workbench_output_chars` | `6000` | `SIS_WORKBENCH_OUTPUT_CHARS` | forbidden | Characters of one run's output the proposer is shown; the rest is cut. Above 0. |
@@ -111,8 +114,8 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 
 | Key | Default | Env var | Tier | Meaning |
 |---|---|---|---|---|
-| `canary.backend` | unset | `SIS_CANARY` | strict | 'serve' judges the canary against real Ray Serve traffic; unset uses the legacy in-memory recording. One of `serve`, `legacy`. |
-| `canary.develop_blue_green` | `false` | `SIS_DEVELOP_BLUE_GREEN` | strict | In --loop mode, serve the head of develop as blue in a sandbox worker, deploy each observed merge as green and judge it on shadow traffic from the contract's oracle: a pass switches blue and green, a failure retires green, pages a human and opens a revert PR (OMNI-133). Class-1 contracts only. |
+| `canary.backend` | unset | `SIS_CANARY` | strict | Experimental, frozen until omnitrack Phase E (OMNI-209). 'serve' judges the canary against real Ray Serve traffic; unset uses the legacy in-memory recording. One of `serve`, `legacy`. |
+| `canary.develop_blue_green` | `false` | `SIS_DEVELOP_BLUE_GREEN` | strict | Experimental, frozen until omnitrack Phase E (OMNI-209). In --loop mode, serve the head of develop as blue in a sandbox worker, deploy each observed merge as green and judge it on shadow traffic from the contract's oracle: a pass switches blue and green, a failure retires green, pages a human and opens a revert PR (OMNI-133). Class-1 contracts only. |
 
 ### loop
 
@@ -127,8 +130,9 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 | `loop.hold_per_contract` | `false` | `SIS_HOLD_PER_CONTRACT` | strict | A feature PR awaiting a human holds only its own contract's cycles, not every contract's. A PR whose contract its title does not name still holds them all. Off: any open PR of the loop's holds every cycle. |
 | `loop.review_max_rounds` | `3` | `SIS_REVIEW_MAX_ROUNDS` | soft | Reviews a finished feature may have before it is given up (OMNI-131). Its PR opens only after a review approves it; each review that asks for changes sends it back for one revision. A feature still not approved after this many is a counted failure, left on its branch with no PR. At least 1. |
 | `loop.converged_after` | `3` | `SIS_LOOP_CONVERGED_AFTER` | soft | Cycles in a row that found nothing to improve (no change, no gain) after which the loop stops: the target has converged. An inconclusive benchmark resets the count (OMNI-145). Not a breaker trip; nothing to reset (OMNI-138). |
-| `loop.artifact_sync_every` | `1` | `SIS_LOOP_ARTIFACT_SYNC_EVERY` | soft | Cycles between syncs of the run's episodic log, audit and console log to adapters.artifacts_bucket; a killed process or a replaced box loses at most this many. 0 syncs only when the loop stops (OMNI-140). |
+| `loop.artifact_sync_every` | `1` | `SIS_LOOP_ARTIFACT_SYNC_EVERY` | soft | Cycles between syncs of the run's episodic log, audit, console log and LLM calls to adapters.artifacts_bucket; a killed process or a replaced box loses at most this many. 0 syncs only when the loop stops (OMNI-140). |
 | `loop.stop_when_idle` | `false` | `SIS_LOOP_STOP_WHEN_IDLE` | soft | Stop the loop at the first tick that starts no cycle (an operator's pause still idles): a batch run, such as the weekly AWS run with the model-error trigger, ends instead of polling for a breach that may be weeks away (OMNI-242). Off: the loop idles and polls every interval. |
+| `loop.parallel_candidates` | `1` | `SIS_LOOP_PARALLEL_CANDIDATES` | forbidden | How many candidates one step of a feature contract proposes at the same time (OMNI-212). They are judged one at a time, in the order they arrive, and the first to pass every gate gets the one PR. Fewer when the budget or the held-out judgements left do not cover that many. 1: one candidate per step. Above 0. At most 4. |
 | `loop.trigger` | `repeat` | `SIS_LOOP_TRIGGER` | strict | What starts a cycle in --loop mode: 'repeat' runs the contract's canned proposal every interval; 'model-error' runs one only when the predictor's scored error series is in sustained breach of model_error.* (OMNI-197). The brakes, spend cap and breaker apply either way. One of `repeat`, `model-error`. |
 
 ### model_error
@@ -290,10 +294,14 @@ human-approved (`sis/contract_author.py`). Paths are repo-relative.
 | Backtest | name, fixture, expect | required | Episode name, input JSON, expected-output JSON. |
 | Backtest | split | holdout | `train` may inform a proposal, `holdout` only judges. |
 | Backtest | compare | within_tolerance | Comparator name, or a scoring rule. |
-| Backtest | tolerance | 0.05 | Allowed difference. |
+| Backtest | tolerance | 0.05 | Allowed difference. Not asked of held-out episodes under a `TailBudget`. |
 | Backtest | fixture_sha256, expect_sha256 | unset | Pins a private fixture's bytes. |
 | BacktestSkill | baseline | required | Baseline predictor. |
 | BacktestSkill | margin | required | 0.10: mean error at least 10% below the baseline's. |
+| BacktestSkill | confidence | unset | 0.95: a paired interval must confirm the margin, else the verdict is inconclusive. Unset: the means decide. |
+| BacktestSkill | tail | unset | How many held-out answers may be far off (`TailBudget`). |
+| TailBudget | beyond | required | 0.10: a miss of more than 10% of the recorded value is far off. |
+| TailBudget | share | required | 0.01: at most 1% of the held-out episodes, rounded down. |
 | ShockWeighting | context | required | Oracle function saying whether a known input explains a week's move. |
 | ShockWeighting | weight | required | Weight of an explained shock week; others weigh 1. |
 | ShockWeighting | quantile | 0.9 | Move size, as a training-split quantile, that counts as a shock. |
@@ -322,23 +330,22 @@ human-approved (`sis/contract_author.py`). Paths are repo-relative.
 
 ## 5. Terraform variables
 
-Set in `terraform.tfvars` beside each stack (gitignored) or with `-var`. The base
-stack's state lives on one machine only; see `docs/AWS_RUN.md`.
+Set in `terraform.tfvars` beside the stack (gitignored) or with `-var`. The stack's
+state lives on one machine only; see `docs/AWS_RUN.md`.
 
-| Variable | Stack | Default | Meaning |
-|---|---|---|---|
-| region | base, box | us-east-1 | AWS region. |
-| name_prefix | base, box | sis-first-run | Prefix of every resource name. |
-| instance_type | base, box | m7i.xlarge | Box size. 4 vCPU leaves room beside the sandbox. |
-| root_volume_gb | base, box | 40 | Root disk. |
-| repo_url | base, box | this repo | Cloned at boot. |
-| repo_ref | base, box | latest release tag | Tag checked out on the box. |
-| allow_branch_ref | base, box | false | Allow a branch as `repo_ref`. |
-| secret_name | base | sis/first-run/credentials | Secrets Manager secret the engine reads. Its value is put in by hand. |
-| monthly_budget_usd | base | 25 | AWS budget alarm. Lags hours; the LLM brake is `brakes.budget_usd`. |
-| alert_email | base | required | Where the budget alarm and the loop's pages go. |
-| create_instance | base | true | false: base only, for scheduled runs. |
-| run_id | box | empty | Tag naming the scheduled run that made the box. |
+| Variable | Default | Meaning |
+|---|---|---|
+| region | us-east-1 | AWS region. |
+| name_prefix | sis-first-run | Prefix of every resource name. |
+| instance_type | m7i.xlarge | Box size. 4 vCPU leaves room beside the sandbox. |
+| root_volume_gb | 40 | Root disk. |
+| repo_url | this repo | Cloned at boot. |
+| repo_ref | latest release tag | Tag checked out on the box. |
+| allow_branch_ref | false | Allow a branch as `repo_ref`. |
+| secret_name | sis/first-run/credentials | Secrets Manager secret the engine reads. Its value is put in by hand. |
+| monthly_budget_usd | 25 | AWS budget alarm. Lags hours; the LLM brake is `brakes.budget_usd`. |
+| alert_email | required | Where the budget alarm and the loop's pages go. |
+| create_instance | true | false: base only, for scheduled runs. |
 
 Script flags (`scripts/aws_scheduled_run.py`, `scripts/build_fixture.py`, ...)
 are documented by each script's `--help`. `main.py` adds only `--loop` and

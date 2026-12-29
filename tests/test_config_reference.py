@@ -39,7 +39,7 @@ _CODE = ("sis", "scripts", "infra")
 # Not settings: markers in the scheduled runner's output, and a variable
 # sis/clock.py explains it does not have.
 _NOT_SETTINGS = {"SIS_BOOT", "SIS_REFUSED", "SIS_STARTED", "SIS_TAIL", "SIS_RUNNER_EOF",
-                 "SIS_CLOCK"}
+                 "SIS_REDRAFT", "SIS_REDRAFT_EOF", "SIS_STATEMENT", "SIS_CLOCK"}
 _VARIABLE = re.compile(r"\b(SIS_[A-Z][A-Z0-9_]*[A-Z0-9]|[A-Z]+_API_KEY)\b")
 
 
@@ -110,11 +110,10 @@ def test_every_contract_field_has_a_row() -> None:
 
 
 def test_every_terraform_variable_has_a_row() -> None:
-    names: set[str] = set()
-    for stack in ("infra/aws/variables.tf", "infra/aws/box/variables.tf"):
-        text = (PROJECT_ROOT / stack).read_text(encoding="utf-8")
-        names.update(re.findall(r'^variable "(\w+)"', text, re.M))
-    rows = set(re.findall(r"^\| (\w+) \| [\w, ]*(?:base|box)", _doc(), re.M))
+    text = (PROJECT_ROOT / "infra/aws/variables.tf").read_text(encoding="utf-8")
+    names = set(re.findall(r'^variable "(\w+)"', text, re.M))
+    section = _doc().split("## 5. Terraform variables")[1]
+    rows = set(re.findall(r"^\| (\w+) \|", section, re.M))
     missing = sorted(names - rows)
     assert not missing, f"add these Terraform variables to docs/CONFIG.md: {missing}"
 

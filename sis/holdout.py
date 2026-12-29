@@ -47,7 +47,13 @@ from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
 from sis.backtest import Backtest, holdout
-from sis.episodic import ACCEPTED_OUTCOMES, EpisodicEvent, EpisodicStore, JsonlEpisodicStore
+from sis.episodic import (
+    ACCEPTED_OUTCOMES,
+    STAGED_PASS,
+    EpisodicEvent,
+    EpisodicStore,
+    JsonlEpisodicStore,
+)
 from sis.paths import PROJECT_ROOT, RUNTIME_DIR
 from sis.verdict import gate_named
 
@@ -64,7 +70,7 @@ HISTORY_DIR = RUNTIME_DIR / "history"
 # one of them never ran on the held-out episodes. ``pytest`` is the
 # acceptance gate's name before OMNI-17; ``tampering`` and ``timeout`` are
 # not here, since they can happen at any gate (see :func:`judged_holdout`).
-BEFORE_BACKTEST = frozenset({"ast", "noop", "mypy", "interface", "acceptance",
+BEFORE_BACKTEST = frozenset({"ast", "embedded_data", "noop", "mypy", "interface", "acceptance",
                              "pytest", "invariant", "pretest"})
 
 # What follows a backtest pass: the gates after it in a profile, and every
@@ -138,12 +144,12 @@ def judged_holdout(event: EpisodicEvent) -> bool:
             return False
     elif event.resubmitted:
         return False
-    if event.outcome in ACCEPTED_OUTCOMES:
+    if event.outcome in ACCEPTED_OUTCOMES or event.outcome == STAGED_PASS:
         return True
     gate = event.reject_gate
     if gate is None:
         return False
-    if gate == "backtest" or gate in AFTER_BACKTEST:
+    if gate in ("backtest", "backtest_inconclusive") or gate in AFTER_BACKTEST:
         return True
     at = gate_named(reason)
     if gate == "harness":
@@ -169,13 +175,15 @@ def counts(event: EpisodicEvent, judged: AbstractSet[str]) -> bool:
 
 
 def _tally(events: Iterable[EpisodicEvent], contract: str, digest: str,
-           count_repeats: bool = False, carried: AbstractSet[str] = frozenset()
-           ) -> tuple[int, frozenset[str]]:
+           count_repeats: bool = False, carried: AbstractSet[str] = frozenset(),
+           weeks: str | None = None) -> tuple[int, frozenset[str]]:
     """The count :func:`spent` returns, and the candidates it counted. Pure.
 
     With *count_repeats*, every judgement counts, a repeat included, and no
     candidate is remembered. Judgements on a fixture in *carried* (the same
-    held-out weeks before a column was added, OMNI-325) count too."""
+    held-out weeks before a column was added, OMNI-325) count too, and so does
+    every judgement made on a staged fixture with the held-out *weeks*
+    (OMNI-350), whether its column was kept or dropped."""
     digests = {digest, *carried}
     seen: set[str] = set()
     # A repeat is free only on the same fixture: on one with a new column the
@@ -183,28 +191,32 @@ def _tally(events: Iterable[EpisodicEvent], contract: str, digest: str,
     judged: dict[str, set[str]] = {d: set() for d in digests}
     count = 0
     for event in events:
-        if (event.contract != contract or event.holdout_digest not in digests
-                or event.cycle_id in seen):
+        fixture = event.holdout_digest
+        staged = weeks is not None and event.staged_weeks == weeks
+        if (event.contract != contract or fixture is None or event.cycle_id in seen
+                or not (fixture in digests or staged)):
             continue
         seen.add(event.cycle_id)
-        assert event.holdout_digest is not None
-        if counts(event, judged[event.holdout_digest]):
+        known = judged.setdefault(fixture, set())
+        if counts(event, known):
             count += 1
             if event.candidate_sha is not None and not count_repeats:
-                judged[event.holdout_digest].add(event.candidate_sha)
+                known.add(event.candidate_sha)
     return count, frozenset(judged[digest])
 
 
 def spent(events: Iterable[EpisodicEvent], contract: str, digest: str,
-          count_repeats: bool = False, carried: AbstractSet[str] = frozenset()) -> int:
+          count_repeats: bool = False, carried: AbstractSet[str] = frozenset(),
+          weeks: str | None = None) -> int:
     """How many candidates the backtest judged on *contract*'s fixture *digest*. Pure.
 
     One per cycle (an event is a cycle), each cycle once even when it is in
     the log twice (``cycle_id``): a box that kept its own log also fetches the
     copy it uploaded. Each candidate once (:func:`counts`): judging the same
-    code again tells the loop nothing new, unless *count_repeats*.
+    code again tells the loop nothing new, unless *count_repeats*. *weeks* is
+    the fixture's :func:`weeks_key`, for the judgements made from staging.
     """
-    return _tally(events, contract, digest, count_repeats, carried)[0]
+    return _tally(events, contract, digest, count_repeats, carried, weeks)[0]
 
 
 @dataclass(frozen=True)
@@ -264,7 +276,8 @@ def budget(
         return None
     limit = declared if declared is not None else default
     lineage = carried_digests(backtests, read) if carried is None else frozenset(carried)
-    used, judged = _tally(events, contract, digest, count_repeats, lineage)
+    used, judged = _tally(events, contract, digest, count_repeats, lineage,
+                          weeks_key(backtests))
     return Budget(contract, digest, limit, used, judged, count_repeats)
 
 

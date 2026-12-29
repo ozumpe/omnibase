@@ -14,9 +14,9 @@ all FORBIDDEN):
   `adopted` record the outcome in `runtime/discovery/adoptions.jsonl`, keyed
   by the held-out weeks, so a rejected series is not tried again on them.
 - Story 3: `policy.sensor_adoption` (host-only, default `human`). With
-  `auto_new_approved`, `stage` also promotes the column itself, after
-  checking the staged files again against the live contract, the
-  approved file and the captured trace, and pages. `python -m sis.adoption settle --contract NAME`
+  `auto_new_approved`, `settle` promotes the column itself once a model has
+  passed on it from staging (OMNI-367), after checking the staged files again
+  against the live contract, the approved file and the captured trace, and pages. `python -m sis.adoption settle --contract NAME`
   reads the holdout judgements on the column's fixture. A model that passed
   and was merged records the series as adopted. A candidate the backtest gate
   refused records it as rejected; a fault, a review or a declined PR decides
@@ -34,21 +34,170 @@ all FORBIDDEN):
   lacks, so the tail could not judge a model that reads it. The same goes
   for a private sensor column.
 - Story 5: `tests/test_adoption_end_to_end.py` plants a driver and a decoy
-  in synthetic data; the decoy is adopted first, loses its judgement in the
+  in synthetic data; the decoy is promoted first, loses its judgement in the
   real backtest gate and comes out; the driver is adopted and stays; the two
   verdicts use two judgements of one shared budget. The scout's ranking is
   tested on its own (`tests/test_scout.py`), so this test starts from its
   candidates.
 
-Two differences from the flow below, both open for later:
-- The column is written to `specs/` and then judged, rather than judged
-  from staging (step 4): judging a staged fixture needs the gauntlet to read
-  one, and your decision 2 (the loop removes a column that lost) covers the
-  write that comes first.
-- The AWS box is rebuilt from git and the bucket each run, so an automatic
-  write there lasts one run. Nothing in the weekly run calls `sis.adoption`
-  yet; that wiring (bucket copy of the private files, a commit for
-  `private.json` and `training.json`) is a follow-up.
+- Judging from staging (step 4, OMNI-350, `sis/staged_exam.py`): a candidate
+  can be judged on the staged column while `specs/` stays as it is. See
+  "Judging a column before it is promoted" below.
+
+- The loop does it by itself (OMNI-367, `sis/staged_cycle.py`): see "What a
+  cycle does with a staged column" below.
+
+One difference from the flow below: the AWS box is rebuilt from git and
+the bucket each run, so an automatic write there would last one run. The box
+therefore stages and judges, whatever the setting says; you promote from your
+own machine.
+
+## What a cycle does with a staged column (OMNI-367)
+
+- **It tries the column.** While a column staged for the contract has no
+  verdict, a cycle proposes a model on the contract with the column in. The
+  prompt names the series, and shows it in the training split unless the source
+  is private. `sis.staged_exam` gives the verdict, as described in the next
+  section.
+- **Only the contract it was staged for judges it.** Another contract on the
+  same fixture waits until it is settled; the loop names it when it starts.
+- **What starts it.** Any cycle on the contract. With the model-error trigger,
+  a waiting column also starts one cycle per process without a breach, so a
+  weekly run spends up to one proposal on it, inside the run's budget. That
+  cycle is not a retrain: the futility stop does not count it, and a breach
+  that led to it still gets its retrain, unless a model passed.
+- **Checked before the spend:** the staged change, the source's approval and the
+  holdout budget. What fails there is said in the log, and the cycle is an
+  ordinary one.
+- **Brakes.** The proposal is reserved, saved and charged like any other. A run
+  killed on the way leaves the reservation counted and the column staged. A pass
+  counts as an accepted improvement, a loss as a failure.
+- **Nothing is built.** No Confluence page, story, branch or PR; the record is
+  the episodic row, the ledger and the page. A loss files a bug.
+- **A candidate that never names the series is not judged**, since its result
+  would say nothing about the column. After three candidates that left the
+  column undecided, cycles leave it to you.
+- **The held model comes first.** Once you have promoted the column, the next
+  cycle takes the model that passed as its candidate, for no proposal cost. It
+  goes through the gauntlet, the review and QA (only the review's cost is reserved), must beat the merged model, and
+  ends in a normal PR. If that turns it down, cycles are ordinary again.
+
+## Judging a column before it is promoted (OMNI-350)
+
+```bash
+poetry run python -m sis.staged_exam judge --contract ca_price_wholesale \
+  --digest <staged digest> --candidate <module.py>
+```
+
+It runs every gate of the contract on the module, with the staged column in
+the fixture. Without `--incumbent FILE` the merged model to beat is the
+contract's module in your checkout; `--nothing-merged` says there is none.
+
+- **Checked first:** exactly one new column, from a source still approved
+  under the same licence, and the values the captured trace gives. Two
+  columns, a changed old value, another digest or an unapproved source is
+  refused, and no judgement is spent.
+- **Judged on a copy:** the checked text is copied out of the staging area,
+  which the loop may write to, and only the copy is judged.
+- **Passed:** the column stays staged and you are paged to promote it. The
+  model waits in `runtime/discovery/adoption_models/<digest>.py`. No branch or
+  PR is opened, so it cannot be merged ahead of the column it reads. Once the
+  column is in `specs/`, `settle` records the series as adopted, and judging
+  the same model again there uses no further judgement.
+- **Failed the held-out weeks:** the series is recorded as rejected for these
+  weeks and the staged change is dropped. `specs/` was never touched, so there
+  is nothing to revert.
+- **Any other result** (a broken sandbox, a type error) decides nothing about
+  the column, and it stays staged.
+- **Budget:** each judgement counts against the contract's holdout budget,
+  also after its column is dropped. A spent budget refuses the judgement.
+
+If the command is cut short, `python -m sis.adoption settle` finishes from the
+episodic record.
+
+## In the weekly AWS run (OMNI-349)
+
+With `--discovery`, after the scout and inside `--discovery-minutes`, the run
+calls `sis.adoption settle` and then `stage` for its contract, always in mode
+`human`. Nothing on the box writes `specs/`, pushes or merges.
+
+A column staged one week is judged by the loop of the next week's run
+(OMNI-367): the staged change, the ledger and the held models are fetched before
+the loop and written back after it, however it ended. If they can't be fetched,
+no column is judged that run, and the bucket's copy stays as it is.
+
+- The staged change goes to the private bucket under `discovery/staging/`, in
+  a folder named for the fixture's contract (`ca_price_wholesale`, also for a
+  run of `ca_price_wholesale_dist`). The ledger and the kept copies travel
+  under `discovery/state/`.
+- A newly staged column, or a newly staged removal of one that lost its
+  judgement, pages you once with the contract, source, series, tag, score and
+  digest, never a value.
+- While a column waits for your review, for its release or for its verdict,
+  later runs stage nothing over it and say so in one log line. A column built
+  for other held-out weeks (after a rotation) no longer waits.
+- With no approved source or no candidate, each command prints one line and
+  changes nothing. That is the case today: `specs/sensor_sources.json` and
+  `sis.scout.ADAPTERS` are both empty.
+
+### Reviewing a change the AWS run staged
+
+On your own machine, in a clean checkout of `develop`, while no run is
+active. The staged episodes hold licensed values: keep them out of commits,
+PRs and pastes.
+
+1. Fetch it. `$BUCKET` is the artifacts bucket, `$TAG` the release the run used.
+   Fetch `MANIFEST.json` first and only the files it lists (the S3 prefix is
+   additive, so older pre-rotation episode files may still sit beside it).
+
+   ```bash
+   name=ca_price_wholesale
+   git diff --stat "$TAG" -- "specs/$name"      # must print nothing
+   rm -rf "runtime/contract_staging/$name"
+   aws s3 cp "s3://$BUCKET/discovery/staging/$name/MANIFEST.json" \
+     "runtime/contract_staging/$name/MANIFEST.json"
+   jq -r '.files | keys[]' "runtime/contract_staging/$name/MANIFEST.json" | while read -r f; do
+     aws s3 cp "s3://$BUCKET/discovery/staging/$name/$f" "runtime/contract_staging/$name/$f"
+   done
+   ```
+
+   If the diff prints a file because the exam changed on the **same** held-out
+   weeks, don't promote it: decline it (below). If the diff is a holdout
+   rotation to new weeks, skip declining — the next run on the rotated release
+   replaces the stale staging on its own without banning the series on the new
+   weeks.
+2. Review it, comparing the digest with the one in the page. The `diff` shows
+   licensed values on your screen, and needs your copy of `specs/$name/private/`.
+
+   ```bash
+   poetry run python -m sis.contract_author review "$name"
+   diff -r "specs/$name" "runtime/contract_staging/$name" | less
+   ```
+3. Promote it with that digest, then open a PR with the tracked files that
+   changed: `private.json`, `training.json` and `holdout_lineage.json`.
+
+   ```bash
+   poetry run python -m sis.contract_author promote "$name" --digest <digest> --reason "..."
+   git add "specs/$name/private.json" "specs/$name/training.json" "specs/$name/holdout_lineage.json"
+   ```
+4. Upload the private episodes **when the release that carries the PR is
+   tagged, before the next run**. A box on the older tag checks them against
+   its own `private.json` and ends before any spend if they are newer.
+
+   ```bash
+   aws s3 sync "specs/$name/private/" "s3://$BUCKET/specs/$name/private/"
+   ```
+
+**To decline a column**, record it, so that later runs may stage another one:
+
+```bash
+aws s3 cp "s3://$BUCKET/discovery/state/adoptions.jsonl" runtime/discovery/adoptions.jsonl
+poetry run python -m sis.adoption reject --contract <contract in the page> \
+  --source <source> --series <series> --reason "..."
+aws s3 cp runtime/discovery/adoptions.jsonl "s3://$BUCKET/discovery/state/adoptions.jsonl"
+```
+
+The first copy replaces your local ledger.
 
 Sensor discovery 4. Steps 1 to 3 and 5 (OMNI-322, 323, 324, 326) find weeks
 the twin can't explain, propose sources, check their licences, capture them
@@ -86,7 +235,8 @@ each episode only the series the contract declares. A model that reads a new
 series cannot be judged on it until the fixture also carries that series,
 with each value's `known_at`, so that no episode shows a value before it was
 published. Rebuilding the fixture writes `specs/`, and today only the
-human-approved promote path may do that (`sis/contract_author.py`, OMNI-215).
+human-approved promote path may do that (`sis/contract_author.py`). A signed
+re-draft (OMNI-215) shows the approved series only, so it never adds one.
 
 ## Proposed flow
 

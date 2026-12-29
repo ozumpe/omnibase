@@ -1,5 +1,5 @@
 output "instance_id" {
-  description = "null with create_instance = false; the scheduled run's box is infra/aws/box"
+  description = "null with create_instance = false; the launch-box document builds the scheduled run's box"
   value       = one(module.box[*].instance_id)
 }
 
@@ -13,6 +13,11 @@ output "instance_profile" {
 
 output "artifacts_bucket" {
   value = aws_s3_bucket.artifacts.bucket
+}
+
+output "site_role_arn" {
+  description = "The landing page's read-only role (OMNI-348): the repository secret SITE_ROLE_ARN"
+  value       = aws_iam_role.site.arn
 }
 
 output "secret_name" {
@@ -37,6 +42,15 @@ output "alerts_topic_arn" {
 }
 
 output "run_documents" {
-  description = "The two documents the scheduled run's keys may start (OMNI-249)"
-  value       = [aws_ssm_document.launch_box.name, aws_ssm_document.box_step.name]
+  description = "The documents the scheduled run's keys may start (OMNI-249, OMNI-215)"
+  value = [
+    aws_ssm_document.launch_box.name,
+    aws_ssm_document.box_step.name,
+    aws_ssm_document.attest_fixture.name,
+  ]
+}
+
+output "fixture_signer_public_key" {
+  description = "For specs/fixture_signer.pem, which only a human adds (OMNI-215)"
+  value       = data.aws_kms_public_key.fixture_signer.public_key_pem
 }

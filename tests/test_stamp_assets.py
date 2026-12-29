@@ -14,7 +14,8 @@ import pytest
 from sis.paths import PROJECT_ROOT
 
 SITE = PROJECT_ROOT / "site"
-ASSETS = ("style.css", "tabs.js", "app.js", "map.js")
+ASSETS = ("style.css", "tabs.js", "app.js", "map.js", "stocks.js", "supply.js",
+          "sensors.js")
 
 
 def _script() -> ModuleType:

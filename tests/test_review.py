@@ -710,3 +710,112 @@ def test_a_resumed_committed_retrain_still_reports_retrain_to_qa(world: _World) 
     assert resumed["passed"] is True
     assert resumed["retrain"] is True
     assert len(world.proposed) == 1, "resumed committed step did not re-propose"
+
+
+def test_review_rules_allow_shadowed_locals_and_catch_zoneinfo_and_computed_format() -> None:
+    # OMNI-385 (L111):
+    def check(code: str) -> list[str]:
+        return review.rule_findings(review.Subject(default_contract(), BASE, code, ()))
+
+    # 1. Local variables/params shadowing safe module names are not flagged.
+    clean = (
+        "import copy\nimport time\n\n"
+        "def f(values, time=0):\n"
+        "    copy = list(values)\n"
+        "    return copy, time\n"
+    )
+    assert check(clean) == []
+
+    # 2. ZoneInfo.no_cache with a path, aliased ZoneInfo, and variable-split .format are caught.
+    no_cache_bad = (
+        "from zoneinfo import ZoneInfo\n"
+        "def f(): return ZoneInfo.no_cache('/etc/passwd')\n"
+    )
+    assert check(no_cache_bad)
+    no_cache_ok = (
+        "from zoneinfo import ZoneInfo\n"
+        "def f(): return ZoneInfo.no_cache('America/Los_Angeles')\n"
+    )
+    assert check(no_cache_ok) == []
+
+    aliased = (
+        "from zoneinfo import ZoneInfo\n"
+        "def f():\n    z = ZoneInfo\n    return z('/etc/passwd')\n"
+    )
+    assert check(aliased)
+
+    split_fmt = (
+        "def f(x):\n    u = '__'\n    return ('{0.' + u + 'class' + u + '}').format(x)\n"
+    )
+    assert check(split_fmt)
+
+    two_step_split_fmt = (
+        "def f(x):\n    u = '__'\n    tpl = '{0.' + u + 'class' + u + '}'\n"
+        "    return tpl.format(x)\n"
+    )
+    assert check(two_step_split_fmt)
+
+    param_fmt = "def f(fmt, x):\n    return fmt.format(x)\n"
+    assert check(param_fmt)
+
+    # 3. Module-level and local constant format templates are allowed.
+    const_fmt = (
+        "FMT = '{:.3f}'\n"
+        "def f(x):\n"
+        "    local_fmt = '{:.2f}'\n"
+        "    return FMT.format(x), local_fmt.format(x)\n"
+    )
+    assert check(const_fmt) == []
+
+
+def test_transition_error_after_open_pr_preserves_pr_id_and_clears_feature(
+        world: _World) -> None:
+    # OMNI-387 (L113): if Jira transition fails right after open_pr succeeds,
+    # pr_id stays on the error result and SelfModel does not restore the finished feature.
+    world.proposals = [HEAD]
+    world.verdicts = [review.Review(approved=True, cost_usd=0.05, reviewer="r")]
+    real_transition = world.ws.answers.get("transition")
+
+    def fail_ready(story: str, status: Any, *args: Any) -> Any:
+        if status is roles.IssueStatus.READY_FOR_REVIEW:
+            raise RuntimeError("Jira 503 during transition")
+        return real_transition(story, status, *args) if real_transition else None
+
+    world.ws.answers["transition"] = fail_ready
+    result = world.step()
+    assert not result["passed"]
+    assert result["pr_id"] == "PR-1"
+    assert world.features[world.spec.name] is None
+    assert world.sm.called("set_pr_contract") == [("PR-1", world.spec.name)]
+
+
+@pytest.mark.parametrize("code", [
+    # The import binds the module; the second binding comes after its use.
+    "def f(x):\n    import random\n    y = random._os.system(x)\n"
+    "    for random in ():\n        pass\n    return y\n",
+    # A parameter of the import's name.
+    "def f(x, random=None):\n    import random\n    return random._os.system(x)\n",
+    # Another module of the safe list.
+    "def f(x):\n    import dataclasses\n    m = dataclasses.sys.modules[x]\n"
+    "    dataclasses = None\n    return m\n",
+    # ZoneInfo, imported and rebound the same way.
+    "def f(x):\n    from zoneinfo import ZoneInfo\n    z = ZoneInfo(x)\n"
+    "    ZoneInfo = None\n    return z\n",
+    # A comprehension's target does not bind in the function.
+    "import random\ndef f(x):\n    n = [0 for random in ()]\n"
+    "    return n, random._os.system(x)\n",
+    # ``global``, nested in a block, makes the name the module's own.
+    "import random\ndef f(x):\n    if x:\n        global random\n"
+    "    y = random._os.system(x)\n    random = None\n    return y\n",
+    # An inner function's import, reaching out through nonlocal.
+    "def f(x, random=None):\n    def g():\n        nonlocal random\n        import random\n"
+    "    g()\n    return random._os.system(x)\n",
+    # A class body's own import, under a parameter of that name.
+    "def f(x, random=None):\n    class A:\n        import random\n"
+    "        y = random._os.system(x)\n    return A\n",
+], ids=["for", "parameter", "dataclasses", "zoneinfo", "comprehension", "global", "nonlocal",
+        "class"])
+def test_a_second_binding_never_hides_what_an_import_reaches(code: str) -> None:
+    # OMNI-389 (M76): OMNI-385 excused a name bound anywhere in the function.
+    compile(code, "candidate", "exec")
+    assert review.rule_findings(review.Subject(default_contract(), BASE, code, ()))

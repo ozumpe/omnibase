@@ -47,15 +47,17 @@ from sis.paths import RUNTIME_DIR
 
 # What a run leaves that cannot be re-created: the log, its latest-wins state
 # (brakes, the pending PR, the code version), the operator audit and the
-# console output the runbook tees to ``runtime/loop.log`` (OMNI-139). Text
-# files only. A DuckDB file (``episodic.duckdb``) is a live database that may
-# be mid-write, so a copy of it could not be trusted; the box uses ``jsonl``.
+# console output the runbook tees to ``runtime/loop.log`` (OMNI-139), and every
+# prompt and answer (sis.llm_log, OMNI-346). Text files only.
+# A DuckDB file (``episodic.duckdb``) is a live database that may be mid-write,
+# so a copy of it could not be trusted; the box uses ``jsonl``.
 SYNCED_GLOBS = ("episodic*.jsonl", "episodic_state.json", "operator_audit*.jsonl",
-                "loop*.log")
+                "loop*.log", "llm_calls*.jsonl")
 
 # The synced files every process appends to, so a run owns only their tail.
 # Not ``episodic_state.json``: it is latest-wins, read whole.
-APPENDED_GLOBS = ("episodic*.jsonl", "operator_audit*.jsonl", "loop*.log")
+APPENDED_GLOBS = ("episodic*.jsonl", "operator_audit*.jsonl", "loop*.log",
+                  "llm_calls*.jsonl")
 # The log the manifest reads this run's records from.
 LOG_NAME = "episodic.jsonl"
 STATE_NAME = "episodic_state.json"

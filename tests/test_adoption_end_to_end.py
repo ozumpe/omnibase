@@ -1,8 +1,9 @@
 """Sensor adoption end to end on synthetic data (OMNI-325, story 5).
 
 A planted driver moves the target a week ahead; a decoy is noise. The decoy
-ranks first, is adopted automatically, loses its holdout judgement and is
-taken out again; the driver is tried next, beats the merged model and stays.
+ranks first, is promoted by hand before any judgement, loses it and is taken
+out again; the driver is tried next, beats the merged model and stays. (The
+loop judges a column before it is promoted: tests/test_staged_cycles.py.)
 The real backtest gate judges both, in the sandbox, and each verdict uses
 exactly one judgement of the one budget the two fixtures share.
 """
@@ -18,7 +19,7 @@ from dataclasses import replace
 
 import pytest
 
-from sis import adoption, gauntlet, holdout, sensor_sources
+from sis import adoption, contract_author, gauntlet, holdout, sensor_sources
 from sis.backtest import Backtest, BacktestSkill, private_backtests
 from sis.contract import default_contract
 from sis.episodic import EpisodicEvent
@@ -167,11 +168,15 @@ def test_a_planted_driver_is_adopted_and_a_decoy_is_taken_out(world: pathlib.Pat
     def page(title: str, body: str) -> None:
         pages.append((title, body))
 
-    # The decoy ranks first: staged, written by the loop, judged, lost, removed.
+    def by_hand() -> None:
+        loaded = contract_author.load_staged(NAME, staging_dir=staging)
+        contract_author.promote(loaded, approved=True, digest=loaded.digest,
+                                specs_dir=root / "specs")
+
+    # The decoy ranks first: staged, promoted, judged, lost, removed.
     staged = adoption.stage(NAME, original, candidates=pool, approved=_approved(), **kw)
     assert staged is not None and staged.candidate.series == DECOY
-    adoption.auto_promote(NAME, original, approved=_approved(),
-                          page=page, **kw)
+    by_hand()
     events.append(_judge(root, _model(DECOY), "1"))
     assert events[-1].reject_gate == "backtest", events[-1].reject_reason
     done = adoption.settle(NAME, _backtests(), events, page=page, **kw)
@@ -182,8 +187,7 @@ def test_a_planted_driver_is_adopted_and_a_decoy_is_taken_out(world: pathlib.Pat
     # The driver is next: it beats the merged model on the same weeks and stays.
     staged = adoption.stage(NAME, restored, candidates=pool, approved=_approved(), **kw)
     assert staged is not None and staged.candidate.series == DRIVER
-    adoption.auto_promote(NAME, restored, approved=_approved(),
-                          page=page, **kw)
+    by_hand()
     events.append(_judge(root, _model(DRIVER), "2"))
     assert events[-1].outcome == "promoted", events[-1].reject_reason
     done = adoption.settle(NAME, _backtests(), events, page=page, **kw)
@@ -194,7 +198,7 @@ def test_a_planted_driver_is_adopted_and_a_decoy_is_taken_out(world: pathlib.Pat
     budget = holdout.budget(NAME, live, 5, 50, events, lambda p: (root / p).read_bytes())
     assert budget is not None and budget.used == 2
     assert [r.state for r in adoption.read_ledger(ledger)] == [
-        adoption.STAGED, adoption.PROMOTED, adoption.REJECTED, adoption.REVERTED,
-        adoption.STAGED, adoption.PROMOTED, adoption.ADOPTED]
-    assert len(pages) == 3
+        adoption.STAGED, adoption.REJECTED, adoption.REVERTED,
+        adoption.STAGED, adoption.ADOPTED]
+    assert len(pages) == 1
     assert adoption.stage(NAME, live, candidates=pool, approved=_approved(), **kw) is None

@@ -37,6 +37,8 @@ runtime/episodic.duckdb
 runtime/operator_audit.jsonl
 # The console output of a supervised run, tee'd by the runbook's step 5c.
 runtime/loop.log
+# Every LLM prompt and answer (OMNI-346): private, never in this public repo.
+runtime/llm_calls*.jsonl
 runtime/loop.lock
 runtime/config.lock
 # Which part of the files above a run's S3 folder owns (OMNI-144).

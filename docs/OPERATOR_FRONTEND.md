@@ -49,7 +49,7 @@ episodic history; an unreadable episodic store still shows the brakes.
 
 | Section | Source | Needs a cluster? |
 | --- | --- | --- |
-| System state | `SelfModel.snapshot()` — registry, deploy slots, provenance, substrate | yes |
+| System state | `SelfModel.snapshot()` — one line per modelled actor (what is live, which PR waits), then registry, deploy slots, provenance, substrate | yes |
 | Brakes | `CEO.economics()` + `CEO.state_snapshot()` | yes |
 | Episodic history | `EpisodicStore.summary()` | **no** — reads the store on disk |
 | Configuration | `config.effective()` | no |

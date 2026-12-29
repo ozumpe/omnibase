@@ -153,7 +153,7 @@ class Backtest:
 | 3 | **interface** | import in sandbox; every `public_api` symbol exists with the right signature — fails fast if the LLM built the wrong shape | (none) |
 | 4 | **acceptance** | run the **trusted-authored** pytest module; example-based spec conformance | pytest gate |
 | 5 | **invariant** | for each invariant, generate N random *valid* inputs, run candidate, assert the predicate (conservation, capacity, non-negativity, monotonicity) | **differential correctness** — same anti-gaming role, invariants instead of a reference |
-| 6 | **backtest** | run over historical fixtures; assert output within tolerance of recorded reality | **benchmark**, but "reference = history" |
+| 6 | **backtest** | run over historical fixtures; assert output within tolerance of recorded reality; a forecast is judged over all of them together (`BacktestSkill`: skill against a baseline with an interval, and a tail budget, OMNI-216) | **benchmark**, but "reference = history" |
 | 7 | **SLO** (optional) | latency budget from the spec (the original accuracy proposal was dropped) | benchmark margin |
 | 8 | QA + human PR | unchanged, mandatory | same |
 

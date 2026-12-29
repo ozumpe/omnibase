@@ -2,8 +2,8 @@
 
 Its real fixture is private (the LA spot price may not be redistributed), so
 it is not in CI. These tests build small private fixtures of their own and
-run the whole gauntlet on them: the stub model passes, persistence passes
-every per-week bound and still fails, because it does not beat itself.
+run the whole gauntlet on them: the stub model passes, persistence is within
+the tail budget and still fails, because it does not beat itself.
 """
 
 from __future__ import annotations
@@ -32,6 +32,9 @@ CA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
 SPOT = "PET.EER_EPMRR_PF4_Y05LA_DPG.D"
 STUB = PROJECT_ROOT / "runtime" / "candidates" / "ca_price_wholesale.py"
 PERSISTENCE = PROJECT_ROOT / "runtime" / "candidates" / "ca_price_persistence.py"
+
+
+EPISODES = 14
 
 
 def _stub() -> Any:
@@ -64,11 +67,14 @@ def _state(monday: datetime.date) -> dict[str, Any]:
 
 
 def _fixture(root: pathlib.Path) -> str:
-    """Three private episodes whose answer is the stub's forecast; returns the index."""
+    """Private episodes whose answer is the stub's forecast; returns the index.
+
+    Enough of them for the paired interval to confirm the margin (OMNI-216).
+    """
     model = _stub()
     episodes = []
-    for monday in (datetime.date(2022, 9, 5), datetime.date(2022, 9, 26),
-                   datetime.date(2022, 10, 17)):
+    for monday in (datetime.date(2022, 1, 3) + datetime.timedelta(weeks=3 * n)
+                   for n in range(EPISODES)):
         state = _state(monday)
         answer = model.predict_next_week(state)
         name = monday.isoformat()
@@ -177,9 +183,14 @@ def test_it_is_judged_on_held_out_weeks_against_persistence(tmp_path: pathlib.Pa
     contract = ca_price_wholesale(_fixture(tmp_path))
     assert contract.skill is not None and contract.skill.baseline == "persistence"
     assert contract.skill.margin == pytest.approx(0.10)
-    assert len(contract.backtests) == 3
-    assert all(b.tolerance == pytest.approx(0.15) and b.fixture_sha256
-               for b in contract.backtests)
+    assert len(contract.backtests) == EPISODES
+    assert all(b.fixture_sha256 for b in contract.backtests)
+    # No week alone is a veto (OMNI-216): 3 of the 354 may be off by over 10%.
+    assert contract.skill.confidence == pytest.approx(0.95)
+    tail = contract.skill.tail
+    assert tail is not None and tail.beyond == pytest.approx(0.10)
+    assert CA_PRICE_WHOLESALE is not None
+    assert len(CA_PRICE_WHOLESALE.backtests) == 354 and tail.allowed(354) == 3
 
 
 def test_the_stub_passes_the_gauntlet(tmp_path: pathlib.Path) -> None:
@@ -188,7 +199,7 @@ def test_the_stub_passes_the_gauntlet(tmp_path: pathlib.Path) -> None:
     assert result.passed, result.reason
 
 
-def test_persistence_is_within_every_bound_and_still_fails(tmp_path: pathlib.Path) -> None:
+def test_persistence_is_within_the_tail_budget_and_still_fails(tmp_path: pathlib.Path) -> None:
     contract = ca_price_wholesale(_fixture(tmp_path))
     source = PERSISTENCE.read_text(encoding="utf-8")
     result = gauntlet.validate(source, contract=contract)

@@ -12,7 +12,7 @@
 
 [project]
 name = "self-improving-server"
-version = "0.12.0"
+version = "0.13.0"
 description = "A self-improving server on a Ray actor hierarchy that generates, validates, and safely deploys its own code."
 authors = [{ name = "Olaf Zumpe" }]
 license = "Apache-2.0"
@@ -25,6 +25,7 @@ package-mode = false
 
 [tool.poetry.dependencies]
 ray = { version = "^2.55", extras = ["serve"] }
+cryptography = ">=48,<49"   # checks a fixture attestation's signature (sis/fixture_attestation.py)
 # Milestone 1 (the proposer stub) needs no API client. When you reach Milestone 2
 # and want a real Claude call, add the SDK with its current version:
 #   poetry add anthropic

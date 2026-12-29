@@ -384,7 +384,8 @@ rejection files a bug in the work tracker automatically (`DevOps.file_bug`) —
 check there first, not just the episodic log. (A `no_change` outcome is *not* a
 failure: it files no bug and doesn't count toward the breaker. Neither is
 `inconclusive` — the benchmark saw the candidate as faster but could not prove
-it on a noisy machine, OMNI-41.) Three
+it on a noisy machine, OMNI-41, or a forecast beat its baseline and the interval
+could not confirm it, OMNI-216.) Three
 consecutive real failures trip the circuit breaker: it files a
 second, distinctly-titled `CIRCUIT BREAKER OPEN` bug and every further cycle
 returns `circuit_breaker_open` without spending anything. The breaker + spend
@@ -406,7 +407,8 @@ poetry run python -m sis.admin resume --reason "spike explained: one retried cal
 poetry run python -m sis.admin reset-breaker --reason "state file repaired; spend checked"
 ```
 
-`pause` refuses new cycles without tripping anything (the loop idles, and picks
+`status` also prints one line per modelled actor (what is live, which PR waits)
+and each contract's holdout budget. `pause` refuses new cycles without tripping anything (the loop idles, and picks
 up on `resume`); `reset-breaker` clears the trip and failure streak but **not**
 the accumulated spend (the hard cap can't be bypassed by a reset). After an
 unreadable-state boot, repair or move the state file aside *before* resetting,

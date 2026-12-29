@@ -1,6 +1,6 @@
 # From Class 2 to omnitrack — building a digital twin with omnibase
 
-**Status (v0.12.0).** Phases A and B (§4) are done; Phase C is under way with
+**Status (v0.13.0).** Phases A and B (§4) are done; Phase C is under way with
 its first stochastic contract, `ca_price_wholesale_dist` (OMNI-316).
 
 - **E1 is built:** the `Clock` port, `Sensor`/`SimSensor`, the sanitising door,
@@ -62,7 +62,7 @@ scalar for hundreds of components and nothing converges against it.
 | **Know the model is wrong** | ✅ prediction error and skill against climatology, the scored error series, `--loop-trigger model-error` (Phase B) | per-actor thresholds stay case by case (D9) |
 | **Model non-deterministic reaction** | ❌ | every gate compares values, not distributions |
 | **Hold live state across a swap** | ❌ | canary works *because* the target is stateless |
-| **Many targets in parallel** | ❌ | one contract per cycle; `Workspace.cloud` is a single slot (`DevOps` already holds one `ServeCloud` per contract) |
+| **Many targets in parallel** | ❌ | one contract per cycle and one loop per box; each contract has its own deploy slot (OMNI-357) |
 | **Catch emergent misbehaviour** | ❌ | every actor can pass locally while the system oscillates |
 
 Six gaps, five new components — the sixth ("know the model is wrong") is wiring, not a
@@ -206,14 +206,16 @@ comparison rather than single-output comparison.
 This is also where the **atomic actor swap** scoped out of
 [`SERVE_CANARY.md`](SERVE_CANARY.md) (and sketched in `DESIGN.md` §4: spin up the new
 version, shadow-run, swap the named-actor handle) comes home: E3 either *is* that design
-or must subsume it. Neither has a design doc yet — whoever schedules either piece first
-writes the one document, so drain/handoff machinery isn't built twice.
+or must subsume it. The Serve canary and develop blue/green are frozen as experimental
+until this phase (OMNI-209). Neither the swap nor E3 has a design doc yet — whoever
+schedules either piece first writes the one document, so drain/handoff machinery isn't
+built twice.
 
 ### E4 — Per-actor slots
 Registry entries, a deploy slot per modelled actor, an episodic partition per actor, and a
-budget share. Mechanically the smallest of the five; `Workspace.cloud` becoming a map
-rather than a single slot is most of it. **The CEO brake stays global** — N loops each
-honouring their own cap is N times the budget.
+budget share. The registry (OMNI-356, `sis/modelled_actors.py`) and the slots (OMNI-357, one
+per contract) are built. Mechanically the smallest of the five. **The CEO brake stays
+global** — N loops each honouring their own cap is N times the budget.
 
 ### E5 — Emergence gate
 Per-actor contracts cannot see oscillation, deadlock, or cascade. A second, slower
@@ -531,7 +533,8 @@ Go with the recommendation: budget + rotation, with burn measured from the episo
 Built: the budget (OMNI-207, `sis/holdout.py`), counted per held-out fixture from the
 episodic log, and rotation (OMNI-225, `scripts/build_fixture.py --rotate`): the weeks
 after the held-out set become the new one, the old set joins the training split, and
-both reach `specs/` by one human promotion (D12). Automating that promotion is OMNI-215.
+both reach `specs/` by one human promotion (D12), or by the weekly AWS box's signed
+re-draft (OMNI-215): of a fixture you already approved, never of a new one.
 
 **D6 — Event time or wall-clock?**
 *Recommend event time behind a `Clock` port, with wall-clock as one adapter.* Backtest and
@@ -601,6 +604,8 @@ error-budget firing pages and starts a cycle, skill decay starts one; the knobs 
 → *Demonstrated (OMNI-199, `scripts/phase_b_demo.py`): a seeded supply shock breaches the
 budget for two windows, pages and starts a cycle; a quiet market starts none. The scenario
 only starts the cycle; its candidate is still judged on held-out history (D4).*
+→ *Thresholds are per actor (OMNI-356): each modelled actor's declaration may set its own
+budget, floor and breach length; `model_error.*` is the default.*
 
 That's a decision to be made case by case, actor by actor and project by project. My opinion is to optimize the implementation
 of a model over time based on historic values/timelines. The situation for each actor can change suddenly and drastically - 
@@ -756,7 +761,8 @@ jump week of autumn 2022. It was re-scoped to price on 2026-10-30 because a skil
 answers that objection. A per-week tolerance cannot separate a good forecast from
 persistence, since both miss the jump week alike; `BacktestSkill` asks the question that
 does: is the candidate's mean absolute error over the held-out weeks far enough below
-persistence's, run on the same weeks in the trusted harness?
+persistence's, run on the same weeks in the trusted harness? Since OMNI-216 a paired
+interval must confirm it, and a tail budget replaces the per-week tolerance.
 That judges what the twin is for, forecasting, on the series the project already
 records. The LA spot price it reads as input is licensed, so its fixture is private
 ([SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md)). The sensor itself stays outside the loop's

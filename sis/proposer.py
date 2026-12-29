@@ -31,16 +31,20 @@ it stays fully cacheable regardless of which contract is active.
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import pathlib
 import re
+import threading
 import time
 from collections.abc import Sequence
-from typing import Any
+from collections.abc import Set as AbstractSet
+from dataclasses import dataclass, replace
+from typing import Any, Literal
 
-from sis import config, llm, pretest, workbench
-from sis.backtest import TrainingSplit
+from sis import config, episodic, llm, memorised, pretest, workbench
+from sis.backtest import Split, TrainingSplit, holdout
 from sis.contract import (
     Contract,
     Determinism,
@@ -48,6 +52,7 @@ from sis.contract import (
     OptimizationContract,
     default_contract,
 )
+from sis.events import EVENT_RULES
 from sis.paths import PROJECT_ROOT
 
 MODEL = llm.DEFAULT_ANTHROPIC_MODEL  # back-compat: the default model
@@ -91,6 +96,97 @@ class ProposalCutOff(RuntimeError):
     wrote (KNOWN_ISSUES L33, OMNI-78). The call's cost is recorded all the same
     (:func:`last_cost_usd`).
     """
+
+    # Which limit it met; their remedies differ (OMNI-353).
+    limit: Literal["output", "spend"] = "output"
+
+
+class WorkbenchSpent(ProposalCutOff):
+    """The workbench met its spend limit before the final answer could be sent."""
+
+    limit = "spend"
+
+
+class ProposalStopped(RuntimeError):
+    """Told to stop (:func:`stop`): no further model call or program was started."""
+
+
+# Set by :func:`stop` for the rest of this process. Only a parallel slot's
+# process is ever told to stop, and it makes one proposal (OMNI-353).
+_stopping = threading.Event()
+
+
+def stop() -> None:
+    """Start no further model call or program from this process (OMNI-353)."""
+    _stopping.set()
+
+
+def _check_not_stopped() -> None:
+    if _stopping.is_set():
+        raise ProposalStopped("another candidate of the same step passed first")
+
+
+@dataclass(frozen=True)
+class Proposal:
+    """What one proposal came back with, its cost included, whatever happened.
+
+    A value, not module state, so it can cross from the process that made it
+    to the one that judges it (OMNI-352). *candidate* is None when there is
+    nothing to judge, and *failure* then says why: ``cut_off`` at the output
+    limit or the workbench's spend limit (*limit* says which), ``refused``
+    before anything was sent, ``stopped``, or ``error``.
+    """
+
+    candidate: str | None
+    cost_usd: float = 0.0
+    model: str | None = None
+    usage: dict[str, Any] | None = None
+    failure: Literal["cut_off", "refused", "stopped", "error"] | None = None
+    reason: str = ""
+    limit: Literal["output", "spend"] | None = None
+
+    @property
+    def answered(self) -> bool:
+        """Whether a proposal came back, whole or cut off."""
+        return self.failure in (None, "cut_off")
+
+    @property
+    def sha(self) -> str | None:
+        """The short hash the candidate is recorded under."""
+        return (None if self.candidate is None else
+                hashlib.sha256(self.candidate.encode("utf-8")).hexdigest()[:12])
+
+
+def attempt(current_source: str, baseline_latency: float, **options: Any) -> Proposal:
+    """:func:`propose`, with every way it can end returned as a :class:`Proposal`.
+
+    An error is reported with what the call cost (OMNI-55), and named as the
+    proposer's: no proposal came back, so the steps after one are the wrong
+    place to look (OMNI-175).
+    """
+    reset_last_usage()  # a propose() that fails before its call reports none
+    met: Literal["output", "spend"] | None = None
+    try:
+        candidate = propose(current_source, baseline_latency, **options)
+    except ProposalCutOff as exc:
+        met = exc.limit
+        failed: tuple[Literal["cut_off", "refused", "stopped", "error"], str] = (
+            "cut_off", str(exc))
+    except ProposalStopped as exc:
+        failed = "stopped", str(exc)
+    except workbench.WorkbenchRefused as exc:
+        # Refused on a retry's larger limit it is a reason not to retry
+        # (OMNI-292); on a first call, a configuration that cannot work.
+        failed = (("refused", str(exc)) if options.get("output_limit") is not None else
+                  ("error", episodic.error_reason(
+                      exc, "in the proposer, while asking for the proposal")))
+    except Exception as exc:  # noqa: BLE001 - reported with its cost, never lost
+        failed = "error", episodic.error_reason(
+            exc, "in the proposer, while asking for the proposal")
+    else:
+        return Proposal(candidate, last_cost_usd(), last_model(), last_usage())
+    return Proposal(None, last_cost_usd(), last_model(), last_usage(), *failed, limit=met)
+
 
 # Stable, cacheable instructions (the system prompt). Kept byte-frozen — no
 # timestamps, per-request, or per-contract data — so prompt caching reuses it
@@ -179,6 +275,9 @@ def propose(
     history: Sequence[str] = (),
     findings: Sequence[str] = (),
     output_limit: int | None = None,
+    spend_usd: float | None = None,
+    number: int = 1,
+    task: str = "",
 ) -> str:
     """Return a candidate replacement for *contract*'s target module.
 
@@ -201,6 +300,14 @@ def propose(
     (OMNI-219): an argument, because configuration set after bootstrap does
     not reach the SWE's process.
 
+    *spend_usd* lowers ``proposer.workbench_spend_usd`` for this proposal, and
+    *number* is its place among those made for the same step (OMNI-353): from
+    the second on, the prompt asks for another approach than the obvious one.
+
+    *task* is what the engine itself asks of this proposal beyond the contract
+    (a staged sensor column to use, OMNI-367): an instruction, unlike *history*,
+    so never a candidate's or a reviewer's text. For a feature contract only.
+
     *contract* says what the candidate must implement and be judged by; it
     falls back to the bootstrap ``sum_of_divisors`` contract when omitted, so
     existing callers keep working unchanged.
@@ -216,12 +323,13 @@ def propose(
                          int(config.get("proposer.workbench_runs"))):
         assert isinstance(spec, FeatureContract)
         return _workbench_complete(
-            spec, _build_prompt(current_source, spec, history) + _findings_section(findings),
-            output_limit)
+            spec, _build_prompt(current_source, spec, history, task) + _findings_section(findings)
+            + _another_approach(number), output_limit, spend_usd)
     if isinstance(spec, FeatureContract):
         return _complete(_BUILD_SYSTEM_PROMPT,
-                         _build_prompt(current_source, spec, history)
-                         + _findings_section(findings), output_limit)
+                         _build_prompt(current_source, spec, history, task)
+                         + _findings_section(findings) + _another_approach(number),
+                         output_limit)
     if not isinstance(spec, OptimizationContract):  # pragma: no cover - two classes exist
         raise TypeError(f"no prompt for a {type(spec).__name__}")
     if findings:
@@ -281,7 +389,7 @@ def _user_prompt(current_source: str, baseline_latency: float, spec: Optimizatio
 
 
 def _build_prompt(current_source: str, spec: FeatureContract,
-                  history: Sequence[str] = ()) -> str:
+                  history: Sequence[str] = (), task: str = "") -> str:
     """The per-call prompt for building *spec*'s module from its specification.
 
     What the gauntlet judges it by, as far as the implementer may see it: the
@@ -309,17 +417,24 @@ def _build_prompt(current_source: str, spec: FeatureContract,
         parts.append(f"\nThe module that defines those laws, inputs and baselines:\n\n"
                      f"{oracle}\n")
     if spec.backtests:
-        parts.append(_backtest_bar(spec))
+        parts.append(_backtest_bar(memorised.judged_spec(spec, memorised.configured_rule())))
     split = pretest.shown(spec)
     if split is not None:
         # Less the pretest gate's validation tail when it screens (OMNI-325):
         # the tail's answers stay out of sample.
-        parts.append(_training_section(split))
+        parts.append(_training_section(split, pretest.held_out_series(spec.backtests)))
+    if task:
+        parts.append(f"\n{task}\n")
     parts.append(
         f"\nThe current module, which fails a gate (fix it):\n\n{current_source}\n"
         if current_source.strip() else "\nThere is no module yet: write it from scratch.\n")
     parts.append("\nReturn the complete module, correct and fully typed.")
     return "".join(parts) + _history_section(history, building=True)
+
+
+_TABLE_BAR = ("The module's literals may hold at most {limit} numbers, digits in text "
+              "included, and one of more than 6 digits counts once per 6: fit a few "
+              "coefficients, round them to 6 significant digits, never embed a table of values.")
 
 
 def _backtest_bar(spec: FeatureContract) -> str:
@@ -333,8 +448,19 @@ def _backtest_bar(spec: FeatureContract) -> str:
         return _sampled_bar(spec)
     lines = [f"\nIt must also pass {len(spec.backtests)} recorded episode(s), held out "
              "and not shown here, each called like the entry point with the state "
-             "known at that moment. Every episode must be passed:"]
-    for compare, tolerance in sorted({(bt.compare, bt.tolerance) for bt in spec.backtests}):
+             "known at that moment:"]
+    skill = spec.skill
+    tail = skill.tail if skill is not None else None
+    # With a tail budget the held-out episodes are judged together (OMNI-216).
+    single = [bt for bt in spec.backtests if tail is None or bt.split is not Split.HOLDOUT]
+    if single:
+        lines[0] = lines[0][:-1] + ". Every episode must be passed:"
+    if tail is not None:
+        lines.append(
+            "- every answer a finite number, and at most "
+            f"{tail.allowed(len(holdout(spec.backtests)))} of the held-out ones off by more "
+            f"than {tail.beyond:.0%} of the recorded value (relative)")
+    for compare, tolerance in sorted({(bt.compare, bt.tolerance) for bt in single}):
         if compare == "within_tolerance":
             lines.append(f"- each answer within {tolerance:.0%} of the recorded value "
                          "(relative)")
@@ -343,14 +469,16 @@ def _backtest_bar(spec: FeatureContract) -> str:
         else:
             lines.append(f"- each answer accepted by comparator `{compare}` at "
                          f"tolerance {tolerance:g}")
-    skill = spec.skill
     if skill is not None:
+        confirmed = (f", confirmed by a paired {skill.confidence:.0%} interval"
+                     if skill.confidence is not None else "")
         lines.append(
             f"- and over all of them together, your mean absolute error must be at least "
             f"{skill.margin:.0%} below that of the baseline `{skill.baseline}` defined in "
-            "the module above. Matching the baseline is a rejection: the module must "
+            f"the module above{confirmed}. Matching the baseline is a rejection: the module must "
             "carry information the baseline ignores.")
-    lines.append("A rejection names the rule and the episode that failed it, never a "
+    lines.append(_TABLE_BAR.format(limit=memorised.configured_limit()))
+    lines.append("A rejection names the rule that failed, never which held-out episode, a "
                  "recorded value or by how much it was missed.")
     return "\n".join(lines) + "\n"
 
@@ -399,18 +527,23 @@ def _sampled_bar(spec: FeatureContract) -> str:
         )
         lines.append(f"- the scenario bounds defined in the module above must hold for "
                      f"your samples: {rules}.")
+    lines.append(_TABLE_BAR.format(limit=memorised.configured_limit()))
     lines.append("A rejection names the rule that failed, never a recorded value or by "
                  "how much it was missed.")
     return "\n".join(lines) + "\n"
 
 
-def _training_section(training: TrainingSplit) -> str:
+def _training_section(training: TrainingSplit, shown: AbstractSet[str] | None = None) -> str:
     """The training split as compact tables the model can fit on (OMNI-205).
 
     One table per series (``period value``), because mixed anchors are not
     aligned (Friday stocks, Monday prices; :mod:`sis.replay`). Everything in it
     is committed under ``specs/`` and became known before the first held-out
     question, so it shows nothing git does not and nothing of the exam.
+
+    *shown* names the series an episode's state shows
+    (:func:`sis.pretest.held_out_series`); any other one is context. Not known,
+    only the event flags are taken for context.
     """
     state = training.state
     by_series: dict[str, list[dict[str, Any]]] = {}
@@ -424,14 +557,15 @@ def _training_section(training: TrainingSplit) -> str:
         "a row per period (`period value`); in an episode a value appears only once "
         "it was published (its `known_at`), which is the day of its period or later. "
         f"Fit your model on it. The series to forecast is `{training.target}`.\n"]
-    # Another source's series is context (OMNI-227, the refinery-outage events):
-    # shown here to learn from, never in an episode's state.
-    own = {str(r.get("source")) for r in by_series.get(training.target, [])}
+    # A series no episode shows is context (OMNI-227, the refinery-outage events):
+    # here to learn from. An adopted sensor column has another source than the
+    # target too, but the episodes show it (OMNI-367).
     for series in sorted(by_series):
         records = sorted(by_series[series], key=lambda r: str(r["event_time"]))
         unit = records[0].get("unit", "")
         context = ("; context only: an episode's state never shows it"
-                   if own and str(records[0].get("source")) not in own else "")
+                   if (series not in shown if shown is not None
+                       else records[0].get("source") == EVENT_RULES.source) else "")
         parts.append(f"\n{series} ({unit}), {len(records)} periods{context}:\n")
         parts.append("".join(f"{str(r['event_time'])[:10]} {r['value']}\n" for r in records))
     if state["absent"]:
@@ -480,11 +614,26 @@ def _findings_section(findings: Sequence[str]) -> str:
     )
 
 
+def _another_approach(number: int) -> str:
+    """What the second and later proposals of one step are also told (OMNI-353). Pure.
+
+    They start from the same prompt at the same time, so without this they
+    tend to come back as near-copies, which are judged and paid for twice.
+    """
+    if number <= 1:
+        return ""
+    return (f"\n\nThis is proposal {number} of several made independently for this task. "
+            "The first one takes the approach that looks best at once. Choose a clearly "
+            "different one that you can justify, for example another model structure, other "
+            "inputs or another way to fit, not a variation of its numbers.")
+
+
 def _complete(system: str, user_prompt: str, output_limit: int | None = None) -> str:
     """One call to the configured LLM (sis.llm); its cost and model are recorded."""
     max_tokens = (int(config.get("proposer.output_limit")) if output_limit is None
                   else int(output_limit))
     global _last_cost_usd, _last_model, _last_usage
+    _check_not_stopped()
     try:
         response = llm.get_llm_client().complete(
             system=system, user=user_prompt, max_tokens=max_tokens)
@@ -503,7 +652,8 @@ def _complete(system: str, user_prompt: str, output_limit: int | None = None) ->
 
 
 def _workbench_complete(spec: FeatureContract, user_prompt: str,
-                        output_limit: int | None = None) -> str:
+                        output_limit: int | None = None,
+                        spend_usd: float | None = None) -> str:
     """A proposal made with the workbench (OMNI-206): run code, then answer.
 
     A conversation in which the model may call ``run_python``, one run per
@@ -517,6 +667,8 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
     """
     global _last_cost_usd, _last_model, _last_usage
     limits = workbench.Limits.from_config()
+    if spend_usd is not None:
+        limits = replace(limits, spend_usd=min(limits.spend_usd, spend_usd))
     final_limit = (int(config.get("proposer.output_limit")) if output_limit is None
                    else int(output_limit))
     client = llm.get_llm_client()
@@ -528,7 +680,9 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
     messages: list[dict[str, Any]] = [
         {"role": "user", "content": [{"type": "text", "text": user_prompt}]}]
     size = client.count_input(system=system, messages=messages, tools=tools)
-    if (workbench.turn_bound_usd(size, final_limit, client.model) > limits.spend_usd):
+    closed_bytes = len(_WORKBENCH_CLOSED.encode("utf-8"))
+    if (workbench.turn_bound_usd(size + closed_bytes, final_limit, client.model)
+            > limits.spend_usd):
         raise workbench.WorkbenchRefused(
             f"proposer.workbench_spend_usd={limits.spend_usd:g} cannot cover even the "
             f"answer (output limit {final_limit}) on a {size}-token prompt")
@@ -544,13 +698,13 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
                                             client.model))
         if not open_:
             _add_text(messages[-1], _WORKBENCH_CLOSED)
-            if turns > 0:
-                size += len(_WORKBENCH_CLOSED.encode("utf-8"))
+            size += len(_WORKBENCH_CLOSED.encode("utf-8"))
         limit = limits.turn_limit if open_ else final_limit
         if _last_cost_usd + workbench.turn_bound_usd(size, limit, client.model) > limits.spend_usd:
-            raise ProposalCutOff(
+            raise WorkbenchSpent(
                 f"the workbench reached its ${limits.spend_usd:g} spend limit before the "
                 f"final answer (max_tokens={limit}) could be sent")
+        _check_not_stopped()
         remember = getattr(client, "remember_input_count", None)
         if callable(remember):
             remember(size)
@@ -567,8 +721,12 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
         if counts is not None:
             for key in totals:
                 totals[key] += int(getattr(counts, key))
+        # The totals cover every turn, a limit only one call: the last turn's own
+        # count and limit are what can be compared (OMNI-347).
         _last_usage = {**totals, "output_limit": final_limit, "stop_reason": reply.stop_reason,
-                       "turns": turns, "workbench_runs": runs}
+                       "turns": turns, "workbench_runs": runs,
+                       "last_output_tokens": counts.output_tokens if counts else None,
+                       "last_output_limit": limit}
         if not open_ or (not turn.calls and not reply.truncated):
             if reply.truncated:
                 raise ProposalCutOff(
@@ -594,6 +752,7 @@ def _workbench_complete(spec: FeatureContract, user_prompt: str,
             elif index > 0:
                 text, failed = "not run: one run per turn; only the first was run", True
             else:
+                _check_not_stopped()   # it may have come while the model answered
                 runs += 1
                 remaining = limits.wall_seconds - (time.monotonic() - started)
                 exit_code, output = workbench.run(

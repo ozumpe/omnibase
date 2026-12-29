@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import json
 import pathlib
@@ -374,3 +375,145 @@ def test_default_text_output_limit_covers_thinking_within_spend_cap() -> None:
     worst = text_signals.call_bound_usd(len(shown), bounds.output_tokens,
                                         llm.DEFAULT_ANTHROPIC_MODEL)
     assert worst <= bounds.spend_usd
+
+
+def test_contracts_judged_on_one_fixture_share_its_text_schema(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-371: the weekly run names ca_price_wholesale_dist, which has no entry.
+    from sis.contract import REGISTERED_CONTRACTS, FeatureContract
+    from sis.holdout import fixture_home
+
+    monkeypatch.setitem(text_signals.TEXT_ADAPTERS, SOURCE, Adapter({}))
+    (tmp_path / f"{SOURCE}.jsonl").write_text("", encoding="utf-8")
+    homes = {f"specs/{name}": schema for name, schema in text_signals.SCHEMAS.items()}
+    shared = {c.name: homes[home] for c in REGISTERED_CONTRACTS
+              if isinstance(c, FeatureContract) and c.training is not None
+              and (home := fixture_home(c.backtests)) in homes}
+    assert {CONTRACT, f"{CONTRACT}_dist"} <= set(shared)
+    for name, schema in shared.items():
+        assert text_signals.schema_for(name) is schema
+        text_signals.signals(name, client=FakeModel({}), fetch=Fetcher({}), adapters={},
+                             approved={}, seen=tmp_path / "seen", bounds=BOUNDS)
+        [(rules, _)] = scout.text_traces(name, approved(), tmp_path).values()
+        assert rules == schema.rules(SOURCE)
+    # Another contract still has none.
+    for other in ("roman", "sort", "no_such_contract"):
+        assert text_signals.schema_for(other) is None
+        with pytest.raises(text_signals.TextRefused, match="no text schema"):
+            text_signals.signals(other, client=FakeModel({}), fetch=Fetcher({}))
+
+
+# --- a call that fails keeps what was paid for (OMNI-370) --------------------------
+
+
+class FailsOn(FakeModel):
+    """Raises *error* for the document whose text holds *marker*."""
+
+    def __init__(self, marker: str, error: BaseException) -> None:
+        super().__init__({"Martinez": {"events": [outage_event()]}}, cost=0.01)
+        self.marker, self.error = marker, error
+
+    def complete(self, *, system: str, user: str, max_tokens: int) -> llm.LLMResponse:
+        if self.marker in user:
+            self.prompts.append(user)
+            raise self.error
+        return super().complete(system=system, user=user, max_tokens=max_tokens)
+
+
+def lost_call() -> llm.LLMCallFailed:
+    return llm.LLMCallFailed("connection lost near: secret page text", cost_usd=0.02, model=MODEL)
+
+
+@pytest.mark.parametrize(("error", "spent"), [
+    (lost_call(), 0.03),                                    # perhaps billed: charged
+    (ConnectionRefusedError("secret page text"), 0.01),     # refused before billing
+    (SystemExit(143), 0.01),                                # the runner's time limit
+])
+def test_a_failed_call_keeps_the_flags_already_paid_for(tmp_path: pathlib.Path,
+                                                        error: BaseException,
+                                                        spent: float) -> None:
+    outcome = text_signals.Outcome()
+    if isinstance(error, SystemExit):
+        with pytest.raises(SystemExit):
+            go(tmp_path, FailsOn("SYSTEM", error), outcome=outcome)
+    else:
+        go(tmp_path, FailsOn("SYSTEM", error), outcome=outcome)
+        report = text_signals.report(outcome)
+        assert "1 document(s) left for the next run" in outcome.skipped[SOURCE]
+        assert outcome.failed == 1 and "secret page text" not in report
+    assert outcome.spent_usd == pytest.approx(spent)
+    week = text_signals.week_end(datetime.date(2022, 10, 3))
+    assert flags_in_trace(tmp_path)[("refinery_outage.california", week)].value == 1.0
+
+    again = FakeModel({})
+    later = go(tmp_path, again, now=NOW + datetime.timedelta(days=7))
+    assert later.skipped_seen == 1 and len(again.prompts) == 1     # only the unread one
+    assert "SYSTEM" in again.prompts[0]
+
+
+def test_a_flag_in_the_document_left_unread_is_raised_by_the_next_run(
+        tmp_path: pathlib.Path) -> None:
+    """The cut-short run wrote its week as 0; the later 1 replaces it."""
+    urls = {f"https://{HOST}/quiet": published(5), f"https://{HOST}/outage": published(6)}
+    text = {f"https://{HOST}/quiet": "<p>All quiet at the port.</p>",
+            f"https://{HOST}/outage": OUTAGE}
+    key = ("refinery_outage.california", text_signals.week_end(datetime.date(2022, 10, 3)))
+    go(tmp_path, FailsOn("Martinez", lost_call()), adapters={SOURCE: Adapter(urls)},
+       fetch=Fetcher(text))
+    assert flags_in_trace(tmp_path)[key].value == 0.0
+    go(tmp_path, FakeModel({"Martinez": {"events": [outage_event()]}}),
+       adapters={SOURCE: Adapter(urls)}, fetch=Fetcher(text), now=NOW + datetime.timedelta(days=1))
+    assert flags_in_trace(tmp_path)[key].value == 1.0
+
+
+def test_a_failed_call_costs_its_own_source_only(tmp_path: pathlib.Path) -> None:
+    other = "other_notices"
+    sources = approved()
+    sources[other] = dataclasses.replace(sources[SOURCE], id=other)
+    fetch = Fetcher({f"https://{HOST}/a": INJECTION, f"https://{HOST}/b": OUTAGE})
+    outcome = go(tmp_path, FailsOn("SYSTEM", lost_call()), approved=sources, fetch=fetch,
+                 adapters={SOURCE: Adapter({f"https://{HOST}/a": published(6)}),
+                           other: Adapter({f"https://{HOST}/b": published(6)})})
+    assert SOURCE in outcome.skipped and SOURCE not in outcome.captured
+    assert other in outcome.captured and len(outcome.flags) == 1
+    assert not (tmp_path / "traces" / f"{SOURCE}.jsonl").exists()   # nothing read, no zeros
+
+
+def test_documents_are_seen_only_once_their_flags_are_written(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def full(*_: object) -> str:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(text_signals, "_record", full)
+    with pytest.raises(OSError, match="disk full"):
+        go(tmp_path, FakeModel({}))
+    assert text_signals.read_seen(tmp_path / "seen.jsonl") == set()
+
+
+@pytest.mark.parametrize(("failed", "code"), [(0, 0), (1, 1)])
+def test_the_command_fails_when_a_call_did(monkeypatch: pytest.MonkeyPatch, failed: int,
+                                           code: int) -> None:
+    monkeypatch.setattr(text_signals, "run",
+                        lambda *_, **__: text_signals.Outcome(failed=failed))
+    monkeypatch.setattr("sis.adapters_real.sns_pager", lambda: None)
+    monkeypatch.setattr("sis.research._exit_on_sigterm", lambda: None)
+    assert text_signals.main(["run", "--contract", CONTRACT]) == code
+
+
+def test_text_signals_run_exits_cleanly_without_adapters_even_below_budget(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-379 (M72): with no configured text adapters, run() returns an empty
+    # Outcome without reserving discovery.text_spend_usd ($0.50) or refusing.
+    from sis import episodic
+
+    store = episodic.JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    store.save_state("ceo", {"spent_usd": 2.40, "version": 1, "lineage": "l1"})
+    sources = tmp_path / "sensor_sources.json"
+    sources.write_text('{"sources": []}', encoding="utf-8")
+    monkeypatch.setenv("SIS_BUDGET_USD", "2.50")
+    monkeypatch.setenv("SIS_TEXT_SPEND_USD", "0.50")
+
+    outcome = text_signals.run(CONTRACT, fetch=lambda _u: "", store=store,
+                               sources=sources, adapters={})
+    assert outcome.spent_usd == 0.0 and outcome.failed == 0
+    assert store.load_state("ceo")["spent_usd"] == pytest.approx(2.40)

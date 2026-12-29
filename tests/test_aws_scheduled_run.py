@@ -1,6 +1,7 @@
 """Tests for scripts/aws_scheduled_run.py — a scheduled AWS run (OMNI-168, no AWS calls)."""
 
 import dataclasses
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -116,7 +117,9 @@ case "$1 $2" in
         echo "upload failed: An error occurred (AccessDenied) when calling PutObject" >&2
         exit 1
       fi
-      dst="$FAKE_BUCKET/${4#s3://*/}"; mkdir -p "$dst"; cp -R "$3/." "$dst"; exit 0 ;;
+      dst="$FAKE_BUCKET/${4#s3://*/}"
+      if [[ " $* " == *" --delete "* ]]; then rm -rf "$dst"; fi
+      mkdir -p "$dst"; cp -R "$3/." "$dst"; exit 0 ;;
     esac
     src="$FAKE_BUCKET/${3#s3://*/}"
     if [ -n "${FAKE_SYNC_DENIED:-}" ] && [[ $3 == *"$FAKE_SYNC_DENIED"* ]]; then
@@ -157,6 +160,10 @@ case "$1 $2" in
       echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2
       exit 254
     fi
+    if [ -n "${FAKE_STOCKS_DENIED:-}" ] && [ "$key" = traces/eia_stocks.jsonl ]; then
+      echo "An error occurred (403) when calling the HeadObject operation: Forbidden" >&2
+      exit 254
+    fi
     if [ "$op" = put-object ] && [ -n "$none" ]; then
       mkdir -p "$(dirname "$obj")"
       if [ -n "${FAKE_RACE_NEW:-}" ]; then echo "$FAKE_RACE_NEW" > "$obj"; fi
@@ -191,6 +198,12 @@ esac
 _FAKE_POETRY = """#!/bin/bash
 echo "poetry $*" >> "$HOME/calls"
 case "$*" in *main.py*)
+  # A cycle that judged the staged column (OMNI-367) and passed.
+  if [ -n "${FAKE_STAGED_PASS:-}" ] && [ -d runtime/contract_staging/ca_price_wholesale ]; then
+    mkdir -p runtime/discovery/adoption_models
+    echo "held" > runtime/discovery/adoption_models/d1.py
+    echo passed >> runtime/discovery/adoptions.jsonl
+  fi
   if [ -n "${FAKE_LOOP_SAYS:-}" ]; then echo "$FAKE_LOOP_SAYS"; fi
   echo "[sis] artifacts synced to s3://the-bucket/runs/20261127-1500/ (loop.log)"
   echo "llm ${SIS_LLM_PROVIDER:-} ${SIS_LLM_MODEL:-} ${SIS_REVIEWER_LLM_PROVIDER:-}\
@@ -204,6 +217,12 @@ case "$*" in
       echo '{"kind": "reading", "value": 4.321}' >> "$trace"
     fi
     echo "capture: 1 new value"
+    if [ -z "${FAKE_NO_STOCKS:-}" ] && [ -z "${FAKE_STOCKS_FAILED:-}" ]; then
+      echo '{"kind": "capture"}' >> runtime/sensor_traces/eia_stocks.jsonl
+    fi
+    if [ -z "${FAKE_NO_SUPPLY:-}" ] && [ -z "${FAKE_SUPPLY_FAILED:-}" ]; then
+      echo '{"kind": "capture"}' >> runtime/sensor_traces/eia_supply.jsonl
+    fi
     for _ in $(seq "${FAKE_SCORED:-0}"); do
       echo '{"target": "LA", "actual": 4.321}' >> runtime/episodic_scored.jsonl
     done
@@ -214,11 +233,24 @@ case "$*" in
   *"python -m sis.research run"*)
     mkdir -p runtime/discovery; echo '{"week": "w"}' >> runtime/discovery/researched.jsonl
     exit "${FAKE_RESEARCH_EXIT:-0}" ;;
+  *"python -m sis.adoption stage"*)
+    if [ -n "${FAKE_ADOPTION_EXIT:-}" ]; then exit "$FAKE_ADOPTION_EXIT"; fi
+    staged=runtime/contract_staging/ca_price_wholesale
+    if [ -f "$staged/MANIFEST.json" ]; then echo "a column waits for a review"
+    else mkdir -p "$staged"; echo "$RANDOM$RANDOM" > "$staged/MANIFEST.json"; fi ;;
   *"run python -c"*ScoredWeek*)
     if grep -q torn runtime/episodic_scored.jsonl; then
       echo "JSONDecodeError: Expecting value" >&2; exit 1
     fi
     grep -c . runtime/episodic_scored.jsonl || true ;;
+  *"run python -c"*EIA_STOCK_RULES*)
+    if [ -n "${FAKE_STOCKS_UNREADABLE:-}" ]; then echo "TraceRefused: line 2" >&2; exit 1; fi
+    if [ -n "${FAKE_STOCKS_ISSUES:-}" ]; then echo "$FAKE_STOCKS_ISSUES"; fi ;;
+  *"run python -c"*EIA_STOCKS_TRACE*)
+    if [ -n "${FAKE_NO_STOCKS:-}" ]; then exit 1; fi ;;
+  *"run python -c"*EIA_SUPPLY_RULES*) ;;
+  *"run python -c"*EIA_SUPPLY_TRACE*)
+    if [ -n "${FAKE_NO_SUPPLY:-}" ]; then exit 1; fi ;;
   *"run python -c"*)
     if [ -n "${FAKE_UNREADABLE:-}" ]; then echo "TraceRefused: line 3 is not JSON" >&2; exit 1; fi
     echo "$(wc -l < "$trace") readings and 0 stated absences read back" ;;
@@ -289,6 +321,20 @@ def test_a_private_fixture_is_fetched_and_checked_before_the_run(tmp_path: pathl
     assert "main.py --contract ca_price_wholesale" in calls
     private = home / "omnibase" / "specs" / "ca_price_wholesale" / "private"
     assert (private / "2020-01-13.fixture.json").read_bytes() == _EPISODES["2020-01-13"]
+
+
+def test_a_redrafted_fixtures_weeks_come_from_their_own_folder(tmp_path: pathlib.Path) -> None:
+    # OMNI-215: the box that drafted them may write only under fixtures/.
+    home = _box(tmp_path, uploaded=_EPISODES, indexed=_EPISODES)
+    index = home / "omnibase" / "specs" / "ca_price_wholesale" / "private.json"
+    digest = hashlib.sha256(index.read_bytes()).hexdigest()
+    bucket = tmp_path / "bucket"
+    new = bucket / "fixtures" / "ca_price_wholesale" / digest
+    new.mkdir(parents=True)
+    (bucket / "specs" / "ca_price_wholesale" / "private").rename(new / "private")
+    code, log, _ = _run_box(tmp_path, home)
+    assert code == 0, log
+    assert "2 episode(s) fetched and checked against private.json" in log
 
 
 @pytest.mark.parametrize("uploaded, bucket, says", [
@@ -437,6 +483,123 @@ def test_without_a_bucket_nothing_is_captured(tmp_path: pathlib.Path) -> None:
     code, log, calls = _run_box(tmp_path, home, contract="roman", bucket=None)
     assert code == 0, log
     assert "s3api" not in calls and "capture_sensor.py" not in calls
+
+
+# --- the stocks trace outlives the box (OMNI-328) -------------------------------
+
+_STOCKS_KEY = "traces/eia_stocks.jsonl"
+
+
+def test_the_first_run_seeds_the_stocks_trace_and_the_next_appends(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra=_TOPIC)
+    kept = tmp_path / "bucket" / _STOCKS_KEY
+    assert code == 0 and kept.read_bytes().count(b"\n") == 1, log
+    assert "stocks trace: 0 -> 1 lines, written back to the bucket" in log
+    (home / "omnibase" / sr.STOCKS.path).unlink()              # the next box starts empty
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra=_TOPIC)
+    assert code == 0 and kept.read_bytes().count(b"\n") == 2, log
+    assert "sns publish" not in calls
+
+
+def test_a_release_without_the_stocks_leaves_them_alone(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    trace = _seed(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_NO_STOCKS": "1"})
+    assert code == 0, log
+    assert trace.read_bytes().count(b"\n") == 4
+    assert f"put-object {_STOCKS_KEY}" not in calls and "sns publish" not in calls
+
+
+@pytest.mark.parametrize("extra", [
+    {"FAKE_STOCKS_UNREADABLE": "1"},
+    {"FAKE_STOCKS_FAILED": "1"},
+    {"FAKE_RACE": "another writer", "FAKE_RACE_KEY": _STOCKS_KEY},
+    {"FAKE_STOCKS_DENIED": "1"},
+], ids=["unreadable", "capture-failed", "changed-meanwhile", "denied"])
+def test_stocks_that_cannot_be_kept_page_and_touch_nothing_else(
+        tmp_path: pathlib.Path, extra: dict[str, str]) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    trace = _seed(tmp_path)
+    kept = tmp_path / "bucket" / _STOCKS_KEY
+    kept.write_bytes(b'{"kind": "capture"}\n')
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra={**_TOPIC, **extra})
+    assert code == 0, log
+    raced = extra.get("FAKE_RACE")
+    assert kept.read_bytes() == b'{"kind": "capture"}\n' + (f"{raced}\n".encode() if raced else b"")
+    assert "[scheduled] stocks trace: " in log and "the bucket's copy is unchanged" in log
+    assert calls.count("sns publish") == 1
+    # The trace the models read is kept, and the loop's run goes on.
+    assert trace.read_bytes().count(b"\n") == 4 and "main.py --contract roman" in calls
+
+
+def test_stocks_with_capture_issues_write_back_and_page(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    kept = tmp_path / "bucket" / _STOCKS_KEY
+    kept.write_bytes(b'{"kind": "capture"}\n')
+    code, log, calls = _run_box(
+        tmp_path, home, contract="roman",
+        extra={**_TOPIC, "FAKE_STOCKS_ISSUES": "2 refused, 1 missing"})
+    assert code == 0, log
+    assert kept.read_bytes().count(b"\n") == 2
+    assert "capture reported 2 refused, 1 missing" in log
+    assert calls.count("sns publish") == 1
+
+
+# --- so does the monthly supply trace (OMNI-329) ---------------------------------
+
+
+def test_the_supply_trace_is_kept_beside_the_stocks(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    for lines in (1, 2):
+        code, log, calls = _run_box(tmp_path, home, contract="roman", extra=_TOPIC)
+        assert code == 0, log
+        for side in sr.SIDE_TRACES:
+            kept = tmp_path / "bucket" / side.key
+            assert kept.read_bytes().count(b"\n") == lines, log
+            (home / "omnibase" / side.path).unlink()
+            assert f"{side.name} trace: {lines - 1} -> {lines} lines" in log
+    assert "sns publish" not in calls
+
+
+@pytest.mark.parametrize("extra, pages", [({"FAKE_NO_SUPPLY": "1"}, 0),
+                                          ({"FAKE_SUPPLY_FAILED": "1"}, 1)],
+                         ids=["older-release", "capture-failed"])
+def test_a_supply_trace_that_is_not_captured_leaves_the_stocks_kept(
+        tmp_path: pathlib.Path, extra: dict[str, str], pages: int) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    trace = _seed(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, contract="roman", extra={**_TOPIC, **extra})
+    assert code == 0, log
+    assert (tmp_path / "bucket" / sr.STOCKS.key).exists()
+    assert not (tmp_path / "bucket" / sr.SUPPLY.key).exists()
+    assert calls.count("sns publish") == pages
+    assert trace.read_bytes().count(b"\n") == 4 and "main.py --contract roman" in calls
+
+
+def test_a_side_traces_read_back_reports_what_its_capture_refused(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    # The inline script itself, on a real trace: the fake box only answers for it.
+    import sis.adapters_real as eia
+    from sis.sensor_trace import Fetched, append, capture_lines
+
+    trace = tmp_path / "eia_supply.jsonl"
+    fetched = [Fetched("PET.MTTUPUS1.M", "Thousand Barrels",
+                       [(eia.eia_month("202609"), 618_346), (eia.eia_month("202608"), 5.0e9)])]
+    append(trace, lambda prior: capture_lines(
+        prior, fetched, eia.EIA_SUPPLY_RULES, capture="eia-20261227T000000Z-ab",
+        fetched_at=datetime.datetime(2026, 12, 27, tzinfo=datetime.UTC),
+        published=lambda name, period: eia.eia_published(name, period, eia.EIA_SUPPLY_SERIES),
+        provenance={}))
+    monkeypatch.setattr(eia, "EIA_SUPPLY_TRACE", trace)
+    exec(compile(sr.SUPPLY.read_back, "read_back", "exec"), {})  # noqa: S102 - our own text
+    said = capsys.readouterr().out.strip()
+    assert said == f"1 refused, {len(eia.EIA_SUPPLY_SERIES) - 1} missing"
 
 
 # --- the scored error series outlives the box (OMNI-232) -----------------------
@@ -781,12 +944,12 @@ class _FakeSSM:
         return {"InstanceInformationList": [{"PingStatus": "Online"}]}
 
     def send_command(self, **kw: Any) -> dict[str, Any]:
-        commands = kw["Parameters"]["commands"]
-        self.sent.append(commands)
-        joined = "\n".join(commands)
-        if "tmux new-session" in joined:
+        assert kw["DocumentName"] == "sis-first-run-box-step"
+        [step] = kw["Parameters"]["Step"]
+        self.sent.append(step)
+        if step == "start":
             self._out = self.start_out
-        elif "awk" in joined:
+        elif step == "tail":
             self._out = self.logs.pop(0) if len(self.logs) > 1 else self.logs[0]
         else:
             self._out = ""
@@ -811,7 +974,7 @@ def test_a_run_that_holds_is_stopped_and_the_box_is_stopped() -> None:
     assert out.interrupted and out.instance_stopped and out.error is None
     assert out.state.phase is sr.Phase.EXITED and out.state.synced
     assert ec2.calls == ["start", "stop"]
-    assert any("C-c" in " ".join(c) for c in ssm.sent)
+    assert "interrupt" in ssm.sent
 
 
 def test_a_box_that_is_already_running_is_never_touched() -> None:
@@ -842,7 +1005,7 @@ class _FlakySSM(_FakeSSM):
         self.failures = failures
 
     def get_command_invocation(self, **kw: Any) -> dict[str, Any]:
-        polling = "awk" in "\n".join(self.sent[-1])
+        polling = self.sent[-1] == "tail"
         if polling and self.failures:
             self.failures -= 1
             raise ConnectionError("Could not connect to the endpoint URL")
@@ -882,7 +1045,7 @@ def test_sigterm_stops_the_loop_waits_for_its_sync_and_stops_the_box() -> None:
     ticks = iter(range(0, 10**6, 60))
     out = sr.run_once(box, _cfg(), clock=lambda: float(next(ticks)), say=lambda m: None)
     assert out.error and "SIGTERM" in out.error
-    assert out.interrupted and any("C-c" in " ".join(c) for c in ssm.sent)
+    assert out.interrupted and "interrupt" in ssm.sent
     assert out.state.synced and out.instance_stopped and ec2.calls == ["start", "stop"]
 
 
@@ -902,60 +1065,6 @@ def test_the_sigterm_handler_raises_once_then_ignores_the_rest() -> None:
 def test_the_report_says_when_the_box_was_not_stopped() -> None:
     out = sr.Outcome(started=True, instance_stopped=False)
     assert "instance stopped: NO, take it down by hand" in sr.report(_cfg(), out)
-
-
-# --- an ephemeral box: built with tofu, destroyed after (OMNI-169) -------------
-
-def test_box_vars_check_every_value_that_reaches_tofu() -> None:
-    assert sr.BoxVars(run_id=RUN).args() == ["-var=region=us-east-1",
-                                             "-var=name_prefix=sis-first-run",
-                                             f"-var=run_id={RUN}"]
-    v = sr.BoxVars(run_id=RUN, repo_ref="develop", allow_branch_ref=True)
-    assert "-var=repo_ref=develop" in v.args() and "-var=allow_branch_ref=true" in v.args()
-    assert "-var=repo_ref=v0.3.8" in sr.BoxVars(run_id=RUN, repo_ref="v0.3.8").args()
-    for bad in [{"repo_ref": "develop"},  # a branch, not said out loud (OMNI-63)
-                {"repo_ref": "v1 -var=x=y", "allow_branch_ref": True},
-                {"repo_ref": "../x", "allow_branch_ref": True},
-                {"region": "us-east-1 -x"}, {"name_prefix": "A b"}, {"run_id": "now"}]:
-        with pytest.raises(ValueError):
-            sr.BoxVars(**{"run_id": RUN, **bad})
-
-
-def test_tofu_keeps_its_state_in_the_bucket_and_never_asks() -> None:
-    cmds = sr.tofu_commands(sr.BoxVars(run_id=RUN), "sis-first-run-artifacts-123456789012")
-    assert "-backend-config=bucket=sis-first-run-artifacts-123456789012" in cmds["init"]
-    assert f"-backend-config=key={sr.STATE_KEY}" in cmds["init"]
-    for step in ("apply", "destroy"):
-        assert "-auto-approve" in cmds[step] and "-input=false" in cmds[step]
-    with pytest.raises(ValueError):
-        sr.tofu_commands(sr.BoxVars(run_id=RUN), "Bad Bucket")
-
-
-def _zip_with_tofu(tmp_path: pathlib.Path) -> bytes:
-    import zipfile
-
-    z = tmp_path / "t.zip"
-    with zipfile.ZipFile(z, "w") as zf:
-        zf.writestr("tofu", "#!/bin/sh\necho tofu\n")
-    return z.read_bytes()
-
-
-def test_tofu_is_installed_only_with_the_pinned_checksum(tmp_path: pathlib.Path,
-                                                          monkeypatch: pytest.MonkeyPatch) -> None:
-    import hashlib
-
-    data = _zip_with_tofu(tmp_path)
-    arch = sr.tofu_arch()
-    with pytest.raises(RuntimeError, match="is not the pinned"):
-        sr.install_tofu(tmp_path / "cache", fetch=lambda url: data)
-    assert not (tmp_path / "cache" / f"tofu-{sr.TOFU_VERSION}-{arch}" / "tofu").exists()
-    monkeypatch.setitem(sr.TOFU_SHA256, arch, hashlib.sha256(data).hexdigest())
-    urls: list[str] = []
-    path = sr.install_tofu(tmp_path / "cache", fetch=lambda url: urls.append(url) or data)
-    assert path.read_text().startswith("#!/bin/sh") and path.stat().st_mode & 0o100
-    assert urls == [f"https://github.com/opentofu/opentofu/releases/download/"
-                    f"v{sr.TOFU_VERSION}/tofu_{sr.TOFU_VERSION}_linux_{arch}.zip"]
-    assert sr.install_tofu(tmp_path / "cache", fetch=lambda url: b"never") == path  # cached
 
 
 _BOOTSTRAP = pathlib.Path(__file__).resolve().parent.parent / "scripts" / "aws_bootstrap.sh"
@@ -1011,17 +1120,8 @@ def test_the_bootstrap_is_valid_shell() -> None:
     assert result.returncode == 0, result.stderr
 
 
-def test_the_bootstrap_check_is_valid_shell_and_reads_three_states(tmp_path: pathlib.Path) -> None:
-    path = tmp_path / "boot.sh"
-    path.write_text("\n".join(sr.bootstrap_commands()) + "\n")
-    assert subprocess.run(["bash", "-n", str(path)], check=False).returncode == 0
-    assert sr.boot_state("SIS_BOOT done\n") == "done"
-    assert sr.boot_state("SIS_BOOT failed\nE: apt") == "failed"
-    assert sr.boot_state("") == "running"
-
-
 class _EphemeralEC2:
-    """No box until tofu applies; the box is gone again once tofu destroys."""
+    """No box until one is launched, and none once it is terminated."""
 
     def __init__(self, exists: bool = False) -> None:
         self.exists = exists
@@ -1031,144 +1131,45 @@ class _EphemeralEC2:
         return {"Reservations": [{"Instances": inst}]}
 
 
-class _BootSSM(_FakeSSM):
-    def __init__(self, logs: list[str], boot: str = "SIS_BOOT done") -> None:
-        super().__init__(logs)
-        self.boot = boot
-
-    def send_command(self, **kw: Any) -> dict[str, Any]:
-        out = super().send_command(**kw)
-        if "cloud-init status" in "\n".join(kw["Parameters"]["commands"]):
-            self._out = self.boot
-        return out
-
-
-class _FakeTofu:
-    def __init__(self, ec2: _EphemeralEC2, *, fail: tuple[str, ...] = ()) -> None:
-        self.ec2, self.fail, self.calls = ec2, fail, []
-
-    def apply(self) -> None:
-        self.calls.append("apply")
-        self.ec2.exists = True
-        if "apply" in self.fail:
-            raise RuntimeError("tofu apply failed (1)")
-
-    def destroy(self) -> None:
-        self.calls.append("destroy")
-        if "destroy" in self.fail:
-            raise RuntimeError("tofu destroy failed (1)")
-        self.ec2.exists = False
-
-
-def _ephemeral(ec2: _EphemeralEC2, ssm: _FakeSSM, tofu: _FakeTofu, **kw: Any) -> Any:
-    box = sr.Box(ec2, ssm, sleep=lambda s: None)
-    ticks = iter(range(0, 10**6, 60))
-    return sr.run_once(box, _cfg(), clock=lambda: float(next(ticks)), say=lambda m: None,
-                       lifecycle=sr.EphemeralBox(tofu), **kw)  # type: ignore[arg-type]
-
-
 _DONE = [_log("[loop] stopped after 2 cycle(s): x", "[sis] artifacts synced to s3://b/r",
               f"[scheduled] {RUN} exit 0")]
 
 
-def test_an_ephemeral_run_builds_its_box_and_destroys_it() -> None:
-    ec2 = _EphemeralEC2()
-    tofu = _FakeTofu(ec2)
-    out = _ephemeral(ec2, _BootSSM(list(_DONE)), tofu)
-    assert tofu.calls == ["apply", "destroy"] and not ec2.exists
-    assert out.started and out.instance_stopped and out.error is None
-    assert out.state.phase is sr.Phase.EXITED and "instance destroyed: yes" in sr.report(_cfg(),
-                                                                                        out)
-
-
-def test_an_existing_box_is_never_adopted_and_tofu_never_runs() -> None:
-    ec2 = _EphemeralEC2(exists=True)
-    tofu = _FakeTofu(ec2)
-    with pytest.raises(sr.Refused, match="never adopts"):
-        _ephemeral(ec2, _BootSSM(list(_DONE)), tofu)
-    assert tofu.calls == [] and ec2.exists
-
-
-@pytest.mark.parametrize(("fail", "boot"), [(("apply",), "SIS_BOOT done"),
-                                            ((), "SIS_BOOT failed\nE: apt")])
-def test_a_box_that_fails_to_come_up_is_still_destroyed(fail: tuple[str, ...], boot: str) -> None:
-    ec2 = _EphemeralEC2()
-    tofu = _FakeTofu(ec2, fail=fail)
-    out = _ephemeral(ec2, _BootSSM(list(_DONE), boot=boot), tofu)
-    assert not out.started and out.error
-    assert tofu.calls[-1] == "destroy" and not ec2.exists and out.instance_stopped
-
-
-def test_a_destroy_that_fails_twice_is_reported_loudly() -> None:
-    ec2 = _EphemeralEC2()
-    tofu = _FakeTofu(ec2, fail=("destroy",))
-    out = _ephemeral(ec2, _BootSSM(list(_DONE)), tofu)
-    assert tofu.calls == ["apply", "destroy", "destroy"] and ec2.exists
-    assert not out.instance_stopped and "destroy failed twice" in (out.error or "")
-    assert "instance destroyed: NO, take it down by hand" in sr.report(_cfg(), out)
-
-
-class _Done:
-    def __init__(self, code: int) -> None:
-        self.returncode, self.stdout, self.stderr = code, "Apply complete!", ""
-
-
-def test_tofu_runs_the_box_stack_in_its_own_data_dir(tmp_path: pathlib.Path) -> None:
-    seen: list[tuple[list[str], dict[str, str]]] = []
-
-    def run(argv: list[str], **kw: Any) -> _Done:
-        seen.append((argv, kw["env"]))
-        return _Done(0)
-
-    tofu = sr.Tofu(pathlib.Path("/bin/tofu"), sr.BoxVars(run_id=RUN), "b-artifacts-1",
-                   data_dir=tmp_path, run=run, say=lambda m: None)
-    tofu.apply()
-    tofu.destroy()
-    steps = [argv[2] for argv, _ in seen]
-    assert steps == ["init", "apply", "destroy"]   # init once
-    assert all(argv[1] == f"-chdir={sr.BOX_STACK}" for argv, _ in seen)
-    assert seen[0][1]["TF_DATA_DIR"] == str(tmp_path) and seen[0][1]["TF_INPUT"] == "0"
-    with pytest.raises(RuntimeError, match="tofu init failed"):
-        sr.Tofu(pathlib.Path("/bin/tofu"), sr.BoxVars(run_id=RUN), "b-artifacts-1",
-                data_dir=tmp_path, run=lambda argv, **kw: _Done(1), say=lambda m: None).apply()
-
-
-# --- the two stacks build one box (OMNI-169) ------------------------------------
+# --- the base stack ----------------------------------------------------------------
 
 _INFRA = _PATH.parent.parent / "infra" / "aws"
 
 
-def test_both_stacks_build_the_box_from_one_module() -> None:
+def test_the_base_stack_builds_a_humans_box_from_the_module() -> None:
     base = (_INFRA / "main.tf").read_text()
-    box = (_INFRA / "box" / "main.tf").read_text()
-    assert 'source = "./modules/box"' in base and 'source = "../modules/box"' in box
-    assert 'resource "aws_instance"' not in base + box
+    assert 'source = "./modules/box"' in base
+    assert 'resource "aws_instance"' not in base
     assert "from = aws_instance.sis" in base   # the human's existing state moves, not replaces
     assert "default     = true" in (_INFRA / "variables.tf").read_text().split(
         'variable "create_instance"')[1]
 
 
 def test_the_box_writes_only_where_a_run_writes() -> None:
-    # OMNI-246: never the private fixtures (specs/) or the box stack's state (tofu/).
+    # OMNI-246: never the private fixtures (specs/).
     import re
 
     base = (_INFRA / "main.tf").read_text()
     write = base.split('Sid    = "WriteRunArtifacts"')[1].split("Sid")[0]
     assert re.search(r'Action = "s3:PutObject"', write)
     keys = set(re.findall(r'artifacts\.arn\}/([^"]*)"', write))
-    assert keys == {"runs/*", "traces/*", "series/*", "discovery/*"}
+    assert keys == {"runs/*", "traces/*", "series/*", "discovery/*", "fixtures/*"}
+    assert sr.REDRAFTS == "fixtures"   # OMNI-215
     assert sr.TRACE_KEY.startswith("traces/") and sr.SERIES_KEY.startswith("series/")
+    # It deletes only a staged column that is settled (OMNI-367).
+    assert base.count("DeleteObject") == 1
+    drop = base.split('Sid      = "DropStagedColumns"')[1].split("Sid")[0]
+    assert '"s3:DeleteObject"' in drop
+    assert re.findall(r'artifacts\.arn\}/([^"]*)"', drop) == ["discovery/staging/*"]
     read = base.split('Sid      = "ReadArtifacts"')[1].split("Sid")[0]
     assert "PutObject" not in read
 
 
-def test_the_box_stack_keeps_locked_state_in_s3() -> None:
-    versions = (_INFRA / "box" / "versions.tf").read_text()
-    assert 'backend "s3"' in versions and "use_lockfile = true" in versions
-    assert (_INFRA / "box" / ".terraform.lock.hcl").exists()
-
-
-def test_the_runner_policy_reaches_the_box_only_through_the_two_documents() -> None:
+def test_the_runner_policy_reaches_the_box_only_through_the_documents() -> None:
     # OMNI-249 (L57): AWS-RunShellScript was a root shell on a box whose role
     # reads the secret, and RunInstances with that role a box with any user_data.
     import json
@@ -1192,22 +1193,31 @@ def test_the_runner_policy_reaches_the_box_only_through_the_two_documents() -> N
 
     ssm = "arn:aws:ssm:us-east-1:012345678901"
     launch, step = sr.launch_document(sr.DEFAULT_NAME), sr.step_document(sr.DEFAULT_NAME)
+    attest = sr.attest_document(sr.DEFAULT_NAME)   # OMNI-215
     assert [r for r in resources("ssm:SendCommand") if ":ssm:" in r] == [f"{ssm}:document/{step}"]
     assert set(resources("ssm:StartAutomationExecution")) == {
         f"{ssm}:automation-definition/{launch}:$DEFAULT", f"{ssm}:document/{launch}",
+        f"{ssm}:automation-definition/{attest}:$DEFAULT", f"{ssm}:document/{attest}",
         f"{ssm}:automation-execution/*"}
     # SendCommand has no ssm:DocumentVersion condition, and one there would deny
     # every step; what keeps an old version away is that none exists.
     assert "ssm:DocumentVersion" not in json.dumps(policy)
-    # The launcher role, to SSM only: never the box's own role, never to EC2.
-    [passed] = grants["iam:PassRole"]
-    assert passed["Resource"].endswith(":role/sis-first-run-launcher")
-    assert passed["Condition"]["StringEquals"]["iam:PassedToService"] == "ssm.amazonaws.com"
+    # The documents' own roles, to SSM only: never the box's own role, never to EC2.
+    assert [p["Resource"].rpartition(":role/")[2] for p in grants["iam:PassRole"]] == [
+        "sis-first-run-launcher", "sis-first-run-attester"]
+    for passed in grants["iam:PassRole"]:
+        assert passed["Condition"]["StringEquals"]["iam:PassedToService"] == "ssm.amazonaws.com"
     for action in ("ec2:StartInstances", "ec2:StopInstances", "ec2:TerminateInstances",
                    "ssm:SendCommand"):
         for st in grants[action]:
             if "instance/*" in str(st["Resource"]):
                 assert "sis-first-run" in json.dumps(st["Condition"])   # only the tagged box
+    # A run's own box is never stopped and started again: it would outlive the 30
+    # days SSM remembers what it was told, which the signer asks (OMNI-215).
+    for action in ("ec2:StartInstances", "ec2:StopInstances"):
+        for st in grants[action]:
+            assert st["Condition"]["StringNotEquals"] == {
+                "aws:ResourceTag/sis:created-by": "scheduled-run"}
     [ends] = grants["ec2:TerminateInstances"]   # and never one a human built
     assert ends["Condition"]["StringEquals"]["aws:ResourceTag/sis:created-by"] == "scheduled-run"
 
@@ -1385,7 +1395,8 @@ def test_the_options_say_everything_the_run_was_asked_for(
     cfgs = [_cfg(), _cfg(max_cycles=3, budget_usd=1.25, breaker_threshold=5,
                          proposer_provider="gemini", proposer_model="gemini-3-pro",
                          reviewer_provider="openai", reviewer_model="org/m:1",
-                         discovery=True, discovery_minutes=45, trigger="repeat")]
+                         discovery=True, discovery_minutes=45, trigger="repeat",
+                         parallel=2)]
     # Every setting but the id and the secret's name must survive the trip.
     default = _cfg()
     assert {f.name for f in dataclasses.fields(default)
@@ -1470,7 +1481,7 @@ class _ClientError(Exception):
 
 @pytest.mark.parametrize(("code", "ready"), [
     (None, True), ("InvalidDocument", False), ("AccessDeniedException", False)])
-def test_the_policy_decides_which_way_a_run_goes(code: str | None, ready: bool) -> None:
+def test_a_run_needs_both_documents(code: str | None, ready: bool) -> None:
     class SSM:
         def describe_document(self, Name: str) -> None:  # noqa: N803 - boto3's
             if code is not None and Name.endswith("-box-step"):
@@ -1545,7 +1556,7 @@ class _DocSSM:
 
 
 def _launched(ec2: _DocEC2, ssm: _DocSSM) -> Any:
-    box = sr.Box(ec2, ssm, sleep=lambda s: None, documents=True)
+    box = sr.Box(ec2, ssm, sleep=lambda s: None)
     ticks = iter(range(0, 10**6, 60))
     return sr.run_once(box, _cfg(), clock=lambda: float(next(ticks)), say=lambda m: None,
                        lifecycle=sr.LaunchedBox(RUN, "v1.2.3"))
@@ -1558,6 +1569,74 @@ def test_a_whole_run_goes_through_the_documents() -> None:
     assert out.error is None and out.state.phase is sr.Phase.EXITED
     assert ssm.sent == ["boot", "start", "tail"]
     assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+def test_an_existing_box_is_never_adopted() -> None:
+    ec2 = _DocEC2()
+    ec2.exists = True
+    ssm = _DocSSM(ec2)
+    with pytest.raises(sr.Refused, match="never adopts"):
+        _launched(ec2, ssm)
+    assert ssm.sent == [] and ec2.ended == [] and ec2.exists
+
+
+def test_a_box_whose_bootstrap_fails_is_still_taken_down() -> None:
+    class SSM(_DocSSM):
+        def get_command_invocation(self, **_: Any) -> dict[str, Any]:
+            return {"Status": "Success", "StandardOutputContent": "SIS_BOOT failed\nE: apt"}
+
+    ec2 = _DocEC2()
+    out = _launched(ec2, SSM(ec2))
+    assert not out.started and "E: apt" in out.error
+    assert ec2.ended == ["i-new"] and out.instance_stopped
+
+
+def test_a_box_that_cannot_be_terminated_is_reported_loudly() -> None:
+    class EC2(_DocEC2):
+        def terminate_instances(self, InstanceIds: list[str]) -> None:  # noqa: N803 - boto3's
+            self.ended += InstanceIds
+            raise RuntimeError("denied")
+
+    ec2 = EC2()
+    out = _launched(ec2, _DocSSM(ec2))
+    assert ec2.ended == ["i-new", "i-new"] and not out.instance_stopped
+    assert "failed twice: denied" in out.error
+    assert "instance destroyed: NO, take it down by hand" in sr.report(_cfg(), out)
+
+
+def test_without_the_documents_a_run_is_refused(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    # There is no other way to drive a box any more.
+    class SSM:
+        def describe_document(self, **_: Any) -> None:
+            raise _ClientError("AccessDeniedException")
+
+    monkeypatch.setattr(sr, "_clients", lambda region: (None, SSM()))
+    assert sr.main(["run", "--contract", "roman", "--box", "ephemeral"]) == 3
+    assert "attach the runner policy" in capsys.readouterr().err
+    assert "AWS-RunShellScript" not in _PATH.read_text(encoding="utf-8")
+
+
+def test_dry_run_validates_ephemeral_repo_ref_without_calling_aws(
+        monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def boom(region: str) -> Any:
+        raise AssertionError(f"dry-run called AWS for {region}")
+
+    monkeypatch.setattr(sr, "_clients", boom)
+    assert sr.main(["run", "--contract", "roman", "--box", "ephemeral",
+                    "--repo-ref", "develop", "--dry-run"]) == 3
+    assert "release tag" in capsys.readouterr().err
+    assert sr.main(["run", "--contract", "roman", "--box", "ephemeral",
+                    "--repo-ref", "v1.2.3", "--dry-run"]) == 0
+    out = capsys.readouterr().out
+    assert f"{sr.launch_document(sr.DEFAULT_NAME)} RepoRef=v1.2.3" in out
+    assert f"{sr.step_document(sr.DEFAULT_NAME)} Step=start" in out
+
+
+def test_the_states_of_a_first_boot() -> None:
+    assert sr.boot_state("SIS_BOOT done\n") == "done"
+    assert sr.boot_state("SIS_BOOT failed\nE: apt") == "failed"
+    assert sr.boot_state("") == "running"
 
 
 def test_a_launch_that_fails_leaves_no_box() -> None:
@@ -1622,7 +1701,7 @@ def test_a_launch_never_seen_to_end_is_not_reported_destroyed() -> None:
 def test_a_start_whose_answer_was_lost_is_looked_for_by_tag(lands: int | None) -> None:
     ec2 = _DocEC2()
     ssm = _LateSSM(ec2, start=TimeoutError("read timed out"), lands=lands)
-    box = sr.Box(ec2, ssm, sleep=lambda s: ssm.tick(), documents=True)
+    box = sr.Box(ec2, ssm, sleep=lambda s: ssm.tick())
     out = sr.run_once(box, _cfg(), say=lambda m: None, lifecycle=sr.LaunchedBox(RUN, "v1.2.3"))
     assert "read timed out" in out.error
     assert ec2.ended == (["i-new"] if lands else [])
@@ -1765,7 +1844,7 @@ class _BotocoreSSM(_FakeSSM):
         self.polls = 0
 
     def get_command_invocation(self, **kw: Any) -> dict[str, Any]:
-        if "awk" in "\n".join(self.sent[-1]):
+        if self.sent[-1] == "tail":
             self.polls += 1
             if self.polls == 2:
                 try:
@@ -1805,23 +1884,6 @@ def test_sigterm_during_the_check_is_a_refusal_that_changes_nothing(
     with pytest.raises(sr.Refused, match="before the run started"):
         _run(ec2, _FakeSSM([""]), lifecycle=_Life())
     assert ec2.calls == []
-
-
-def test_tofu_is_never_killed_mid_step_by_sigterm(sigterm_trapped: Any,
-                                                  tmp_path: pathlib.Path) -> None:
-    finished: list[str] = []
-
-    def run(argv: list[str], **kw: Any) -> _Done:
-        if argv[2] == "apply":
-            _sigterm_self()        # tofu holds the state lock here
-        finished.append(argv[2])
-        return _Done(0)
-
-    tofu = sr.Tofu(pathlib.Path("/bin/tofu"), sr.BoxVars(run_id=RUN), "b-artifacts-1",
-                   data_dir=tmp_path, run=run, say=lambda m: None)
-    with pytest.raises(sr.Terminated):
-        tofu.apply()
-    assert finished == ["init", "apply"]   # apply ran to its end, then the run stops
 
 
 def test_sigterm_during_the_tear_down_does_not_cut_it_short(sigterm_trapped: Any) -> None:
@@ -1885,27 +1947,11 @@ def test_a_held_sigterm_is_spent_when_its_deferral_ends(sigterm_trapped: Any) ->
 
 
 def test_a_sigterm_held_through_a_failed_step_is_spent_too(sigterm_trapped: Any) -> None:
-    with pytest.raises(RuntimeError, match="tofu failed"):
+    with pytest.raises(RuntimeError, match="step failed"):
         with sr.sigterm_deferred():
             _sigterm_self()
-            raise RuntimeError("tofu failed")
+            raise RuntimeError("step failed")
     assert not sr._term_pending
-
-
-def test_tofu_runs_in_its_own_session(tmp_path: pathlib.Path) -> None:
-    # A SIGTERM sent to this process's group (timeout(1), a terminal) must not
-    # reach tofu directly while Python holds the signal off.
-    sessions: list[object] = []
-
-    def run(argv: list[str], **kw: Any) -> _Done:
-        sessions.append(kw.get("start_new_session"))
-        return _Done(0)
-
-    tofu = sr.Tofu(pathlib.Path("/bin/tofu"), sr.BoxVars(run_id=RUN), "b-artifacts-1",
-                   data_dir=tmp_path, run=run, say=lambda m: None)
-    tofu.apply()
-    tofu.destroy()
-    assert sessions == [True, True, True]
 
 
 # --- other LLM providers (OMNI-293) -----------------------------------------------
@@ -1979,10 +2025,10 @@ def test_discovery_runs_after_the_loop_and_keeps_its_state(tmp_path: pathlib.Pat
     assert code == 0, log
     order = [calls.index(f"python -m {m}") for m in
              ("sis.discovery worklist", "sis.research run", "sis.text_signals run",
-              "sis.scout run")]
+              "sis.scout run", "sis.adoption settle", "sis.adoption stage")]
     assert calls.index("main.py") < order[0] and order == sorted(order)
     assert calls.index("aws s3 sync s3://the-bucket/discovery/state/") < order[0]
-    assert calls.index("aws s3 sync runtime/discovery/ s3://the-bucket/discovery/state/") \
+    assert calls.rindex("aws s3 sync runtime/discovery/ s3://the-bucket/discovery/state/") \
         > order[-1]
     kept = (tmp_path / "bucket" / "discovery" / "state" / "researched.jsonl").read_text()
     assert kept.splitlines() == ['{"week": "earlier"}', '{"week": "w"}']
@@ -2033,6 +2079,87 @@ def test_a_failing_discovery_step_never_ends_the_run(tmp_path: pathlib.Path) -> 
     assert code == 0, log
     assert "sis.research failed; the rest goes on" in log
     assert "python -m sis.scout run" in calls
+    assert f"[scheduled] {RUN} exit 0" in log
+
+
+def test_adoption_only_stages_on_the_box(tmp_path: pathlib.Path) -> None:
+    # OMNI-349: the mode is passed each time, so nothing on the box sets it.
+    script = sr.runner_script(_cfg(contract="ca_price_wholesale_dist", discovery=True))
+    for verb in ("settle", "stage"):
+        assert (f"python -m sis.adoption {verb} --policy-sensor-adoption human "
+                "--contract ca_price_wholesale_dist") in script
+    assert "contract_author" not in script and "auto_new_approved" not in script
+
+
+def test_the_next_box_finds_the_staged_change(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    kept = tmp_path / "bucket" / "discovery" / "staging" / "ca_price_wholesale" / "MANIFEST.json"
+    first = kept.read_text()
+    shutil.rmtree(home / "omnibase" / "runtime")     # a new box, from the tag
+    code, log, calls = _run_box(tmp_path, home, discovery=True)
+    assert code == 0, log
+    assert "a column waits for a review" in log and kept.read_text() == first
+
+
+def _staged_bucket(tmp_path: pathlib.Path) -> pathlib.Path:
+    """A bucket in which an earlier run left a staged column."""
+    _discovery_bucket(tmp_path)
+    kept = tmp_path / "bucket" / "discovery"
+    (kept / "staging" / "ca_price_wholesale").mkdir()
+    (kept / "staging" / "ca_price_wholesale" / "MANIFEST.json").write_text("m")
+    (kept / "state" / "adoptions.jsonl").write_text("staged\n")
+    return kept
+
+
+@pytest.mark.parametrize("ends", ["", "[loop] crashed: RuntimeError"])
+def test_the_loop_sees_the_staged_column_and_its_verdict_is_kept(
+        tmp_path: pathlib.Path, ends: str) -> None:
+    # OMNI-367: kept however the loop ended, though discovery then is skipped.
+    home, kept = _box(tmp_path, uploaded=None, indexed=None), _staged_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_STAGED_PASS": "1", "FAKE_LOOP_SAYS": ends})
+    assert code == 0, log
+    loop_at = calls.index("main.py")
+    for prefix in ("staging", "state"):
+        assert calls.index(f"aws s3 sync s3://the-bucket/discovery/{prefix}/") < loop_at
+    assert (kept / "state" / "adoption_models" / "d1.py").read_text() == "held\n"
+    assert (kept / "state" / "adoptions.jsonl").read_text() == "staged\npassed\n"
+    assert ("sis.research run" in calls) is not bool(ends)
+
+
+def test_a_staged_column_that_cannot_be_fetched_is_not_judged_or_overwritten(
+        tmp_path: pathlib.Path) -> None:
+    home, kept = _box(tmp_path, uploaded=None, indexed=None), _staged_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True, extra={
+        "FAKE_SYNC_DENIED": "/discovery/state/", "FAKE_STAGED_PASS": "1"})
+    assert code == 0, log
+    assert "no column is judged this run" in log
+    assert (kept / "staging" / "ca_price_wholesale" / "MANIFEST.json").read_text() == "m"
+    assert not (kept / "state" / "adoption_models").exists()
+    assert "aws s3 sync runtime/contract_staging/" not in calls
+
+
+def test_a_verdict_that_cannot_be_kept_pages(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _staged_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True, extra={
+        "FAKE_STAGED_PASS": "1", "FAKE_PUT_DENIED": "discovery/state",
+        "SIS_NOTIFY_SNS_TOPIC_ARN": "arn:aws:sns:x:1:t"})
+    assert code == 0, log
+    assert "could not write discovery/state/ back after the loop" in log
+    assert "sns publish" in calls
+
+
+def test_a_failing_adoption_never_ends_the_run(tmp_path: pathlib.Path) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _discovery_bucket(tmp_path)
+    code, log, calls = _run_box(tmp_path, home, discovery=True,
+                                extra={"FAKE_ADOPTION_EXIT": "1"})
+    assert code == 0, log
+    assert "sis.adoption failed; the rest goes on" in log
     assert f"[scheduled] {RUN} exit 0" in log
 
 
@@ -2102,6 +2229,23 @@ def test_a_first_build_runs_without_the_model_error_trigger() -> None:
         _cfg(trigger="always")
 
 
+def test_a_run_may_ask_for_several_candidates_at_once(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # OMNI-354. One is the default, and nothing about such a run changes: a
+    # release from before the flag would refuse it.
+    assert "parallel" not in sr.runner_script(_cfg())
+    assert "--parallel" not in sr.box_options(_cfg())
+    two = _cfg(parallel=2)
+    assert "--loop-parallel-candidates 2 2>&1" in sr.runner_script(two)
+    assert "--parallel=2" in sr.box_options(two)
+    for wrong in (0, 5):
+        with pytest.raises(ValueError, match="parallel"):
+            _cfg(parallel=wrong)
+    assert sr.main(["run", "--contract", "roman", "--parallel", "2", "--dry-run"]) == 0
+    assert "--loop-parallel-candidates 2" in capsys.readouterr().out
+
+
 def test_the_trigger_flag_reaches_the_box(capsys: pytest.CaptureFixture[str]) -> None:
     assert sr.main(["run", "--contract", "ca_price_wholesale_dist", "--trigger", "repeat",
                     "--dry-run"]) == 0
@@ -2113,7 +2257,7 @@ def test_the_trigger_flag_reaches_the_box(capsys: pytest.CaptureFixture[str]) ->
 def test_each_discovery_step_runs_under_the_time_left() -> None:
     script = sr.runner_script(_cfg(discovery=True, discovery_minutes=20))
     assert "local until=$((SECONDS + 1200))" in script
-    assert script.count('timeout -k 30 "$left" poetry run python -m sis.') == 4
+    assert script.count('timeout -k 30 "$left" poetry run python -m sis.') == 6
     assert "ran out of time; the rest goes on" in script and "out of time;" in script
 
 
@@ -2141,3 +2285,85 @@ def test_the_limit_must_leave_the_loop_time_before_discovery() -> None:
     with pytest.raises(SystemExit):
         sr.main(["run", "--contract", "roman", "--discovery", "--limit-minutes", "40",
                  "--dry-run"])
+
+
+def test_redraft_rejects_sibling_contract_locally_before_aws(
+        capsys: pytest.CaptureFixture[str]) -> None:
+    # OMNI-375 (M68): --redraft ca_price_wholesale_dist fails locally with a hint
+    # naming ca_price_wholesale instead of booting an ephemeral EC2 box first.
+    import importlib.util
+
+    from sis.paths import PROJECT_ROOT
+
+    spec = importlib.util.spec_from_file_location(
+        "build_fixture_check", PROJECT_ROOT / "scripts" / "build_fixture.py")
+    assert spec is not None and spec.loader is not None
+    bf = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = bf
+    try:
+        spec.loader.exec_module(bf)
+    finally:
+        sys.modules.pop(spec.name, None)
+    assert set(sr.ROTATABLE_FIXTURES) == {k for k, v in bf.FIXTURES.items() if v.private}
+
+    with pytest.raises(SystemExit) as raised:
+        sr.main(["run", "--contract", "ca_price_wholesale_dist", "--box", "ephemeral",
+                 "--redraft", "ca_price_wholesale_dist", "--dry-run"])
+    assert raised.value.code == 2
+    assert "ca_price_wholesale" in capsys.readouterr().err
+
+
+def test_discovery_staging_syncs_with_delete_and_trace_fetches_adopted_traces() -> None:
+    # OMNI-377 (M70) & OMNI-378 (M71).
+    script = sr.runner_script(_cfg(discovery=True))
+    # Adopted discovered/text traces are fetched before capture_sensor.py scores.
+    call_at = script.index("  capture_trace\n")
+    assert script.index("discovery/traces/discovered") < call_at
+    assert script.index("discovery/traces/text") < call_at
+    # Dropped staged columns are removed from S3 via --delete, while append-only
+    # state/traces are synced without --delete.
+    assert ('aws s3 sync runtime/contract_staging/ "s3://$ARTIFACTS_BUCKET/discovery/staging/" \\\n'
+            '      --delete --only-show-errors') in script
+    assert ('aws s3 sync runtime/discovery/ "s3://$ARTIFACTS_BUCKET/discovery/state/" \\\n'
+            '      --only-show-errors') in script
+
+
+def _approve(home: pathlib.Path, sources: str) -> None:
+    path = home / "omnibase" / sr.APPROVED_SOURCES
+    path.write_text(json.dumps({"sources": json.loads(sources)}))
+
+
+def test_a_week_is_not_scored_without_an_approved_sources_traces(tmp_path: pathlib.Path) -> None:
+    # OMNI-391 (L116): the failed fetch was silent and the week was scored anyway.
+    from sis.paths import PROJECT_ROOT
+    from sis.sensor_sources import APPROVED_SOURCES
+
+    assert PROJECT_ROOT / sr.APPROVED_SOURCES == APPROVED_SOURCES
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    trace = _seed(tmp_path)
+    _approve(home, '[{"id": "x"}]')
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_SYNC_DENIED": "discovery/traces/text"})
+    assert code == 0, log
+    assert "could not fetch discovery/traces/text/" in log and "AccessDenied" in log
+    assert "capture_sensor.py --contract roman --no-score" in calls
+    assert "score_capture.py" not in calls
+    # EIA's own capture still ran and was kept.
+    assert trace.read_bytes().count(b"\n") == 4
+
+
+@pytest.mark.parametrize("sources, denied", [
+    ('[{"id": "x"}]', ""),                   # fetched; nothing under the prefix yet
+    ("[]", "discovery/traces"),              # no approved source: nothing to fetch
+], ids=["empty-prefix", "none-approved"])
+def test_a_week_is_scored_when_no_approved_trace_is_missing(
+        tmp_path: pathlib.Path, sources: str, denied: str) -> None:
+    home = _box(tmp_path, uploaded=None, indexed=None)
+    _seed(tmp_path)
+    _approve(home, sources)
+    code, log, calls = _run_box(tmp_path, home, contract="roman",
+                                extra={**_TOPIC, "FAKE_SYNC_DENIED": denied})
+    assert code == 0, log
+    assert "--no-score" not in calls and "score_capture.py" in calls
+    assert "could not fetch discovery" not in log
+    assert ("discovery/traces/discovered/" in calls) is (sources != "[]")

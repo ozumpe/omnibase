@@ -23,8 +23,9 @@ import pytest
 
 from sis import config, prediction_error, twin_view, viewer
 from sis.adapters_real import EIA_RULES, eia_period, eia_published
+from sis.modelled_actors import CALIFORNIA
 from sis.paths import PROJECT_ROOT
-from sis.prediction_error import CALIFORNIA, Question
+from sis.prediction_error import Question
 from sis.sensor_trace import Fetched, capture_lines
 
 UNIT = "Dollars per Gallon"
@@ -323,3 +324,23 @@ def test_the_viewer_says_so_when_the_predictor_runs_in_the_soft_sandbox(
         config.reset_config_cache()
     assert seen["mode"] == "subprocess"
     assert "subprocess sandbox" in capsys.readouterr().err
+
+
+def test_the_viewer_supports_ca_price_wholesale_dist_with_samples(
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-376 (M69): forecaster() finds stochastic contracts and sandboxed() threads samples.
+    spec = viewer.forecaster("ca_price_wholesale_dist")
+    assert spec.name == "ca_price_wholesale_dist" and spec.sampled_runs == 32
+
+    seen_samples: list[int] = []
+
+    def fake_ask(source: str, entry: str, questions: Any, *, timeout_s: float = 120.0,
+                 samples: int = 0) -> list[Any]:
+        seen_samples.append(samples)
+        return []
+
+    monkeypatch.setattr(viewer.prediction_error, "ask_in_sandbox", fake_ask)
+    ask = viewer.sandboxed("def predict_next_week(s, seed=0): return 4.0",
+                           entry=spec.entry, samples=32)
+    ask([])
+    assert seen_samples == [32]

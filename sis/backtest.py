@@ -90,6 +90,11 @@ EXIT_IGNORES_SEED = 12      # a stochastic candidate gave one value whatever its
 EXIT_MISCALIBRATED = 13     # its held-out interval coverage is outside the band (OMNI-314)
 EXIT_TOO_FEW_TO_CALIBRATE = 14  # too few held-out questions to judge calibration (harness)
 EXIT_NO_SHOCK_CONTEXT = 15  # the contract's shock context is missing or malformed (harness)
+EXIT_TAIL = 16              # too many held-out answers far off (TailBudget, OMNI-216)
+
+# What the script prints the worst held-out miss under. For the private log
+# only: the gate takes the line out before anything else reads the output (M31).
+WORST_MISS = "WORSTMISS"
 
 # A stochastic contract's forecast for one question is this many samples, one
 # per seed (OMNI-313). A contract field (``sampled_runs``) like ``diff_trials``:
@@ -163,6 +168,40 @@ class Backtest:
 
 
 @dataclass(frozen=True)
+class TailBudget:
+    """How many held-out answers may be far off (OMNI-216).
+
+    At most *share* of the held-out episodes, rounded down, may miss the
+    recorded value by more than *beyond* (relative: 0.10 is 10%). It replaces a
+    per-episode tolerance, which made one bad week in 354 a veto: a forecast
+    may be wrong sometimes, and may not be badly wrong often.
+    """
+
+    beyond: float
+    share: float
+
+    def __post_init__(self) -> None:
+        for name, value in (("beyond", self.beyond), ("share", self.share)):
+            if isinstance(value, bool) or not isinstance(value, int | float) \
+                    or not math.isfinite(value):
+                raise ValueError(f"tail budget: {name} must be a finite number, got {value!r}")
+        if self.beyond <= 0.0:
+            raise ValueError(f"tail budget: beyond must be > 0, got {self.beyond!r}")
+        if not 0.0 <= self.share <= 1.0:
+            raise ValueError(f"tail budget: share must be in [0, 1], got {self.share!r}")
+
+    def allowed(self, episodes: int) -> int:
+        """How many of *episodes* may be beyond it. Pure.
+
+        At least one unless the share is 0: over a short held-out set the share
+        rounds down to none, and one bad week would be a veto again.
+        """
+        if self.share == 0.0:
+            return 0
+        return max(1, math.floor(self.share * episodes + 1e-9))
+
+
+@dataclass(frozen=True)
 class BacktestSkill:
     """Beat a baseline on average over the held-out episodes (OMNI-163).
 
@@ -179,16 +218,31 @@ class BacktestSkill:
     episode's arguments like the entry point. It is trusted code and runs in
     the harness, never in the candidate's worker. Both outputs and the recorded
     outcome must be plain numbers.
+
+    With *confidence* (OMNI-216), the paired interval at that level must confirm
+    the margin (:func:`sis.scoring.paired_comparison`): a mean that clears it
+    while the interval does not is *inconclusive*, neither accepted nor
+    rejected. Without it the two means alone decide. A stochastic contract
+    always uses the interval.
+
+    With *tail*, no single held-out answer is a veto: the per-episode
+    comparator is not asked of them, and the :class:`TailBudget` is, over all of
+    them. An exception, an answer that is not a plain finite number, and every
+    earlier gate stay one strike.
     """
 
     baseline: str
     margin: float     # 0.10: mean absolute error at least 10% below the baseline's
+    confidence: float | None = None
+    tail: TailBudget | None = None
 
     def __post_init__(self) -> None:
         if not self.baseline:
             raise ValueError("a skill check names the baseline it must beat")
         if not 0.0 <= self.margin < 1.0:
             raise ValueError(f"margin must be in [0.0, 1.0), got {self.margin}")
+        if self.confidence is not None and not 0.5 <= self.confidence < 1.0:
+            raise ValueError(f"confidence must be in [0.5, 1), got {self.confidence}")
 
 
 @dataclass(frozen=True)
@@ -271,7 +325,7 @@ def target_changes(training: TrainingSplit) -> list[float]:
 
 def check_skill(
     skill: BacktestSkill | None, backtests: tuple[Backtest, ...], *, contract: str,
-    has_oracle: bool, min_holdout: int = 1,
+    has_oracle: bool, min_holdout: int = 1, stochastic: bool = False,
 ) -> None:
     """Refuse a skill check that could never judge anything, at declaration."""
     if skill is None:
@@ -284,8 +338,13 @@ def check_skill(
     if not held:
         raise ValueError(f"contract {contract!r}: a skill check is judged on the held-out "
                          "backtests, and it declares none")
+    if stochastic and skill.tail is not None:
+        raise ValueError(f"contract {contract!r}: a tail budget judges single answers; a "
+                         "stochastic contract's forecast is scored as a distribution")
+    if skill.confidence is not None:
+        min_holdout = max(min_holdout, 2)  # an interval needs a spread
     if len(held) < min_holdout:
-        raise ValueError(f"contract {contract!r}: a stochastic skill check needs at least "
+        raise ValueError(f"contract {contract!r}: a skill check with an interval needs at least "
                          f"{min_holdout} held-out backtests, got {len(held)}")
 
 
@@ -665,9 +724,14 @@ def build_script(
             nonce=nonce, skill=skill, incumbent=incumbent, seeds=list(seeds),
             calibration=dict(calibration) if calibration is not None else None,
             shocks=dict(shocks) if shocks is not None else None)
+    if skill is not None and skill.confidence is not None and scoring_path is None:
+        raise ValueError("a skill check with an interval scores with sis.scoring; "
+                         "give scoring_path, its copy in the exam")
     verdict = f"OK {nonce}" if nonce else "OK"
-    skill_plan = None if skill is None else {"baseline": skill.baseline,
-                                             "margin": skill.margin}
+    skill_plan = _skill_plan(skill)
+    # The tail budget as a count of these episodes, worked out here.
+    allowed = (skill.tail.allowed(sum(bt.get("split") == "holdout" for bt in plan))
+               if skill is not None and skill.tail is not None else 0)
     return textwrap.dedent(
         f"""\
         import sys, json, copy, math, importlib.util
@@ -675,6 +739,7 @@ def build_script(
         def _load(path, name):
             spec = importlib.util.spec_from_file_location(name, path)
             mod = importlib.util.module_from_spec(spec)
+            sys.modules[name] = mod  # a dataclass looks its module up while it is built
             spec.loader.exec_module(mod)
             return mod
 
@@ -729,8 +794,10 @@ def build_script(
             if not callable(baseline_fn):
                 print("NOBASELINE", skill["baseline"])
                 sys.exit({EXIT_NO_BASELINE})
-        cand_error = base_error = inc_error = 0.0
-        scored = 0
+        tail = skill["tail"] if skill is not None else None
+        cand_errors, base_errors, inc_errors = [], [], []
+        scored = far = 0
+        worst = None
 
         def _number(value):
             # An int too large for a float is not a number to score: isfinite
@@ -790,7 +857,10 @@ def build_script(
                     # into the log, Jira and the next prompt (OMNI-236, M31).
                     detail = "the candidate raised (held out: no message shown)"
             else:
-                ok, detail = compare(actual, expected, bt["tolerance"])
+                if scoring and tail is not None:
+                    ok, detail = True, ""  # judged with all the others, below (OMNI-216)
+                else:
+                    ok, detail = compare(actual, expected, bt["tolerance"])
                 if not ok and redact:
                     # A comparator's detail names the recorded outcome, and a
                     # rejection reason reaches the next proposer prompt through
@@ -823,8 +893,26 @@ def build_script(
             if not _number(base):
                 print("NOBASELINE", skill["baseline"], "returned something other than a number")
                 sys.exit({EXIT_NO_BASELINE})
-            cand_error += abs(actual - expected)
-            base_error += abs(base - expected)
+            miss, base_miss = abs(actual - expected), abs(base - expected)
+            if not _number(miss):
+                # Two finite numbers can be further apart than a float holds:
+                # the candidate's answer, not a broken harness.
+                print("MISMATCH", json.dumps({{
+                    "backtest": shown,
+                    "split": bt["split"],
+                    "comparator": "skill",
+                    "detail": "the forecast's error overflowed",
+                }}))
+                sys.exit({EXIT_MISMATCH})
+            if not _number(base_miss):
+                print("NOBASELINE", skill["baseline"], "forecast error overflowed")
+                sys.exit({EXIT_NO_BASELINE})
+            cand_errors.append(miss)
+            base_errors.append(base_miss)
+            if tail is not None and miss > tail["beyond"] * abs(expected):
+                far += 1
+            if expected:
+                worst = max(worst or 0.0, miss / abs(expected))
             if inc is not None:
                 inc_answer = None
                 if inc:
@@ -840,31 +928,88 @@ def build_script(
                         _no_incumbent(f"a call failed ({{type(exc).__name__}})")
                     inc_remaining -= _time.monotonic() - _inc_t0
                     inc_answer = canon.canonical(reply.value) if reply.ok else None
-                if not _number(inc_answer):
-                    inc_answer = base
-                inc_error += abs(inc_answer - expected)
+                inc_miss = abs(inc_answer - expected) if _number(inc_answer) else base_miss
+                inc_errors.append(inc_miss if _number(inc_miss) else base_miss)
             scored += 1
 
-        if scored and cand_error > (1.0 - skill["margin"]) * base_error:
+        if worst is not None and math.isfinite(worst):
+            # Reported, never a veto; the gate keeps it for the private log.
+            print({WORST_MISS!r}, json.dumps(worst))
+
+        # What is certainly wrong is said first, so a candidate that fails a
+        # rule is never called inconclusive.
+        if tail is not None and far > {allowed!r}:
+            # How many missed is not said: it is measured on held-out answers (M31).
+            print("TAIL", json.dumps({{"beyond": tail["beyond"], "share": tail["share"],
+                                       "episodes": scored}}))
+            sys.exit({EXIT_TAIL})
+
+        cand_error, base_error = sum(cand_errors), sum(base_errors)
+
+        def _no_skill(judged):
             # Neither error is said: both are measured on held-out answers (M31).
             print("NOSKILL", json.dumps({{
                 "baseline": skill["baseline"],
                 "margin": skill["margin"],
                 "episodes": scored,
+                **judged,
             }}))
             sys.exit({EXIT_NO_SKILL})
 
+        inconclusive = False
+        if scored and skill["confidence"] is None:
+            if cand_error > (1.0 - skill["margin"]) * base_error:
+                _no_skill({{}})
+        elif scored:
+            stats = _load({scoring_path!r}, "_sis_scoring")
+            versus = stats.paired_comparison(cand_errors, base_errors, margin=skill["margin"],
+                                             confidence=skill["confidence"])
+            if versus.verdict is stats.ComparisonVerdict.UNMEASURABLE:
+                print("NOBASELINE", skill["baseline"],
+                      "cannot be compared (unmeasurable: too few episodes or no error at all)")
+                sys.exit({EXIT_NO_BASELINE})
+            if versus.verdict is stats.ComparisonVerdict.REJECT:
+                _no_skill({{"verdict": versus.verdict.value}})
+            inconclusive = versus.verdict is stats.ComparisonVerdict.INCONCLUSIVE
+
         if inc:
             inc.close()
-        if inc is not None and scored and not cand_error < inc_error:
-            # The model it would replace does as well or better on the same
-            # held-out weeks; neither error is said (M31).
-            print("NOGAIN", json.dumps({{"episodes": scored}}))
+        gain_unsure = False
+        if inc is not None and scored:
+            if skill["confidence"] is None:
+                if not cand_error < sum(inc_errors):
+                    # The model it would replace does as well or better on the same
+                    # held-out weeks; neither error is said (M31).
+                    print("NOGAIN", json.dumps({{"episodes": scored}}))
+                    sys.exit({EXIT_NO_GAIN})
+            else:
+                # Confirmed like the baseline's margin (OMNI-216).
+                gain = stats.paired_comparison(cand_errors, inc_errors, margin=0.0,
+                                               confidence=skill["confidence"])
+                if gain.verdict is stats.ComparisonVerdict.INCONCLUSIVE:
+                    gain_unsure = True
+                elif gain.verdict is not stats.ComparisonVerdict.ACCEPT:
+                    print("NOGAIN", json.dumps({{"episodes": scored}}))
+                    sys.exit({EXIT_NO_GAIN})
+        if inconclusive:
+            _no_skill({{"verdict": "inconclusive"}})
+        if gain_unsure:
+            print("NOGAIN", json.dumps({{"episodes": scored, "verdict": "inconclusive"}}))
             sys.exit({EXIT_NO_GAIN})
 
         print({verdict!r})
         """
     )
+
+
+def _skill_plan(skill: BacktestSkill | None) -> dict[str, Any] | None:
+    """The skill check as plain values, for a script to hold. Pure."""
+    if skill is None:
+        return None
+    return {"baseline": skill.baseline, "margin": skill.margin,
+            "confidence": skill.confidence,
+            "tail": None if skill.tail is None else {"beyond": skill.tail.beyond,
+                                                     "share": skill.tail.share}}
 
 
 def _stochastic_script(
@@ -905,11 +1050,10 @@ def _stochastic_script(
     """
     plan = [{**bt, "seeds": episode_seeds(seeds, bt["name"], bt["split"])} for bt in plan]
     verdict = f"OK {nonce}" if nonce else "OK"
-    skill_plan = None if skill is None else {"baseline": skill.baseline,
-                                             "margin": skill.margin}
+    skill_plan = _skill_plan(skill)
     return textwrap.dedent(
         f"""\
-        import sys, json, copy, math, importlib.util
+        import sys, json, copy, math, statistics, importlib.util
 
         def _load(path, name):
             spec = importlib.util.spec_from_file_location(name, path)
@@ -1024,6 +1168,7 @@ def _stochastic_script(
             return out
 
         cand_scores, base_scores, inc_scores, pits = [], [], [], []
+        worst = None
         calibration = {calibration!r}
         shocks = {shocks!r}
         shock_flags, explained_flags = [], []
@@ -1095,6 +1240,10 @@ def _stochastic_script(
             cand_scores.append(cand_score)
             base_scores.append(base_score)
             pits.append(scoring.pit(samples, expected))
+            if expected:
+                # The middle of the forecast, for the private log (OMNI-216).
+                middle = statistics.median(samples)
+                worst = max(worst or 0.0, abs(middle - expected) / abs(expected))
             if shocks is not None:
                 context = canon.canonical(context_fn(*copy.deepcopy(args)))
                 if not (isinstance(context, dict) and _number(context.get("previous"))
@@ -1131,6 +1280,9 @@ def _stochastic_script(
             print("IGNORESSEED", json.dumps({{"runs": len(seeds)}}))
             sys.exit({EXIT_IGNORES_SEED})
 
+        if worst is not None and math.isfinite(worst):
+            print({WORST_MISS!r}, json.dumps(worst))
+
         weights = None
         if shocks is not None:
             weights = scoring.shock_weights(shock_flags, explained_flags, shocks["weight"])
@@ -1158,31 +1310,42 @@ def _stochastic_script(
 
         if skill is not None and cand_scores:
             # Neither score is said: both are measured on held-out answers (M31).
-            versus = scoring.paired_comparison(cand_scores, base_scores,
+            level = skill["confidence"] or scoring.DEFAULT_CONFIDENCE
+            versus = scoring.paired_comparison(cand_scores, base_scores, confidence=level,
                                                margin=skill["margin"], weights=weights)
             if versus.verdict is scoring.ComparisonVerdict.UNMEASURABLE:
                 print("NOBASELINE", skill["baseline"],
                       "cannot be compared (unmeasurable: too few episodes or zero baseline error)")
                 sys.exit({EXIT_NO_BASELINE})
-            if versus.verdict is not scoring.ComparisonVerdict.ACCEPT:
-                print("NOSKILL", json.dumps({{
-                    "baseline": skill["baseline"],
-                    "margin": skill["margin"],
-                    "episodes": len(cand_scores),
-                    "verdict": versus.verdict.value,
-                    "rule": "CRPS",
-                }}))
-                sys.exit({EXIT_NO_SKILL})
+            gain = None
             if inc is not None:
                 if inc:
                     inc.close()
-                versus = scoring.paired_comparison(cand_scores, inc_scores, margin=0.0,
-                                                   weights=weights)
-                if versus.verdict is not scoring.ComparisonVerdict.ACCEPT:
+                gain = scoring.paired_comparison(cand_scores, inc_scores, margin=0.0,
+                                                 confidence=level, weights=weights)
+            accept = scoring.ComparisonVerdict.ACCEPT
+            unsure = scoring.ComparisonVerdict.INCONCLUSIVE
+
+            # What is certainly wrong is said before what cannot be told (OMNI-216).
+            def _judge(final):
+                if versus.verdict is not accept and (final or versus.verdict is not unsure):
+                    print("NOSKILL", json.dumps({{
+                        "baseline": skill["baseline"],
+                        "margin": skill["margin"],
+                        "episodes": len(cand_scores),
+                        "verdict": versus.verdict.value,
+                        "rule": "CRPS",
+                    }}))
+                    sys.exit({EXIT_NO_SKILL})
+                if gain is not None and gain.verdict is not accept and (
+                        final or gain.verdict is not unsure):
                     print("NOGAIN", json.dumps({{"episodes": len(cand_scores),
-                                                 "verdict": versus.verdict.value,
+                                                 "verdict": gain.verdict.value,
                                                  "rule": "CRPS"}}))
                     sys.exit({EXIT_NO_GAIN})
+
+            _judge(final=False)
+            _judge(final=True)
 
         print({verdict!r})
         """

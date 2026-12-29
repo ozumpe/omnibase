@@ -113,3 +113,18 @@ def test_the_line_shows_how_much_of_the_output_limit_the_call_used() -> None:
                     economics=_ECON, usage=usage)
     assert line.endswith("(cost $0.0402; spent $0.0402 of $1.00; out 7570/8000 tokens)")
     assert "tokens" not in _summary(status="paused", pause_reason="x", usage=None)
+
+
+def test_a_total_over_several_turns_is_not_compared_with_one_calls_limit() -> None:
+    # OMNI-347 (L102): five turns, each within its limit, read "out 25155/16000".
+    usage = {"output_tokens": 25155, "output_limit": 16000, "turns": 5,
+             "last_output_tokens": 7100, "last_output_limit": 16000}
+    line = _summary(status="rolled_back", reason=_RUN_REASON, usage=usage)
+    assert line.endswith("(out 25155 tokens in 5 turns, last 7100/16000)")
+    one = {**usage, "output_tokens": 7100, "turns": 1}
+    assert "out 7100 tokens in 1 turn, last 7100/16000" in _summary(
+        status="rolled_back", reason=_RUN_REASON, usage=one)
+    # A last turn whose provider counted nothing leaves only the total.
+    line = _summary(status="rolled_back", reason=_RUN_REASON,
+                    usage={**usage, "last_output_tokens": None})
+    assert line.endswith("(out 25155 tokens in 5 turns)")

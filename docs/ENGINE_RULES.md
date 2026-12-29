@@ -72,7 +72,8 @@ touch the code a rule is about. History (what changed when) belongs in
   minimum, is over the error budget, so a twin that starts crashing cannot sit
   behind its last healthy weeks. The series they judge is kept
   after each capture (OMNI-198, `sis/error_series.py`, STRICT): each week
-  scored once per predictor version, appended to the episodic store, a later
+  scored once per predictor version, for every modelled actor's live contract
+  and the run's own, appended to the episodic store, a later
   vintage of an actual a revision row, never an overwrite; `as_steps` turns it
   into their steps. **They start cycles in `--loop` only with
   `--loop-trigger model-error`** (OMNI-197, off by default: `loop.trigger`
@@ -88,7 +89,15 @@ touch the code a rule is about. History (what changed when) belongs in
   holdout budget apply unchanged. The knobs are config (`model_error.*`,
   STRICT): `mae_budget` (acceptable error) and `breach_weeks` (how long,
   counted in whole windows of `window_weeks` that share no week), plus
-  `skill_floor` and `min_weeks`. **Refine often** while there is no good base:
+  `skill_floor` and `min_weeks`. **Each modelled actor is declared once**, in
+  `sis/modelled_actors.py` (OMNI-356, D9, POLICY-FORBIDDEN): its contracts and
+  which one is live, the series it forecasts, the unit, and any of
+  `mae_budget`, `skill_floor` and `breach_weeks` of its own; one it leaves out
+  is the config's. Scoring, the trigger, the futility stop and the worst-weeks
+  list take the target from there, and no other module names it (a test holds
+  the exceptions: the price viewers, the landing page, the sensor's lists). A
+  target in another unit than declared is refused, since the budget is in that
+  unit. A "modelled actor" is never an engineering role. **Refine often** while there is no good base:
   a tight budget and a short breach, e.g. `--model-error-mae-budget 0.10
   --model-error-breach-weeks 4 --model-error-window-weeks 2
   --model-error-min-weeks 2`. **Leave it alone** once the model is good: a
@@ -119,13 +128,19 @@ touch the code a rule is about. History (what changed when) belongs in
   (`backtest.private_backtests`).
   `scripts/capture_sensor.py` fetches it and appends to an append-only trace,
   `runtime/sensor_traces/eia.jsonl`, in D12's capture format
-  (`sis/sensor_trace.py`, POLICY-FORBIDDEN). `read()` answers from the trace
+  (`sis/sensor_trace.py`, POLICY-FORBIDDEN). From the same download it fills a
+  second trace, `eia_stocks.jsonl` (`EIA_STOCK_SERIES`, OMNI-328): gasoline and
+  crude stocks by region, at Cushing and in the SPR; and a third,
+  `eia_supply.jsonl` (`EIA_SUPPLY_SERIES`, OMNI-329): monthly movements between
+  PADDs and the U.S. supply balance. No model or exam reads either, and their
+  failure never fails the capture. The landing page's sensors view reads the
+  traces' two times, never a value (`site_export.sensors_view`, OMNI-332). `read()` answers from the trace
   alone, through the door again; `absent()` shows what EIA stated no value
   for, so a value it later blanks is visible as withdrawn. A changed value is
   a new line with a later `known_at`, never an overwrite. The first capture of a series backfills
   it, each `known_at` reconstructed from EIA's release schedule and marked
-  `reconstructed`: Thursday 17:00 ET for Friday stocks, Wednesday 17:00 ET for
-  Monday prices, after both the 2022 rule (Monday, Tuesday after a holiday) and
+  `reconstructed`: Thursday 17:00 ET for Friday stocks, 65 days after a month's end for
+  a monthly figure, Wednesday 17:00 ET for Monday prices, after both the 2022 rule (Monday, Tuesday after a holiday) and
   today's (Tuesday, Wednesday after a holiday; Tuesday was a day early, OMNI-161).
   That schedule is wrong for an irregular delay: the stocks
   for the week ending 2022-06-17 came out 12 days later, and the prices for
@@ -136,8 +151,15 @@ touch the code a rule is about. History (what changed when) belongs in
   shared lock, so a read never sees half a capture (OMNI-159). Each capture
   must be fetched after the last, or it is refused: two at one instant, or a
   clock stepped back, would leave revisions a replay cannot order (OMNI-160).
-  It cannot
-  catch a forgery consistent with itself; the human promotion into `specs/`
+  Captures are hash-chained (OMNI-192): a capture line carries the sha256 of
+  the rest of itself, of its own value lines and of the capture line before it, so a line that
+  is edited, deleted or reordered fails the read, which names the capture
+  where the chain breaks. The first chained capture is marked as the genesis
+  and seals everything captured before chains existed; after it, a capture
+  without a chain is refused. It cannot
+  catch a forgery consistent with itself (the newest captures cut off, or
+  everything from some block on written again with new hashes; a signature or
+  an outside anchor could, OMNI-191); the human promotion into `specs/`
   is the guard there. No trace is written under `specs/` (checked by inode,
   so `SPECS/` on a Mac is caught too). EIA's terms were
   checked by Olaf on 2026-10-13 (public domain, an acknowledgment dated by
@@ -172,6 +194,17 @@ touch the code a rule is about. History (what changed when) belongs in
   carries the reason.
 - Control loop: monitor → budget/goal gate → propose Python on a branch → validation
   gauntlet → canary → promote/rollback → log → circuit breaker.
+- **Every prompt and answer is kept** (OMNI-346, `sis/llm_log.py`): each call
+  through `get_llm_client`, whatever the provider or role, appends a row to
+  `runtime/llm_calls.jsonl`, which syncs to the run's private S3 folder.
+  Credentials are stripped before writing, a row that cannot be written warns
+  and never fails the call, and the file is gitignored: it never goes public.
+  `sis/text_signals.py` passes `record_prompt=False` so raw third-party
+  document text is never stored (keeping metadata and answers only), and
+  `episodic.store=none` turns off default-path recording.
+  A conversation's row holds only the messages new since its last one
+  (`messages_from`). The search API's own request is not a row; its query and
+  hits are in the researcher's conversation.
 - **LLM providers** (OMNI-275): any model from any provider that has an
   adapter. The port is `sis/llm.py`: `LLMClient` (`complete`, `check`) and,
   for the workbench, `ToolLLMClient` (`converse`, `count_input`). Messages and
@@ -399,14 +432,36 @@ touch the code a rule is about. History (what changed when) belongs in
     may name a baseline in its oracle (persistence) and a margin, and the
     candidate's mean absolute error over the held-out episodes must be at least
     that far below the baseline's. A per-episode tolerance cannot separate the
-    two, because both miss a jump week alike. The baseline runs in the harness
+    two, because both miss a jump week alike.
+    **Accuracy is judged over all held-out episodes together, safety one strike
+    at a time** (OMNI-216). A forecast may be wrong sometimes, so with a
+    `TailBudget` no single episode is a veto: at most `share` of them (rounded
+    down, but at least one) may miss by more than `beyond`, and the episode's comparator is not
+    asked. With `confidence`, `scoring.paired_comparison`'s interval must
+    confirm the margin: accept, reject, or `backtest_inconclusive` (the mean
+    clears the margin, the interval cannot confirm it), a neutral outcome
+    like the Class 1 benchmark's: no bug, no breaker count, not convergence,
+    but one holdout judgement, and it neither finishes a feature nor settles
+    an adopted column. What is certainly wrong (the tail, the margin, a better
+    merged model) is said before "inconclusive". One strike stay: the
+    interface, types, determinism, plausible output on generated states,
+    tampering, and a held-out answer that raised or is not a plain finite
+    number. The worst miss is kept as `worst_miss` in the private episodic log
+    and decides nothing; no reason, prompt, ticket or page says it (M31). The
+    pretest gate's eight weeks use the means alone. A stochastic contract
+    always uses the interval and has no tail budget: CRPS, calibration and
+    shock weighting judge its distribution. The baseline runs in the harness
     on its own copy of the arguments, and a rejection shows neither error (M31).
     Nor anything the candidate wrote on a held-out episode: its exception's
     message and class name are replaced by a fixed sentence (OMNI-236, H14).
     **A retrain must also beat the model it would replace** (OMNI-237): on a
     model-error cycle the SWE passes the merged module to `validate` as
     `incumbent_source`, and the candidate's held-out error must be strictly
-    below the incumbent's on the same episodes. The incumbent runs in a sandbox
+    below the incumbent's on the same episodes, confirmed at the skill's
+    `confidence` when it has one (else `backtest_inconclusive`, OMNI-216). A
+    merged model that is itself inconclusive stands: a cycle on it is a
+    retrain, whoever asked. An inconclusive retrain is tried again like a
+    rejected one, within the run's cycles, spend and holdout budget. The incumbent runs in a sandbox
     worker of its own, never in the harness; a worker that will not start, or
     an episode it answers with no number (raised, timed out, not a number), is
     scored as the baseline's answer, so a broken incumbent is never the
@@ -414,10 +469,31 @@ touch the code a rule is about. History (what changed when) belongs in
     runs on a retrain, so a tie loses (OMNI-253), and QA's re-run of the
     gauntlet passes it too. Its first user is `ca_price_wholesale` (OMNI-163): next week's California
     price from the LA spot price, stocks and the season, judged on every week
-    from 2020 (each within 15%, and a mean absolute error at least 10% below
-    persistence's). Its fixture is private, so the contract is registered only
+    from 2020 (a mean absolute error at least 10% below persistence's, confirmed
+    at 95%, and at most 1% of the weeks off by more than 10%). Its fixture is private, so the contract is registered only
     once `specs/ca_price_wholesale/private.json` is promoted; a malformed one
     makes only this contract unavailable, with the reason (OMNI-176).
+  - **A forecast may not remember its exam** (`sis/memorised.py`, OMNI-226).
+    The held-out weeks are history a language model may have read. (1) The
+    `embedded_data` gate, right after syntax, refuses a module judged on
+    held-out history whose literals could hold more than
+    `proposer.embedded_numbers_max` numbers (100; the largest stub has 41),
+    digits in strings, unbroken text and runs of 16 or more short words of
+    similar length included (OMNI-392); one of more than 6 digits
+    counts once per 6, and the prompt says so. It looks at the module only
+    and never compares it with the fixture, which would say which numbers were
+    right. A static count can be evaded, so (2) does not depend on it.
+    (2) `proposer.training_cutoffs` holds each model's training cutoff
+    (for Gemini, which publishes none on its API pages, the month of its last update).
+    Under `proposer.memorised_weeks: warn` (default) the verdict uses every
+    held-out week and each cycle prints how many are after the cutoff; under
+    `refuse` only those weeks are judged, and a cycle with fewer than
+    `brakes.holdout_rotation_min_weeks`, or a model without a cutoff, is
+    refused before spend, and at startup by `main.py`. For `claude-opus-5-6` (October 2026) none of
+    `ca_price_wholesale`'s 354 weeks is after it, so `refuse` waits for a
+    rotation. (3) No sandboxed program can open a connection: docker's
+    `--network none`, tested in the gates' worker, a gate command and the
+    workbench without the Python-level guard.
   - **A stochastic contract changes only the backtest's comparator** (OMNI-313,
     Phase C 2). With `determinism: stochastic` the gate batches `sampled_runs`
     calls (a contract field, default 32) per episode in the candidate's worker,
@@ -565,6 +641,11 @@ touch the code a rule is about. History (what changed when) belongs in
     A plain build or `--training` of a promoted private fixture keeps its
     committed weeks, because adding fresh weeks to a judged set would give
     judged weeks a new budget. The training split stays public series only.
+    No build may lose a series the promoted episodes or training split show,
+    such as an adopted column, unless a human names it with `--drop-series`
+    (OMNI-368). A private column shows only in the gitignored episodes, so if
+    the lineage says one was added on these weeks and they are not here, or
+    are out of date, the build is refused too.
   - **A forecasting proposer may run code on its training split, and on
     nothing else** (`sis/workbench.py`, OMNI-206). A real proposer building a
     feature that has a training split (OMNI-205) gets a bounded tool loop: it
@@ -666,7 +747,10 @@ touch the code a rule is about. History (what changed when) belongs in
     what its refusals mean (`sis/verdict.py`, OMNI-208), its output
     canonicaliser (`sis/canonical.py`), the hot-deploy sandbox
     worker (`sis/sandbox_worker.py`, `sis/sandbox_worker_main.py`), what `develop`'s
-    blue serves (`sis/develop_platform.py`, OMNI-133), the agent's own review
+    blue serves (`sis/develop_platform.py`, OMNI-133), what those judges decide
+    with (`sis/canary.py`, `sis/metrics.py`, `sis/paths.py`, `sis/loadgen.py`, OMNI-202; a
+    test fails when FORBIDDEN code imports a module that is not, unless the
+    import is on its list with a reason), the agent's own review
     (`sis/review.py`, OMNI-131), who may merge a verified feature into
     `develop` (`sis/promotion.py`, OMNI-132), the contract layer (`sis/contract.py`, `sis/backtest.py`, `sis/invariant.py`,
     `sis/slo.py`, `sis/clock.py`), the ports with the `Sensor` and the shape
@@ -679,17 +763,24 @@ touch the code a rule is about. History (what changed when) belongs in
     fixtures built from it (`sis/replay.py`, `sis/fixture_builder.py`,
     OMNI-35), how a sensor column gets into a fixture, which one, and the
     screen on training weeks (`sis/fixture_columns.py`, `sis/adoption.py`,
-    `sis/pretest.py`, OMNI-325), which scenario generator drives a twin (`sis/scenarios.py`,
+    `sis/pretest.py`, OMNI-325), the judgement of a candidate on a staged
+    column (`sis/staged_exam.py`, OMNI-350) and when a cycle does it
+    (`sis/staged_cycle.py`, OMNI-367), how a step with several candidates divides its
+    spend (`sis/parallel.py`, OMNI-353), what a candidate may remember of its exam and
+    which weeks count then (`sis/memorised.py`, OMNI-226), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
-    error is computed (`sis/prediction_error.py`, OMNI-36), the proper scoring
+    error is computed (`sis/prediction_error.py`, OMNI-36), which actors are
+    modelled and at what error each is acted on (`sis/modelled_actors.py`,
+    OMNI-356), the proper scoring
     rules a stochastic forecast is judged by (`sis/scoring.py`, OMNI-312), how judgements of a
     held-out fixture are counted (`sis/holdout.py`, OMNI-207), when retraining
     stops as futile (`sis/futility.py`, OMNI-228), what the
     proposer's workbench may reach and spend (`sis/workbench.py`, OMNI-206),
     the contract-author approval gate
-    (`sis/contract_author.py`), the door to the public landing page
-    (`sis/site_export.py`, OMNI-229: only public series, and a rejection's
-    verdict without its reason),
+    (`sis/contract_author.py`), which signed re-draft of a fixture may pass it
+    (`sis/fixture_attestation.py`, OMNI-215), the door to the public landing page
+    (`sis/site_export.py`, OMNI-229: only public series, a rejection's
+    verdict without its reason, and never a line of a run's log),
     `specs/` (the exam itself — oracles, acceptance tests, domain laws, backtest
     fixtures), cost accounting (`sis/cost.py`), the brakes' decision logic
     (`sis/brakes.py`, OMNI-87: which brake trips, how much a failed cycle adds
@@ -697,7 +788,8 @@ touch the code a rule is about. History (what changed when) belongs in
     holds the state, `sis/roles.py`, stays STRICT, and the thresholds are
     `brakes.*` keys, `forbidden_` in the operator UI, so only a human edits
     them, by hand, env or CLI), the LLM boundary (`sis/llm.py`, OMNI-275:
-    billing of lost calls, keys, transport, the reviewer's client),
+    billing of lost calls, keys, transport, the reviewer's client; and
+    `sis/llm_log.py`, OMNI-346: what is stripped from the record of its calls),
     settings/secrets, **the configuration
     (`sis/config.py` + `config.yml`, OMNI-27)**, the adapters,
     what a Serve replica runs and with which environment (`sis/serve_cloud.py`,
@@ -720,7 +812,7 @@ touch the code a rule is about. History (what changed when) belongs in
     rewrite the spend cap" is inert only because `classify` checks the guardrail
     list first. Asserted in `tests/test_config.py`.
 - **The one write path into `specs/` is human-approved** (bar one sensor
-  column, below) (`sis/contract_author.py`,
+  column and a signed re-draft, below) (`sis/contract_author.py`,
   OMNI-21/26): a spec drafts into `runtime/contract_staging/` (loop-writable, no
   gate reads it), and `promote()` raises `RequiresHumanApproval` with no
   override. **What is promoted is what was reviewed** (OMNI-68): staging writes
@@ -735,12 +827,45 @@ touch the code a rule is about. History (what changed when) belongs in
   The exception (OMNI-325, `docs/SENSOR_ADOPTION.md`): with
   `policy.sensor_adoption: auto_new_approved` (host-only), `sis/adoption.py`
   promotes a staged change that is exactly one new input column from an
-  approved source, re-checked from disk by `sis/fixture_columns.py`, and
-  removes it again after a failed judgement. A private or licensed series goes
+  approved source, re-checked from disk by `sis/fixture_columns.py`, and only
+  after a model passed on it from staging (OMNI-367). A private or licensed series goes
   only into the gitignored fixture. The command holds the run lock, and each
   write is audited and paged. The files, and the lineage that carries the
   spent holdout judgements over, belong to the fixture, so every contract
-  judged on it shares them. Anything else stops at a human.
+  judged on it shares them. Anything else stops at a human. The weekly AWS
+  run only ever stages (OMNI-349): it passes `human`, keeps the staged change
+  in the private bucket and never replaces one that waits for a review.
+  A column can also be judged before it is promoted (OMNI-350):
+  `sis/staged_exam.py` runs the normal gauntlet on the live contract plus the
+  one staged column the caller names by digest, after the same check, on a
+  private copy. `specs/` is never written. The judgement carries the held-out
+  weeks in the episodic log (`staged_weeks`), and the holdout budget counts it
+  by them even when the column is dropped. A model that passed waits beside
+  the ledger; no branch or PR is opened for it.
+  A cycle does this by itself (OMNI-367, `sis/staged_cycle.py`): while a column
+  staged for its contract has no verdict, it proposes on that exam and judges
+  there, under the same brakes and holdout budget, both checked before the
+  spend. A candidate that never names the series is not judged, and three
+  undecided candidates leave the column to a human. Once the column is in
+  `specs/`, the held model is the next cycle's first candidate and passes every
+  normal step.
+  The other exception is a signed re-draft (OMNI-215): `promote_attested()`
+  takes a rotation (the approved fixture's question and series over newer
+  weeks) without a review. The weekly AWS box drafts it before its loop starts
+  (`scripts/redraft_fixture.py`), and refuses unless the trace still starts with
+  the approved fixture's lines and those rebuild the committed `private.json` byte
+  for byte. The lines after them are not trusted, since the loop's role can write
+  the bucket: EIA's file, downloaded again, must give every value they add to the
+  new weeks or the training split, none dated before EIA can have released it, and
+  no week may show a value that came out no sooner than its answer can have. An SSM document signs
+  the digests (`infra/aws/attest_fixture.py`) with a KMS key that only its own role
+  may use, and only for a box at most two hours old, never stopped, and told
+  nothing but its boot step, so the loop has no path to a signature. `sis/fixture_attestation.py`
+  checks the signature against `specs/fixture_signer.pem` and checks again what
+  `specs/` can show: the same series, target and training start, every week newer
+  than the old set, enough weeks, no other file. A brand-new fixture, a new
+  input or a missing key is refused and stops at a human, licence check included.
+  A human still merges the PR.
 - Branches: `feature/*` → `develop` → `main`. Never push to `develop`/`main` directly
   (see workflow below).
 - Secrets: `secrets.local.yml` (gitignored) locally; AWS Secrets Manager in cloud
@@ -798,7 +923,10 @@ touch the code a rule is about. History (what changed when) belongs in
   (FORBIDDEN) and its review, saves, then sends it; the spend cap may refuse
   it. The retry's verdict decides the cycle. A retry cut off too opens the
   breaker with a reason that names both limits, since no cycle at them will
-  do better. A save that fails, before or after, opens the breaker and
+  do better. A proposal that met `proposer.workbench_spend_usd` instead is not
+  retried (OMNI-365): a larger output limit makes each turn dearer, so it would
+  meet that limit sooner. The cycle fails with a reason naming that key, and so
+  does the breaker when it was the retry that met it. A save that fails, before or after, opens the breaker and
   pages, and a reservation no outcome replaced (found at boot, or still
   outstanding at the next reservation) counts as spent and as a failure. A failed save used to warn and go on, so a restart forgot the
   spend since the last save. **An older snapshot never replaces a newer one**
@@ -807,6 +935,38 @@ touch the code a rule is about. History (what changed when) belongs in
   CEO started from unreadable state begins afresh) and the store keeps the
   higher version, checking and writing under one lock (jsonl) or transaction
   (DuckDB).
+  **A step may work on several candidates** (`loop.parallel_candidates`, 1 by
+  default, at most 4, FORBIDDEN; OMNI-212, OMNI-351 to 354; `sis/parallel.py`).
+  Only a feature contract with no committed step yet. The proposals are made at
+  the same time, each in a Ray process of its own (`roles.Proposer`), and
+  judged one at a time in the order they arrive, by the one SWE actor. So no
+  two gates share the machine, and with an SLO nothing is judged until every
+  proposal is in. The first to pass every gate gets the one PR. The others are
+  told to stop before their next model call or workbench run and are recorded as `not_judged`:
+  their cost is charged, they are neither a failure nor an acceptance, and they
+  use no held-out judgement. One whose proposal failed by itself, or whose
+  process died (it costs its whole reservation), is recorded with that reason.
+  - The CEO reserves each proposal and one review as separate entries, all or
+    none (`CEO.reserve_slots`). An outcome replaces its own entry, and the
+    review's too once its cost includes one. An entry worth $0 stays until the
+    step is over, and the brakes are evaluated then. A step that never reported
+    is settled whole, as one cycle would be; an error of the step itself is one
+    outcome of its own, charged what was still reserved.
+  - `parallel.plan` gives each proposal an equal share of what is left under
+    the cap after one review, at most `proposer.workbench_spend_usd` and at
+    least half of it (a one-shot proposal needs its full estimate). Too little
+    money, or fewer held-out judgements left than candidates, means fewer
+    candidates; the step says so.
+  - A candidate's own rejection, or a proposal that failed, lets the next be
+    judged. A pass ends the step, and so does a review, policy or harness
+    verdict, an unsaved brake state or a spent holdout budget
+    (`parallel.ends_step`).
+  - A cut-off proposal is not retried inside such a step. If all are cut off,
+    the breaker opens and names the limit they met: `proposer.output_limit`, or
+    the spend each had, which fewer candidates or a larger budget raises.
+  - Each candidate has its own episodic row, with the step's `step_id` and its
+    `slot`; the `[cycle]` line lists every candidate's status and cost.
+
   **An exception inside a cycle is an outcome, and its spend is charged**
   (OMNI-55, M16). The cost of a proposal used to reach the
   driver only in `SWE.implement`'s return value, so a 403 at `open_pr` lost
@@ -1097,13 +1257,18 @@ in `CHANGELOG.md`):
   strict). On, a PR holds only runs of its own contract (`feature.holds`),
   read from its title; one whose title names no registered contract still
   holds every run. A process runs one contract (`contracts.default`, or
-  `main.py`'s contract) and one loop runs per box, so the green slot stays
-  single, but the episodic state remembers one pending PR per contract
-  (OMNI-282): a run of B neither adopts nor restores A's PR, and A's record,
-  merged or closed meanwhile, is still there for A's next run. A green canary
-  that a surviving detached cluster still holds for A's PR does not hold a run
-  of B (`loop.holding_canary`); B's canary then takes green as a fresh process
-  would. Off, every open `feature/` PR holds every run, as above.
+  `main.py`'s contract), and the episodic state remembers one pending PR per
+  contract (OMNI-282): a run of B neither adopts nor restores A's PR, and A's
+  record, merged or closed meanwhile, is still there for A's next run. Off,
+  every open `feature/` PR holds every run, as above.
+- **One deploy slot per contract** (OMNI-357): blue, green, the live version
+  and the pending PR are kept by contract in the `SelfModel`, and
+  `Workspace.clouds` has one adapter per contract. A merge, a close or a
+  restore touches only the slot its PR is in (`SelfModel.slot_of`), whatever
+  `loop.hold_per_contract` says; that setting only decides which slots hold a
+  run (`loop.holding_deployments`). A PR whose contract cannot be told has a
+  slot of its own, which holds every run. `sis.admin status` and the operator
+  console show one line per modelled actor.
 - **It closes a PR it did not verify** (OMNI-70): a cycle that ends
   `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
   PR with a comment giving the outcome (`org.close_unverified_pr`,

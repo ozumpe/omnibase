@@ -30,7 +30,7 @@ if ! grep -q '^BOX_STEPS = ' "$driver"; then
   exit 3
 fi
 # --run-id comes last, so nothing in Options can stand in for it.
-if [ "$step" = start ]; then
-  exec python3 -I "$driver" box start {{ Options }} --run-id '{{ RunId }}'
+if [ "$step" = start ] || [ "$step" = redraft ]; then
+  exec python3 -I "$driver" box "$step" {{ Options }} --run-id '{{ RunId }}'
 fi
 exec python3 -I "$driver" box "$step" --run-id '{{ RunId }}'

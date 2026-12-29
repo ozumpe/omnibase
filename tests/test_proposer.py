@@ -201,6 +201,17 @@ def test_the_build_prompt_states_the_backtest_bar() -> None:
     assert "secret" not in prompt and "2022-09-26" not in prompt
 
 
+def test_the_build_prompt_states_a_tail_budget_instead_of_a_tolerance_per_week() -> None:
+    from sis.contract import CA_PRICE_WHOLESALE
+
+    if CA_PRICE_WHOLESALE is None:
+        pytest.skip("ca_price_wholesale is not declared in this checkout")
+    prompt = proposer._build_prompt("", CA_PRICE_WHOLESALE)
+    assert "at most 3 of the held-out ones off by more than 10%" in prompt
+    assert "confirmed by a paired 95% interval" in prompt
+    assert "Every episode must be passed" not in prompt and "each answer within" not in prompt
+
+
 def test_a_sampled_contract_is_told_its_distributional_bar() -> None:
     # Phase C: the deterministic bar ("within 15%", "mean absolute error")
     # would send a real proposer after a point forecast, too narrow to be

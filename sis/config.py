@@ -85,6 +85,21 @@ from sis.paths import PROJECT_ROOT
 CONFIG_FILE = PROJECT_ROOT / "config.yml"
 
 
+# Anthropic's training data cutoffs, read on 2026-12-25 from the model pages at
+# platform.claude.com/docs/en/models and support article 8114494 (OMNI-226).
+DEFAULT_TRAINING_CUTOFFS = (
+    "claude-opus-5-6=2026-10-31", "claude-opus-5-5=2026-06-30", "claude-opus-5=2026-05-31",
+    "claude-opus-4-8=2026-01-31", "claude-sonnet-5-5=2026-06-30", "claude-sonnet-5=2026-01-31",
+    "claude-haiku-5-5=2026-06-30", "claude-fable-5-1=2026-06-30", "claude-fable-5=2026-01-31",
+    "claude-sonnet-4-6=2026-01-31", "claude-haiku-4-5=2025-07-31",
+    # Google publishes no training cutoff on its API pages: the end of the
+    # month each model was last updated, after which it cannot have read.
+    "gemini-4-carbon=2026-11-30", "gemini-4-neon=2026-11-30", "gemini-4-hydrogen=2026-11-30",
+    "gemini-3.1-pro-preview=2026-02-28", "gemini-3.8-flash=2026-09-30",
+    "gemini-3-flash-preview=2025-12-31",
+)
+
+
 class ConfigTier(str, Enum):
     """How strongly a key is protected *from a human operator*.
 
@@ -288,8 +303,8 @@ SCHEMA: tuple[Key, ...] = (
         "SIS_SENSOR_ADOPTION",
         "Who writes a staged sensor column into specs/: 'human' (a person "
         "promotes it) or 'auto_new_approved' (the loop promotes one new input "
-        "column from an approved source, and removes it after a failed "
-        "judgement). Set only by the env var or the CLI flag.",
+        "column from an approved source, after a model passed on it from "
+        "staging). Set only by the env var or the CLI flag.",
         choices=("human", "auto_new_approved"), host_only=True),
 
     # --- episodic: the dataset the system learns from. -----------------------
@@ -331,10 +346,10 @@ SCHEMA: tuple[Key, ...] = (
     # the same reason as the pager: it decides where the audit trail lands.
     Key("adapters", "artifacts_bucket", ConfigTier.FORBIDDEN, Kind.OPT_STR, None,
         "SIS_ARTIFACTS_BUCKET",
-        "S3 bucket that receives the episodic log, the operator audit and the "
-        "console log under runs/<start time>/, while the loop runs and when it "
-        "stops. Unset: nothing is synced and nothing fails; the box's user_data "
-        "sets it."),
+        "S3 bucket that receives the episodic log, the operator audit, the "
+        "console log and every LLM prompt and answer under runs/<start time>/, "
+        "while the loop runs and when it stops. Unset: nothing is synced and "
+        "nothing fails; the box's user_data sets it."),
     # Where the Gemini and OpenAI-compatible providers are reached (OMNI-275).
     # Forbidden: they decide where the prompts, and the key, are sent.
     Key("adapters", "gemini_base_url", ConfigTier.FORBIDDEN, Kind.STR,
@@ -374,6 +389,24 @@ SCHEMA: tuple[Key, ...] = (
         "SIS_PROPOSER_RETRY_OUTPUT_LIMIT",
         "Output limit of the one retry a proposal cut off at output_limit gets. "
         "Cut off again, the run stops.", positive=True),
+    # What a proposed forecast may remember of its exam (OMNI-226, sis.memorised).
+    # Forbidden like the gates: these decide what a verdict is worth.
+    Key("proposer", "embedded_numbers_max", ConfigTier.FORBIDDEN, Kind.INT, 100,
+        "SIS_EMBEDDED_NUMBERS_MAX",
+        "Numbers a module judged on held-out history may carry in its literals, "
+        "text included. More is a table of remembered values, refused before it runs. "
+        "A number of more than 6 digits counts once per 6.",
+        positive=True),
+    Key("proposer", "memorised_weeks", ConfigTier.FORBIDDEN, Kind.STR, "warn",
+        "SIS_MEMORISED_WEEKS",
+        "Held-out weeks from before the proposing model's training cutoff: 'warn' "
+        "judges on all weeks and says how many are after it; 'refuse' judges only on "
+        "those, and refuses a cycle with fewer than brakes.holdout_rotation_min_weeks.",
+        choices=("warn", "refuse")),
+    Key("proposer", "training_cutoffs", ConfigTier.FORBIDDEN, Kind.STR_LIST,
+        DEFAULT_TRAINING_CUTOFFS, "SIS_TRAINING_CUTOFFS",
+        "Training cutoff per model, one model=YYYY-MM-DD each: the last day the model "
+        "may have read about. Vendors name a month; its last day is used."),
     # The workbench (OMNI-206): a real proposer building a feature with a
     # training split may run code on it in the docker sandbox before it
     # submits. Forbidden like the sandbox and the brakes: these decide what
@@ -419,13 +452,15 @@ SCHEMA: tuple[Key, ...] = (
     # but the same key turns it off, and that removes a check.
     Key("canary", "backend", ConfigTier.STRICT, Kind.OPT_STR, None,
         "SIS_CANARY",
-        "'serve' judges the canary against real Ray Serve traffic; unset uses "
-        "the legacy in-memory recording.",
+        "Experimental, frozen until omnitrack Phase E (OMNI-209). 'serve' judges "
+        "the canary against real Ray Serve traffic; unset uses the legacy "
+        "in-memory recording.",
         choices=("serve", "legacy")),
     # Strict: on, it serves every merge into develop as green and judges it
     # before it replaces blue; off removes that check.
     Key("canary", "develop_blue_green", ConfigTier.STRICT, Kind.BOOL, False,
         "SIS_DEVELOP_BLUE_GREEN",
+        "Experimental, frozen until omnitrack Phase E (OMNI-209). "
         "In --loop mode, serve the head of develop as blue in a sandbox worker, "
         "deploy each observed merge as green and judge it on shadow traffic from "
         "the contract's oracle: a pass switches blue and green, a failure retires "
@@ -478,8 +513,8 @@ SCHEMA: tuple[Key, ...] = (
         "reset (OMNI-138)."),
     Key("loop", "artifact_sync_every", ConfigTier.SOFT, Kind.INT, 1,
         "SIS_LOOP_ARTIFACT_SYNC_EVERY",
-        "Cycles between syncs of the run's episodic log, audit and console log to "
-        "adapters.artifacts_bucket; a killed process or a replaced box loses at "
+        "Cycles between syncs of the run's episodic log, audit, console log and LLM "
+        "calls to adapters.artifacts_bucket; a killed process or a replaced box loses at "
         "most this many. 0 syncs only when the loop stops (OMNI-140)."),
 
     Key("loop", "stop_when_idle", ConfigTier.SOFT, Kind.BOOL, False,
@@ -488,6 +523,16 @@ SCHEMA: tuple[Key, ...] = (
         "pause still idles): a batch run, such as the weekly AWS run with the "
         "model-error trigger, ends instead of polling for a breach that may be "
         "weeks away (OMNI-242). Off: the loop idles and polls every interval."),
+
+    # Forbidden, unlike the pacing above: it multiplies what a step may spend
+    # and how many held-out judgements it may use (OMNI-353).
+    Key("loop", "parallel_candidates", ConfigTier.FORBIDDEN, Kind.INT, 1,
+        "SIS_LOOP_PARALLEL_CANDIDATES",
+        "How many candidates one step of a feature contract proposes at the same "
+        "time (OMNI-212). They are judged one at a time, in the order they arrive, "
+        "and the first to pass every gate gets the one PR. Fewer when the budget or "
+        "the held-out judgements left do not cover that many. 1: one candidate per "
+        "step.", positive=True, maximum=4),
 
     # What starts a cycle in --loop mode (OMNI-197). Strict, unlike the pacing
     # above: the model-error trigger decides when LLM budget is spent.
@@ -1106,6 +1151,9 @@ class ProposerConfig:
     llm_model: str | None
     output_limit: int
     retry_output_limit: int
+    embedded_numbers_max: int
+    memorised_weeks: str
+    training_cutoffs: tuple[str, ...]
     workbench_runs: int
     workbench_run_seconds: float
     workbench_output_chars: int
@@ -1139,6 +1187,7 @@ class LoopConfig:
     converged_after: int
     artifact_sync_every: int
     stop_when_idle: bool
+    parallel_candidates: int
     trigger: str
 
 

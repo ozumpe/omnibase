@@ -9,8 +9,9 @@ from ``sis/``.
 POLICY-FORBIDDEN (``specs/`` is in ``sis.policy.GUARDRAIL_DIRS``).
 
 - ``persistence_samples``, the skill baseline: the latest California price
-  plus every weekly change of the training split, so a forecast must carry
-  real signal to beat it, not noise added to persistence.
+  plus up to ``WINDOW`` trailing weekly changes already in ``state["readings"]``,
+  so a forecast must carry real signal to beat it and the baseline adapts
+  across fixture rotations without touching ``specs/ca_price_wholesale_dist/``.
 - ``shock_context``, for shock weighting (OMNI-320): the latest price, and
   whether a known input moved enough to explain a shock.
 - ``plausible_prices``, the distributional invariant: every sample is a price
@@ -39,19 +40,9 @@ SPOT_JUMP = Decimal("0.15")
 US_MOVE = Decimal("0.08")
 STOCKS_DROP = Decimal("0.03")
 DAYS = 5
-
-# California's week-on-week changes in the training split
-# (specs/ca_price_wholesale/training.json, 2018-12-03 to 2019-12-30, $/gal).
-# Public data; tests/test_ca_price_wholesale_dist.py holds it equal to the split.
-TRAINING_CHANGES = (
-    -0.081, -0.047, -0.018, -0.034, -0.036, -0.022, -0.013, -0.018,
-    0.001, 0.024, 0.006, 0.023, 0.011, 0.028, 0.041, 0.125,
-    0.140, 0.189, 0.204, 0.026, 0.034, 0.024, -0.038, -0.034,
-    -0.056, -0.048, -0.085, -0.067, -0.065, 0.008, 0.006, -0.022,
-    -0.036, -0.018, -0.014, -0.050, -0.024, -0.023, 0.051, 0.003,
-    0.002, 0.117, 0.340, 0.138, -0.002, -0.059, -0.082, 0.005,
-    -0.032, -0.074, -0.094, -0.079, -0.094, -0.072, -0.051, -0.019,
-)
+# Trailing weekly changes drawn from state["readings"] for persistence_samples
+# (matching Question.lookback = 52 weeks, OMNI-375).
+WINDOW = 52
 
 
 def _day(record: dict[str, Any]) -> datetime.date:
@@ -91,9 +82,19 @@ def _latest(state: dict[str, Any]) -> float:
 
 
 def persistence_samples(state: dict[str, Any]) -> list[float]:
-    """The baseline: the latest California price plus each training-split weekly change."""
-    latest = _latest(state)
-    return [latest + change for change in TRAINING_CHANGES]
+    """The baseline: the latest California price plus up to ``WINDOW`` trailing weekly changes.
+
+    Derived from the latest-vintage California prices already in
+    ``state["readings"]`` so the oracle stays pure, self-contained in the
+    harness, and adapts across rotations (OMNI-375). Falls back to ``[latest]``
+    when fewer than two prices are known.
+    """
+    prices = _series(state, CALIFORNIA)
+    if not prices:
+        raise ValueError("no California price is known yet")
+    latest = prices[-1]
+    changes = [b - a for a, b in zip(prices, prices[1:], strict=False)][-WINDOW:]
+    return [latest + change for change in changes] if changes else [latest]
 
 
 def _spot_jump(state: dict[str, Any]) -> bool:

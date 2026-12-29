@@ -13,6 +13,12 @@ The weekly AWS run (Thursdays) captures EIA's Wednesday release into the bucket'
 capture leaves it unchanged, pages you over SNS, and the run carries on. A
 missed week is not lost: the next capture records it.
 
+The same download also fills `traces/eia_stocks.jsonl` (OMNI-328): regional
+gasoline and crude stocks, and `traces/eia_supply.jsonl` (OMNI-329): monthly
+movements between regions and the U.S. supply balance. No model reads either.
+The first run on a release that has one creates it, with EIA's whole history. A
+failure there pages you and touches nothing else.
+
 The same run keeps the scored error series in the bucket's
 `series/episodic_scored.jsonl` (OMNI-232): fetched before the capture, so the
 box scores only new weeks and revisions and the model-error trigger judges the
@@ -72,14 +78,37 @@ next weekly run scores those weeks again, which does no harm.
 
 - Downloads EIA's bulk file `PET.zip` (about 56 MB, no key), sanitises the
   declared series and appends to `runtime/sensor_traces/eia.jsonl`.
+- Takes the regional stocks from the same download into
+  `runtime/sensor_traces/eia_stocks.jsonl` (about 9 MB; `--no-stocks` skips
+  it). To keep a hand capture of it, fetch it and write it back as above with
+  `--key traces/eia_stocks.jsonl`.
+- Takes the monthly movements and supply balance from it into
+  `runtime/sensor_traces/eia_supply.jsonl` (about 3 MB; `--no-supply` skips
+  it), kept by hand the same way with `--key traces/eia_supply.jsonl`.
 - Derives the refinery-outage flags into `runtime/sensor_traces/events.jsonl`
   (`--no-events` skips it).
-- Scores the live predictor on newly scorable weeks into the episodic error
+- Scores every modelled actor's live predictor (`sis/modelled_actors.py`), and
+  the run's own contract's, on newly scorable weeks into the episodic error
   series, `runtime/episodic_scored.jsonl` (`--no-score` skips it).
 - Prints received, appended, reconstructed and refused counts.
 - **Exit 0:** no problem reported. **Exit 1:** a refusal, a missing series or a
   vanished period; values may still have been appended, so read the report
   before retrying. Fetch or format errors raise.
+
+### The landing page's sensors view (OMNI-332)
+
+`poetry run python scripts/export_sensors.py` writes `site/data/sensors.json`
+from the traces: how old each kind of figure was when first seen, how many
+series cover each level, and each series' unit and range. No value goes in.
+
+- Run it after adding or changing a series; a test compares the committed file
+  with the adapters. Describe a new series in `FEEDS` (`sis/site_export.py`).
+- Run it now and then for newer lags. The Pages workflow can't: its AWS role
+  may not read a trace, because the EIA trace holds the licensed spot price.
+- For the bucket's traces, fetch all three as above (`eia.jsonl`,
+  `eia_stocks.jsonl`, `eia_supply.jsonl`) into one folder and pass the first as
+  `--trace`. It refuses to write a page that shows fewer captures, or fewer
+  watched values of any feed, than the one there. Never commit a trace.
 
 ### Series captured
 
@@ -92,6 +121,34 @@ next weekly run scores those weeks again, which does no harm.
 | `PET.EMM_EPMRR_PTE_NUS_DPG.W` | US retail price | $/gal |
 | `PET.EER_EPMRR_PF4_Y05LA_DPG.D` | Los Angeles RBOB spot, daily (**licensed**) | $/gal |
 | `PET.W_NA_YUP_R50_PER.W` | PADD 5 refinery utilisation (events only) | % |
+
+The regional stocks (`EIA_STOCK_SERIES`, OMNI-328) are all in thousand
+barrels, for the week ending Friday, and public. A replay knows a week that was
+backfilled from the Thursday after it, 5 p.m. Eastern.
+
+| Stocks | Series |
+|---|---|
+| Total gasoline | U.S., PADD 1 to 5, and PADD 1A, 1B and 1C |
+| Crude outside the SPR | U.S., PADD 1 to 5, and Cushing, Oklahoma (part of PADD 2) |
+| Crude in the SPR | U.S. |
+
+The supply series (`EIA_SUPPLY_SERIES`, OMNI-329) are the Petroleum Supply
+Monthly's, crude oil and products together, in thousand barrels a month, public:
+
+| Monthly | Series |
+|---|---|
+| Receipts by pipeline, tanker, barge and rail | 17 pairs of PADDs: `MTTMXPaPb1` is what PADD a received from PADD b |
+| U.S. balance | field production, biofuel plants, refinery output and input, imports, exports, stock change, EIA's adjustment, product supplied |
+
+A month is dated at its last day. EIA publishes it on the last working day of
+the second month after, so a replay knows a backfilled month 65 days after it
+ended. EIA also revises months later, a year at a time, and the bulk file keeps
+only the latest figure: **a backfilled month is the revised one**, not what was
+first published. A backtest that needs first figures can't use the backfill.
+EIA leaves out some months in which a small pair moved nothing.
+
+Both stay out of `EIA_SERIES`, because each series there is an input of the
+exams built from it. Using one in a model is a decision of its own.
 
 **The LA spot price is Thomson Reuters' data.** Model it, never publish its
 values: not in git, a PR, a ticket or a public log. The trace is gitignored,
@@ -159,11 +216,40 @@ When the held-out judgements run out (`python -m sis.admin holdout`), or earlier
    It needs at least `brakes.holdout_rotation_min_weeks` fresh weeks that
    become episodes, and with fewer it names the week that makes enough, or the
    weeks that are no episode (a catch-up release, or a withdrawn value).
+   It refuses, by name, to lose a series the promoted files show, such as an
+   adopted sensor column (OMNI-368); a plain build and `--training` do too.
+   An outage event series comes back with `--events`. To lose one on purpose,
+   pass `--drop-series <series>`. If a column was ever added on these weeks,
+   sync `private/` here first: git does not name a private column.
 3. Sync `private/` to the bucket (as above, with `--delete`: the promotion
    removed the old held-out files locally) and open a PR with `private.json`,
    `training.json`, `README.md` and the calendar.
 
 The new weeks become the held-out set and the old ones join the training split.
+
+**Or let the weekly run do it (OMNI-215).** With `--redraft ca_price_wholesale`
+([AWS_RUN.md](AWS_RUN.md#scheduled-runs-omni-168-omni-169)) the box drafts the
+rotation and AWS signs it, so nobody reviews the files or syncs them. On a
+checkout of develop, with keys that can read the bucket:
+
+```bash
+poetry run python scripts/adopt_fixture.py --attestation runtime/attestations/<file>.json
+```
+
+Then open a PR with `specs/`. CI checks the signature again, and you merge it. The
+box refuses, and says why, when:
+
+- there are too few fresh weeks (`not-due`): nothing to do;
+- EIA revised a value the draft shows since the last capture: a later run sees it;
+- the trace holds, since the approved fixture, a value EIA's file no longer
+  gives, or one dated before EIA can have released it: rotate by hand as above.
+  An old vintage that EIA revised later is real history, but the box can't tell
+  it from an invented one;
+- the approved fixture no longer rebuilds, or the series differ: rotate by hand
+  as above, and find out why first.
+
+A new fixture, or a new series in this one, is never signed for. You review it,
+its licence included.
 
 ### Training split (OMNI-205)
 
@@ -349,16 +435,23 @@ poetry run python -m sis.scout run --contract ca_price_wholesale
   **warns ahead** (it moved into the week, by values known then) or
   **explains after the fact** (it moved only over the week forecast). The
   two are listed apart; a late publication is never "warns ahead".
-- Score: moved, plus or minus half for direction (against the training
-  split's correlation with the target, when known), minus the share of
-  training weeks it moved alone. Ties break by name.
+- Score: moved, plus or minus half for direction (whether the move fits the
+  target's own move over the week forecast, by the training split's
+  correlation), minus the share of training weeks it moved alone. Ties break
+  by name. The target's move comes from `runtime/sensor_traces/eia.jsonl`;
+  when it is missing, unreadable or the target is licensed, the direction is
+  0 and the report says why.
 - Output: `runtime/discovery/candidates.jsonl` and a report of names, tags
   and scores, never a value. Fetches are capped by
   `discovery.scout_max_fetches` and `discovery.scout_max_fetches_per_source`.
   A failing source is a skip; nothing is adopted here.
 
-Adopting a ranked series as a model input (OMNI-325) is designed, not built:
-`docs/SENSOR_ADOPTION.md`.
+Adopting a ranked series as a model input is the next step
+(`python -m sis.adoption`, OMNI-325): it stages the series as a new column of
+the contract's fixture for your review. The weekly AWS run does this after the
+scout when it runs with `--discovery` (OMNI-349). A candidate model can be
+judged on the staged column before you promote it (`python -m sis.staged_exam`,
+OMNI-350), and a cycle on the contract does it by itself (OMNI-367). See `docs/SENSOR_ADOPTION.md`.
 
 ## Text sources to dated flags (OMNI-326)
 
@@ -372,7 +465,8 @@ poetry run python -m sis.text_signals run --contract ca_price_wholesale
 - Only approved sources with a text adapter in
   `sis.text_signals.TEXT_ADAPTERS` are read; none is written yet.
 - The model sees each document escaped and quoted as data, with no tools, and
-  answers in the contract's fixed schema (`SCHEMAS`: kinds, regions). Code
+  answers in the contract's fixed schema (`SCHEMAS`: kinds, regions; contracts
+  judged on one fixture share it, so `ca_price_wholesale_dist` works too). Code
   keeps an event only if its quote is word for word in the document, names
   the kind's keywords and does not read as an instruction, and its date is
   not after the publication.
@@ -380,6 +474,10 @@ poetry run python -m sis.text_signals run --contract ca_price_wholesale
   it is written to `runtime/sensor_traces/text/<source>.jsonl` and never
   lowered by a later run. No document text is stored, only links and digests
   (`runtime/discovery/text_seen.jsonl`, so nothing is paid for twice).
+- A failed model call ends its source for this run and the next source goes on.
+  What was already read is kept, also when the run is stopped by its time limit;
+  the rest is read next time. The report names the source, and the command
+  exits 1.
 - Spend: `discovery.text_spend_usd` per run, reserved under the hard cap;
   documents capped by `discovery.text_max_documents`.
 
@@ -422,7 +520,7 @@ readings = sensor.read(datetime(2026, 10, 1, tzinfo=timezone.utc),
 ## Times
 
 - `event_time` is EIA's period date at midnight New York time. Stocks are weeks
-  ending Friday; retail prices are Monday dates.
+  ending Friday; retail prices are Monday dates; a month is its last day.
 - A first capture backfills history marked `reconstructed: true`, with
   `known_at` estimated: Thursday 17:00 ET for stocks, Wednesday 17:00 ET for
   retail, spot prices the first Thursday at least three days later at 17:00 ET.
@@ -435,6 +533,11 @@ readings = sensor.read(datetime(2026, 10, 1, tzinfo=timezone.utc),
 
 - **Capture refused because its time is not after the last capture:** check the
   machine's clock against the last capture's `fetched_at`. Fix the clock and retry.
+- **"the trace's hash chain breaks at capture X":** a line in or before that
+  capture was edited, deleted or moved after it was written. Restore as below.
+- **"is not chained, and the one before it is":** a release from before
+  OMNI-192 captured into a chained trace. Restore the version before that
+  capture, then capture with the current release. Never capture with an older one.
 - **Trace refused on read** (cut-off line, bad JSON, inconsistent block): there
   is no automatic repair.
   1. Stop captures and keep a byte-for-byte copy.

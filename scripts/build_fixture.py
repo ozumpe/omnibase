@@ -41,6 +41,11 @@ committed held-out weeks (``specs/<fixture>/private.json``) unless ``--last``
 says otherwise: adding fresh weeks to a judged set would restart its count on
 data the loop has seen judged, so only ``--rotate`` takes them.
 
+The recipe names a fixture's own series, not a column sensor adoption added
+since (``sis.adoption``). So every build is compared with the promoted files,
+and one that would lose a series they show is refused by name (OMNI-368)
+unless ``--drop-series`` names it.
+
 A calendar signed by CI (``checked_by`` ``CI, sources sha256:…``, OMNI-190) is
 checked again here, offline, against the saved sources it names
 (``scripts/draft_release_calendar.py check``): a claim that does not hold is
@@ -62,6 +67,7 @@ import datetime
 import json
 import pathlib
 import sys
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -77,8 +83,13 @@ from sis import (  # noqa: E402
     holdout,
     sensor_trace,  # noqa: E402
 )
-from sis.adapters_real import EIA_PUBLIC_SERIES, EIA_RULES, EIA_SERIES, EIA_TRACE  # noqa: E402
-from sis.backtest import PRIVATE_INDEX, PRIVATE_INDEX_SCHEMA, TRAINING_FILE  # noqa: E402
+from sis.adapters_real import EIA_PUBLIC_SERIES, EIA_RULES, EIA_TRACE  # noqa: E402
+from sis.backtest import (  # noqa: E402
+    PRIVATE_INDEX,
+    PRIVATE_INDEX_SCHEMA,
+    TRAINING_FILE,
+    sha256_hex,
+)
 from sis.clock import parse_event_time  # noqa: E402
 from sis.contract_author import ContractDraft, stage  # noqa: E402
 from sis.fixture_builder import (  # noqa: E402
@@ -88,11 +99,20 @@ from sis.fixture_builder import (  # noqa: E402
     build,
     build_training,
 )
+from sis.fixture_columns import LINEAGE_FILE, read_lineage, series_shown  # noqa: E402
+from sis.modelled_actors import of_contract  # noqa: E402
 from sis.paths import SPECS_DIR  # noqa: E402
 from sis.sensor_input import SourceRules  # noqa: E402
 
+
+class NotEnoughWeeks(FixtureRefused):
+    """Nothing is wrong: the next rotation is only not due yet."""
+
+
 DATA = pathlib.Path(__file__).resolve().parent / "data"
-CALIFORNIA = "PET.EMM_EPMRR_PTE_SCA_DPG.W"
+# What each fixture asks: the target of the modelled actor its contract forecasts.
+PERSISTENCE_TARGET = of_contract("ca_price_persistence").target
+WHOLESALE_TARGET = of_contract("ca_price_wholesale").target
 
 
 @dataclass(frozen=True)
@@ -122,19 +142,27 @@ class Fixture:
         return self.ask(self.last or self.first)
 
 
+# What the approved fixture shows, by name (OMNI-215): "every series the trace
+# holds" let a series captured later into the next rotation, unreviewed. PADD 5
+# refinery utilisation is one: it feeds the outage events only.
+WHOLESALE_INPUTS = frozenset({
+    "PET.EER_EPMRR_PF4_Y05LA_DPG.D", "PET.EMM_EPMRR_PTE_NUS_DPG.W",
+    "PET.EMM_EPMRR_PTE_Y05LA_DPG.W", "PET.EMM_EPMRR_PTE_Y05SF_DPG.W", "PET.WGTSTP51.W",
+    WHOLESALE_TARGET})
+
 FIXTURES = {
     # Committed under specs/, so it shows only what may be redistributed:
     # never a licensed series such as the LA spot price (OMNI-163). The build
     # refuses one in a public fixture in any case (OMNI-187).
     "ca_price_next_week": Fixture(
-        CALIFORNIA, datetime.date(2022, 8, 8), DATA / "eia_release_calendar_2021_2022.json",
+        PERSISTENCE_TARGET, datetime.date(2022, 8, 8), DATA / "eia_release_calendar_2021_2022.json",
         "OMNI-35", inputs=EIA_PUBLIC_SERIES, last=datetime.date(2022, 11, 28)),
     # The spot price for Monday comes out on Wednesday and is taken as known on
     # Thursday at 17:00 ET (sis.adapters_real.eia_published), a day after the
     # retail price: the question waits for it.
     "ca_price_wholesale": Fixture(
-        CALIFORNIA, datetime.date(2020, 1, 6), DATA / "eia_release_calendar_2018_2026.json",
-        "OMNI-163", inputs=frozenset(EIA_SERIES), ask_after=datetime.timedelta(days=1),
+        WHOLESALE_TARGET, datetime.date(2020, 1, 6), DATA / "eia_release_calendar_2018_2026.json",
+        "OMNI-163", inputs=WHOLESALE_INPUTS, ask_after=datetime.timedelta(days=1),
         private=True),
 }
 
@@ -163,6 +191,72 @@ def _committed_weeks(name: str) -> tuple[datetime.date, ...]:
     except (OSError, ValueError, KeyError, TypeError, AssertionError) as exc:
         raise FixtureRefused(f"{path}: not a readable private index whose episodes are "
                              f"named for their weeks ({type(exc).__name__})") from None
+
+
+def _promoted_episodes(name: str) -> dict[str, str]:
+    """The fixture files of *name*'s promoted held-out episodes, by path, or {} if none.
+
+    A private one is gitignored, so it may be missing here, or be an older copy
+    than its index lists. That matters only if a column was added on these
+    weeks, which the git-tracked lineage says: then it is refused.
+    """
+    home = SPECS / name
+    if not (home / PRIVATE_INDEX).exists():
+        return {path.relative_to(home).as_posix(): path.read_text(encoding="utf-8")
+                for path in sorted((home / "backtests").glob("*_fixture.json"))}
+    weeks = [week.isoformat() for week in _committed_weeks(name)]
+    files: dict[str, str] = {}
+    stale: list[str] = []
+    for episode in json.loads((home / PRIVATE_INDEX).read_text(encoding="utf-8"))["episodes"]:
+        path = str(episode["fixture"])
+        try:
+            text = (home / path).read_text(encoding="utf-8")
+        except FileNotFoundError:
+            stale.append(path)
+            continue
+        if sha256_hex(text) == episode["fixture_sha256"]:
+            files[path] = text
+        else:
+            stale.append(path)
+    lineage = home / LINEAGE_FILE
+    if stale and lineage.exists():
+        try:
+            changed = read_lineage(lineage.read_text(encoding="utf-8")).weeks
+        except ValueError as exc:
+            raise FixtureRefused(f"{lineage}: {exc}") from None
+        if changed == holdout.names_key(weeks):
+            raise FixtureRefused(
+                f"a sensor column was added to {name} on these held-out weeks, and "
+                f"{len(stale)} of its {len(weeks)} private episodes are missing or out of date "
+                f"here, so the build cannot tell whether it would lose one: fetch "
+                f"specs/{name}/private/ first (docs/SENSOR_RUNBOOK.md)")
+    return files
+
+
+def refuse_lost_series(name: str, files: Mapping[str, str], drop: Iterable[str] = ()) -> None:
+    """Refuse a draft (*files*) that loses a series *name*'s promoted files show (OMNI-368).
+
+    Episodes are compared with episodes and the training split with the training
+    split, each only if the draft has it. *drop* names the series a human means
+    to lose; one the draft does not lose is refused too, as a likely typo.
+    """
+    lost: set[str] = set()
+    episodes = {path: text for path, text in files.items() if path.endswith("_fixture.json")}
+    if episodes:
+        lost |= series_shown(_promoted_episodes(name)) - series_shown(episodes)
+    training = SPECS / name / TRAINING_FILE
+    if TRAINING_FILE in files and training.exists():
+        lost |= (series_shown({TRAINING_FILE: training.read_text(encoding="utf-8")})
+                 - series_shown({TRAINING_FILE: files[TRAINING_FILE]}))
+    meant = set(drop)
+    if unknown := meant - lost:
+        raise FixtureRefused(f"--drop-series {', '.join(sorted(unknown))}: this draft loses no "
+                             "such series")
+    if left := lost - meant:
+        raise FixtureRefused(
+            f"the promoted {name} shows {', '.join(sorted(left))}, which this draft would lose: "
+            "a model already merged may read it. An outage event series comes back with "
+            "--events; to lose a series on purpose, pass --drop-series with its name")
 
 
 def _answered(lines: list[dict[str, object]], target: str,
@@ -210,6 +304,18 @@ def _past_the_calendar(lines: list[dict[str, object]], calendar: ReleaseCalendar
     return first
 
 
+def checked_calendar(path: pathlib.Path) -> ReleaseCalendar:
+    """The release calendar at *path*; one that claims CI's check must pass it here too."""
+    calendar = ReleaseCalendar.parse(path.read_text(encoding="utf-8"))
+    if draft_release_calendar.is_ci_claim(calendar.checked_by):
+        try:
+            draft_release_calendar.check(path)
+        except draft_release_calendar.CalendarRefused as exc:
+            raise FixtureRefused(f"the release calendar claims CI's check, which it "
+                                 f"does not pass: {exc}") from None
+    return calendar
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="scripts/build_fixture.py", description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -236,6 +342,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="the last week predicted (default: the fixture's own, or the "
                              "last week the trace answers that the release calendar "
                              "still covers)")
+    parser.add_argument("--drop-series", action="append", default=[], metavar="SERIES",
+                        help="lose this series, which the promoted fixture shows and the "
+                             "draft does not (repeatable); without it such a draft is refused")
     args = parser.parse_args(argv)
     fixture = FIXTURES[args.fixture]
     try:
@@ -243,14 +352,7 @@ def main(argv: list[str] | None = None) -> int:
         if not lines:
             raise FixtureRefused(f"no trace at {args.trace}: capture one first "
                                  "(scripts/capture_sensor.py)")
-        calendar_path = args.calendar or fixture.calendar
-        calendar = ReleaseCalendar.parse(calendar_path.read_text(encoding="utf-8"))
-        if draft_release_calendar.is_ci_claim(calendar.checked_by):
-            try:
-                draft_release_calendar.check(calendar_path)
-            except draft_release_calendar.CalendarRefused as exc:
-                raise FixtureRefused(f"the release calendar claims CI's check, which it "
-                                     f"does not pass: {exc}") from None
+        calendar = checked_calendar(args.calendar or fixture.calendar)
         committed = _committed_weeks(args.fixture) if fixture.private else ()
         if args.rotate:
             return _stage_rotation(args, lines, calendar, fixture, committed)
@@ -276,6 +378,7 @@ def main(argv: list[str] | None = None) -> int:
         question = fixture.ask(last)
         draft = build(lines, EIA_RULES, calendar, question, name=args.fixture,
                       spec_ref=fixture.spec_ref, private=fixture.private)
+        refuse_lost_series(args.fixture, draft.files, args.drop_series)
     except (FixtureRefused, sensor_trace.TraceRefused) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
@@ -315,36 +418,57 @@ def _episode_weeks(draft: ContractDraft) -> list[datetime.date]:
     return sorted(datetime.date.fromisoformat(str(e["name"])) for e in index["episodes"])
 
 
-def _stage_rotation(args: argparse.Namespace, lines: list[dict[str, object]],
-                    calendar: ReleaseCalendar, fixture: Fixture,
-                    committed: tuple[datetime.date, ...]) -> int:
-    """Stage a new held-out set of fresh weeks and the training split before it (OMNI-225)."""
+@dataclass(frozen=True)
+class RotationDraft:
+    """A rotation as drafted: nothing staged, nothing written."""
+
+    draft: ContractDraft
+    plan: holdout.Rotation
+    question: Question
+    first: datetime.date                  # where the training split starts
+    episodes: tuple[datetime.date, ...]
+    dropped: tuple[datetime.date, ...]    # fresh weeks that are no episode
+
+
+def draft_rotation(
+    name: str, lines: list[dict[str, object]], calendar: ReleaseCalendar, fixture: Fixture,
+    committed: tuple[datetime.date, ...], *, first: datetime.date | None = None,
+    last: datetime.date | None = None,
+    context: Sequence[tuple[Sequence[Mapping[str, Any]], SourceRules]] = (),
+    drop: Iterable[str] = (),
+) -> RotationDraft:
+    """A new held-out set of fresh weeks and the training split before it (OMNI-225).
+
+    Raises :class:`FixtureRefused`, naming when there will be enough weeks if
+    that is what is missing, or a series the promoted fixture shows and the draft
+    would lose, unless *drop* names it.
+    """
     if not fixture.private:
-        raise FixtureRefused(f"{args.fixture} is public: only a private fixture's held-out "
+        raise FixtureRefused(f"{name} is public: only a private fixture's held-out "
                              "set is budgeted and rotated")
-    first = args.first or TRAINING_FIRST.get(args.fixture)
+    first = first or TRAINING_FIRST.get(name)
     if first is None:
-        raise FixtureRefused(f"{args.fixture} has no training split: pass --first")
+        raise FixtureRefused(f"{name} has no training split: pass --first")
     if not committed:
-        raise FixtureRefused(f"no promoted held-out set for {args.fixture} "
-                             f"({SPECS / args.fixture / 'private.json'}): build and promote "
+        raise FixtureRefused(f"no promoted held-out set for {name} "
+                             f"({SPECS / name / 'private.json'}): build and promote "
                              "one first")
     available = _covered(lines, calendar, fixture.question)
-    if args.last is not None:
-        available = [week for week in available if week <= args.last]
+    if last is not None:
+        available = [week for week in available if week <= last]
     min_weeks = int(config.get("brakes.holdout_rotation_min_weeks"))
     plan = holdout.plan_rotation(committed, available, min_weeks, fixture.question.horizon)
     if not plan.ready or plan.last is None:
-        raise FixtureRefused(plan.describe())
+        raise NotEnoughWeeks(plan.describe())
     question = replace(fixture, first=plan.first).ask(plan.last)
-    held = build(lines, EIA_RULES, calendar, question, name=args.fixture,
+    held = build(lines, EIA_RULES, calendar, question, name=name,
                  spec_ref=fixture.spec_ref, private=True)
     # Only weeks that become episodes are judged, so only they count (OMNI-298):
     # a catch-up week known before its question, or one withdrawn since, is not.
     episodes = _episode_weeks(held)
     dropped = [week for week in plan.fresh if week not in set(episodes)]
     if len(episodes) < min_weeks:
-        raise FixtureRefused(
+        raise NotEnoughWeeks(
             f"not enough fresh weeks to rotate: {len(episodes)} of the {len(plan.fresh)} "
             f"fresh week(s) would be held-out episodes, and it takes at least {min_weeks} "
             f"(brakes.holdout_rotation_min_weeks). Not episodes, each already known when "
@@ -354,25 +478,37 @@ def _stage_rotation(args: argparse.Namespace, lines: list[dict[str, object]],
         # The held-out set starts at its first episode, as a later rebuild of
         # the training split reads it from the promoted index (OMNI-298).
         question = replace(fixture, first=episodes[0]).ask(plan.last)
-        held = build(lines, EIA_RULES, calendar, question, name=args.fixture,
+        held = build(lines, EIA_RULES, calendar, question, name=name,
                      spec_ref=fixture.spec_ref, private=True)
     training = build_training(lines, EIA_RULES, calendar, question, first=first,
-                              name=args.fixture, spec_ref=fixture.spec_ref,
-                              context=_context(args))
+                              name=name, spec_ref=fixture.spec_ref, context=context)
     clash = set(held.files) & set(training.files)
     if clash:
         raise FixtureRefused(f"the held-out and training drafts both write {sorted(clash)}")
-    staged = stage(ContractDraft(name=args.fixture, spec_ref=fixture.spec_ref,
-                                 files={**held.files, **training.files}))
+    files = {**held.files, **training.files}
+    refuse_lost_series(name, files, drop)
+    return RotationDraft(
+        ContractDraft(name=name, spec_ref=fixture.spec_ref, files=files),
+        plan, question, first, tuple(episodes), tuple(dropped))
+
+
+def _stage_rotation(args: argparse.Namespace, lines: list[dict[str, object]],
+                    calendar: ReleaseCalendar, fixture: Fixture,
+                    committed: tuple[datetime.date, ...]) -> int:
+    """Stage :func:`draft_rotation`'s draft for a human's review."""
+    made = draft_rotation(args.fixture, lines, calendar, fixture, committed,
+                          first=args.first, last=args.last, context=_context(args),
+                          drop=args.drop_series)
+    staged = stage(made.draft)
     built = sum(1 for name in staged.files if name.endswith("_fixture.json"))
-    print(plan.describe())
-    if dropped:
-        print(f"{len(episodes)} of the {len(plan.fresh)} fresh week(s) are held-out "
-              f"episodes, from {episodes[0]}; not episodes, each already known when its "
+    print(made.plan.describe())
+    if made.dropped:
+        print(f"{len(made.episodes)} of the {len(made.plan.fresh)} fresh week(s) are held-out "
+              f"episodes, from {made.episodes[0]}; not episodes, each already known when its "
               f"question would be asked, or withdrawn since (listed in the README): "
-              f"{', '.join(week.isoformat() for week in dropped)}")
+              f"{', '.join(week.isoformat() for week in made.dropped)}")
     print(f"staged {staged.name}: {built} held-out episodes and the training split from "
-          f"{first}, in {staged.directory}")
+          f"{made.first}, in {staged.directory}")
     print("After promotion the new fixture's holdout budget starts at zero; the old "
           "held-out weeks are never judged again.")
     print(f"private: after promotion, upload specs/{staged.name}/private/ to the artifacts "
@@ -405,6 +541,7 @@ def _stage_training(args: argparse.Namespace, lines: list[dict[str, object]],
     draft = build_training(lines, EIA_RULES, calendar, fixture.question, first=first,
                            name=args.fixture, spec_ref=fixture.spec_ref,
                            context=_context(args))
+    refuse_lost_series(args.fixture, draft.files, args.drop_series)
     staged = stage(draft)
     print(f"staged {staged.name}: training split from {first}, known before the first "
           f"held-out question ({fixture.question.first}), in {staged.directory}")

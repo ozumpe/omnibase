@@ -42,9 +42,3 @@ variable "alerts_topic_arn" {
 variable "artifacts_bucket" {
   type = string
 }
-
-variable "extra_tags" {
-  description = "Tags beside Name, e.g. who created the box."
-  type        = map(string)
-  default     = {}
-}

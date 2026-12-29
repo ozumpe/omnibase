@@ -13,6 +13,271 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+## v0.13.0 — 2026-12-29
+
+Second Phase C release, cut before the 2026-12-31 AWS run, the first weekly one
+with `--discovery`. Sensor discovery now goes all the way: the run settles and
+stages columns (OMNI-349), a candidate can be judged on a staged column before
+`specs/` changes (OMNI-350), and the loop does so by itself (OMNI-367). A
+forecast is judged over all held-out weeks together (OMNI-216), with a gate
+against remembered values (OMNI-226) and a hash-chained sensor trace (OMNI-192).
+Several candidates can be proposed at once, off by default (OMNI-212). Each
+modelled actor is declared once and has its own deploy slot (OMNI-356, 357).
+Fixture re-drafts can be signed without a review by hand, off by default
+(OMNI-215). The landing page refreshes itself and shows stocks, supply and
+sensor lags (OMNI-348, 328, 329, 332). Also: the weekly review's fixes
+(OMNI-368..393). Two things need the base stack applied: signed re-drafts, and
+the box's right to delete a dropped column under `discovery/staging/`.
+
+- OMNI-367: the loop judges a staged sensor column by itself
+  (`sis/staged_cycle.py`, FORBIDDEN). While a column waits for a verdict, a
+  cycle on its contract proposes with the column in and judges it from staging:
+  reserved, charged and counted like any other, with no story, branch or PR.
+  With the model-error trigger a waiting column also starts one cycle by
+  itself. A model that passed is the first candidate once the column is in
+  `specs/`, without a second proposal. `auto_new_approved` promotes a column
+  only after a model passed on it, in `sis.adoption settle`; it used to write
+  the column first. The `--discovery` run fetches the staged column, the ledger
+  and the held models before the loop and writes them back after it. The box's
+  role may delete under `discovery/staging/` only (base stack apply needed), so
+  a column that lost leaves the bucket.
+- OMNI-393 (L118): the `ca_price_wholesale_dist` README and the comment in
+  `sis/contract.py` describe the baseline as it is since OMNI-375: up to 52
+  trailing weekly changes from the state shown.
+- OMNI-392 (L117): the embedded-data gate also counts a table of short codes
+  whose lengths vary: 16 or more words in a row within 2 characters of each
+  other. A single character between them does not end the run.
+- OMNI-391 (L116): when an approved sensor source's traces cannot be fetched,
+  the AWS run logs and pages it and scores nothing, instead of scoring a week
+  without its adopted column. The EIA capture still runs.
+- OMNI-390 (L115): a cycle that fails after its PR opened now names that PR in
+  its result, its episodic event and its page.
+- OMNI-389 (M76): the review rules check a module name in a function that
+  imports it even if the function binds the name a second time. OMNI-385 had
+  excused it, which hid `random._os.system` from the rules.
+- OMNI-388 (L114): `QA.review` now returns its re-run `gauntlet_seed` and
+  `worst_miss` on rejections and inconclusive results, and `org.run_cycle`
+  records them on the episodic event instead of keeping SWE's passing seed.
+- OMNI-387 (L113): `SWE._finish_feature` now records `pr_id` and updates
+  `SelfModel` (`set_pr_contract`, clearing active feature/plan) immediately
+  after `open_pr` succeeds, before `transition`, so a transient Jira error
+  cannot lose the opened PR or restore the finished feature.
+- OMNI-386 (L112): `site/supply.js` `drawBalance` now computes Year-over-Year
+  deltas across both sides of the balance sheet when `stock_change` or
+  `adjustment` flips sign vs. 12 months earlier instead of showing `–`.
+- OMNI-385 (L111): `sis/review.py` `rule_findings` now respects local variable
+  shadowing of safe module names (`copy`, `time`), validates
+  `ZoneInfo.no_cache` and bare `ZoneInfo` aliases, and flags `.format()` /
+  `.format_map()` on non-constant strings.
+- OMNI-384 (L110): `sis/staged_exam.py` `judge` now checks `memorised.refusal`
+  upfront before `gauntlet.validate`, refusing cleanly without writing a
+  spurious `rolled_back` harness row.
+- OMNI-383 (L109): `sis/memorised.py` allowlists prose Unicode punctuation in
+  docstrings, counts space-separated fixed-width ASCII token tables (16+
+  consecutive equal-length tokens), and stops duplicating `standing()` text in
+  `refusal()` on non-date episode names.
+- OMNI-382 (M75): `infra/aws/site.tf` now permits `s3:ListBucket` on
+  `series/*` alongside `runs/*`, and `scripts/export_site_data.py` treats a
+  missing `series/episodic_scored.jsonl` (`NoSuchKey`/`404`) as an empty scored
+  series instead of aborting GitHub Pages deploys.
+- OMNI-381 (M74): `_workbench_complete` now counts `_WORKBENCH_CLOSED` bytes on
+  Turn 0 as well as later turns, `workbench.tool_result_text` bounds
+  JSON-encoded output bytes to `limit`, and `workbench.may_run_code` budgets
+  both tool-result framing and `_WORKBENCH_CLOSED` so a permitted code turn
+  still fits its final answer.
+- OMNI-380 (M73): `sis.parallel.stands_for` now prefers judged failures over
+  `not_proposed` proposer errors so a transient proposer error cannot close an
+  open model-error retrain, and `RetrainBrake.started` re-queues unproposed
+  first-cycle `"error"` work instead of dropping the firing as idle.
+- OMNI-379 (M72): a surviving detached `CEO` actor now reconciles newer
+  disk-persisted brake state from offline commands (`CEO.sync_from_disk` in
+  `org.bootstrap`, `org.run_cycle`, and `sis.admin`), firing the breaker alarm
+  if settling an orphaned offline reservation newly opens the breaker, and
+  `sis.text_signals.run` exits early before reserving when no approved source
+  has a registered adapter (and clamps reservations with `affordable()`).
+- OMNI-378 (M71): `scripts/aws_scheduled_run.py` now syncs
+  `runtime/contract_staging/` to S3 with `--delete` so settled/dropped staged
+  columns are not resurrected on the next ephemeral box, and
+  `sis.adoption.settle_staged` matches staged digests across sibling contracts
+  sharing a fixture home.
+- OMNI-377 (M70): `sis.error_series.score_trace` now loads and merges approved
+  discovered and text sensor traces (`adopted_traces`) through the sensor door
+  alongside `eia.jsonl`, and `scripts/aws_scheduled_run.py` syncs them from S3
+  before `scripts/capture_sensor.py` scores live predictors.
+- OMNI-376 (M69): `scripts/score_capture.py --predictor` and `sis/viewer.py` now
+  support stochastic contracts (`ca_price_wholesale_dist`) and pass
+  `error_series.samples(contract)` to the sandboxed predictor.
+- OMNI-375 (M68): `specs/ca_price_wholesale_dist/oracle.py`'s
+  `persistence_samples` now derives up to 52 trailing weekly changes directly
+  from `state["readings"]` instead of hardcoding 2018–2019 `TRAINING_CHANGES`,
+  `tests/test_ca_price_wholesale_dist.py` drops rotation-breaking equality pins,
+  and `scripts/aws_scheduled_run.py --redraft` validates rotatable private
+  fixtures locally before launching EC2.
+- OMNI-374 (M67): `sis/research.py` now opens its researcher LLM client with
+  `record_prompt=False`, matching `sis/text_signals.py`, so raw third-party web
+  pages from `fetch_page` are never persisted to `llm_calls.jsonl` or S3.
+- OMNI-373 (H25): `CEO.reserve` and `CEO.reserve_slots` now settle an orphaned
+  reservation before checking the breaker and hard cap, and `CEO.reserve`
+  returns `bool` so a single-slot cycle on a surviving detached `CEO` halts,
+  persists the settled state, and files/pages the breaker alarm before any LLM
+  spend if settling the dead cycle tripped a brake.
+- OMNI-372 (H24): `DevOps.observe_merge` now frees its own deploy-slot hold on
+  its `"already live"` return path (without touching another PR's hold),
+  `loop.serve` clears stale holds on already-live PRs instead of deadlocking,
+  and `org.decision_result` ignores repeat `"already live"` observations so
+  lagging VCS PR listings never write duplicate merge rows.
+- OMNI-370 (L107): a failed model call no longer throws away the text flags already
+  paid for. Each source's flags are written and its documents marked read before
+  the next source, also when a call is lost or refused, or the run hits its time
+  limit. The other sources are still read, and the command exits 1. No text source
+  is approved yet.
+- OMNI-369 (L106): the scout scores which way a series moved. It never read the
+  target's own move, so a series that moved the wrong way ranked as high as one
+  that explains the price, and could be staged first. The move now comes from the
+  captured EIA trace; when it cannot be known, the report says why. No source has
+  an adapter yet, so no ranking changes today.
+- OMNI-371 (L108): text signals and the scout find the text schema of the contract
+  whose fixture a contract is judged on, so the weekly run's
+  `ca_price_wholesale_dist` is no longer refused. No text source is approved yet.
+- OMNI-368 (L105): `scripts/build_fixture.py` refuses, by name, a draft that would
+  lose a series the promoted fixture shows, such as an adopted sensor column. A
+  rotation used to drop it in silence. `--drop-series` loses one on purpose. If a
+  column was added on the current weeks and the private episodes are missing here,
+  the build is refused until they are synced. No column has been adopted yet, so
+  no build changes today.
+- OMNI-215: the weekly AWS box can re-draft an approved fixture and have it signed,
+  so a rotation needs no review by hand (`aws_scheduled_run.py run --redraft`,
+  off by default). It drafts before the loop starts, checks the approved fixture
+  still rebuilds byte for byte and that EIA's file agrees, and an SSM document
+  signs with a KMS key neither the box nor the run's keys can use
+  (`infra/aws/fixture_signer.tf`). `scripts/adopt_fixture.py` promotes it
+  through `sis/fixture_attestation.py` (new, FORBIDDEN), which refuses a new
+  fixture, a new series or any other file. Needs the base stack applied, the new
+  runner policy, and the public key in `specs/fixture_signer.pem`; without the key
+  every attestation is refused. A human still merges the PR. After review, before
+  the first use: the box checks every line the trace gained since the approval
+  against EIA's file and its release times, so a trace the loop edited is not
+  signed for; the signer allows only the boot step on a box under two hours old;
+  and the runner policy can no longer stop or start a scheduled run's own box.
+- OMNI-215: the wholesale fixture's recipe names its six series. It took every series the trace
+  holds, so the next rotation would have added PADD 5 refinery utilisation, which
+  the approved fixture does not show.
+- OMNI-332: the landing page has a fourth tab, "Sensors & Lag": how old each
+  kind of figure is when we first see it, beside the release date a backfill
+  assumes; how many series we hold for each level from nation to city; and
+  every series with its report, unit and accepted range
+  (`scripts/export_sensors.py`, `site/data/sensors.json`). Lags come from the
+  trace's two times, and no value reaches the file. The licensed spot price is
+  one line without its id. The file is rebuilt by hand from a trace: the Pages
+  workflow may not read one.
+- OMNI-329: monthly movements of crude and products between the five PADDs and
+  the U.S. supply balance (26 public EIA series, `EIA_SUPPLY_SERIES`, from the
+  Petroleum Supply Monthly). The weekly capture takes them from the same
+  download into their own trace, `eia_supply.jsonl`, kept in the bucket like the
+  stocks'; no model or exam reads it. A month is dated at its last day and taken
+  as known 65 days later. The landing page's map tab has a "Where the oil moves"
+  card with flow arrows and the balance (`scripts/export_supply.py`,
+  `site/data/supply.json`); totals that don't add up are refused.
+- OMNI-350: a candidate can be judged on a staged sensor column before `specs/`
+  is written (`python -m sis.staged_exam judge`, `sis/staged_exam.py`,
+  FORBIDDEN). The change is checked first, as before an automatic promotion,
+  and a copy of it is judged by the contract's normal gates. A column that helped
+  a model pass stays staged for a human, with the model held beside the ledger;
+  one that lost is recorded as rejected and dropped. The judgement counts
+  against the contract's holdout budget either way (`staged_weeks` in the
+  episodic log). The loop does not call it by itself yet.
+- OMNI-366 (L104): a parallel step's proposer whose death is noticed only after
+  another candidate passed is recorded with the reason; it was charged its whole
+  reservation (which was right) as `not_judged: no reason recorded`. The tests
+  of the order of candidates wait for what they depend on, not for 1 or 2
+  seconds.
+- OMNI-328: weekly gasoline and crude stocks by PADD, at Cushing and in the SPR
+  (17 public EIA series, `EIA_STOCK_SERIES`). The weekly capture takes them
+  from the download it already makes into a trace of their own,
+  `eia_stocks.jsonl`, kept in the bucket; the trace the models read and every
+  exam stay as they were. The landing page's map tab has a "Fuel stocks" panel
+  (`scripts/export_stocks.py`, `site/data/stocks.json`), refreshed with the map.
+- OMNI-349: with `--discovery`, the weekly AWS run also settles the last sensor
+  column and stages the next one for a human's review, always in mode `human`.
+  The staged change is kept in the private bucket (`discovery/staging/`) and
+  pages once, without values. `sis.adoption stage` no longer replaces a column
+  that waits for a review, and waiting is a log line, not a failure. The box
+  needs a release with this change; an older one skips discovery.
+- OMNI-357: each contract has its own deploy slot: blue, green, live version and
+  pending PR in the `SelfModel`, and one deploy adapter in the `Workspace`.
+  Merging or closing one contract's PR no longer touches another's, and after a
+  restart both are held. A PR whose contract cannot be told still holds every
+  contract. Which PRs hold a run is still `loop.hold_per_contract`, off by
+  default. `sis.admin status` and the operator console show one line per
+  modelled actor.
+- OMNI-356: each modelled actor is declared once, in `sis/modelled_actors.py`
+  (FORBIDDEN): its contracts and the live one, the series it forecasts, the
+  unit, and its own error budget, skill floor and breach length, with
+  `model_error.*` as the default. Scoring, the model-error trigger, the futility
+  stop and the worst-weeks list read the target from there. A capture scores
+  every declared actor, not only the run's contract. Only California's price is
+  declared, without thresholds of its own, so the trigger decides as before.
+- OMNI-365 (L103): a proposal that stopped at the workbench's spend limit is no
+  longer retried at a larger output limit, which only made it dearer. The
+  cycle's reason, and the breaker's when a retry stops there, name
+  `proposer.workbench_spend_usd` instead of the output limits. An answer cut off
+  at its output limit is still retried once.
+- OMNI-212 (OMNI-351 to 354): a step of a feature contract can ask for several
+  proposals at the same time (`loop.parallel_candidates`, at most 4; the AWS
+  run's `--parallel`). They are judged one at a time in the order they arrive,
+  the first to pass gets the one PR, and the rest stop and are recorded as
+  `not_judged`. Each has its own reservation under the same spend cap. Off by
+  default: with 1, a step works as before.
+- OMNI-209: the Serve canary (`canary.backend=serve`) and develop blue/green
+  (`canary.develop_blue_green`) are marked experimental and frozen until
+  omnitrack Phase E. No code is removed and their tests keep running.
+- OMNI-348: the landing page shows every recorded run, not a hand-made export of
+  November's: each idea and what stopped it, quiet runs, and the total cost. Its
+  scoreboard separates weeks after the merge (live) from weeks before it. The
+  Pages workflow rebuilds both daily from the private run records through
+  `sis/site_export.py`, as an AWS role that can read only those files
+  (`infra/aws/site.tf`; needs one apply and the `SITE_ROLE_ARN` secret, else the
+  committed data is shown). A run for another contract also scores the page's
+  own predictor, so its scoreboard keeps moving.
+- OMNI-249 (L57): the scheduled run has only the locked-down way left. The
+  runner policy was swapped and a watched run passed on 2026-12-25, so
+  `infra/aws/box`, the OpenTofu download and `AWS-RunShellScript` are gone,
+  with `--allow-branch-ref`, `--bucket` and `--tofu`. A run whose keys can't
+  see the two documents is refused.
+- OMNI-346: every LLM prompt and answer is kept (`sis/llm_log.py`): each call is
+  appended to `runtime/llm_calls.jsonl`, credentials stripped, and uploaded to
+  the run's private S3 folder. Before, a run kept only counts, cost and verdict,
+  and a rejected candidate's code was lost.
+- OMNI-347 (L102): the `[cycle]` line no longer compares a workbench
+  proposal's output tokens over all turns with the limit of one call
+  (`out 25155/16000 tokens`). It prints the total, the number of turns and the
+  last turn against its own limit, and the episodic log records all three.
+- OMNI-202 (L74): `sis/canary.py`, `sis/metrics.py`, `sis/paths.py` and
+  `sis/loadgen.py` are FORBIDDEN, like the judges that decide with them; a
+  test walks what all FORBIDDEN code imports.
+- OMNI-192: captures in the sensor trace are hash-chained. A past value that
+  is edited, deleted or reordered fails the read, naming the capture where the
+  chain breaks. An existing trace still reads; its next capture starts the
+  chain and seals what came before. After that, never capture into it with an
+  older release.
+- OMNI-216: a forecast is judged over all held-out weeks together. For
+  `ca_price_wholesale` a paired 95% interval must confirm the 10% margin over
+  persistence, else the verdict is `backtest_inconclusive` (neutral, but it
+  uses a holdout judgement), and a tail budget (at most 1% of weeks off by
+  more than 10%) replaces the 15% tolerance on every week. The same
+  inconclusive verdict applies to `ca_price_wholesale_dist`, which used to call
+  it a rejection. A retrain must beat the merged model at the same
+  confidence, an inconclusive one is tried again, and a merged model that is
+  itself inconclusive is only replaced by one that beats it. The worst miss is
+  recorded as `worst_miss` in the private episodic log only.
+- OMNI-226: a new `embedded_data` gate refuses a forecast that carries more
+  than 100 numbers in its literals (`proposer.embedded_numbers_max`). Each
+  cycle says how many held-out weeks are after the proposing model's training
+  cutoff (`proposer.training_cutoffs`); `proposer.memorised_weeks=refuse`
+  judges on those alone. For Claude Opus 5.6 that is 0 of 354 today, so the
+  default is `warn`. Docker tests check that neither a gate nor the workbench
+  can open a connection.
+
 ## v0.12.0 — 2026-12-25
 
 First Phase C release (epic OMNI-311), cut before the 2026-12-25 AWS run.

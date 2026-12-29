@@ -116,9 +116,12 @@ def ends_feature(judged: Verdict | None) -> bool:
 
     That is the feature's natural end, not a failure of it: nothing to
     improve (a no-op), no measurable gain (an inconclusive benchmark), or a
-    gain below the margin (the benchmark's "no improvement").
+    gain below the margin (the benchmark's "no improvement"). An inconclusive
+    backtest is not one: it says the held-out history could not confirm this
+    forecast, nothing about the head (OMNI-216).
     """
-    return judged is not None and (judged.kind == "neutral" or judged.gate == "benchmark")
+    return (judged is not None and judged.gate != "backtest_inconclusive"
+            and (judged.kind == "neutral" or judged.gate == "benchmark"))
 
 
 def finds_no_gain(feature: dict[str, Any] | None, judged: Verdict | None) -> bool:

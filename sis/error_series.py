@@ -35,16 +35,18 @@ from __future__ import annotations
 import dataclasses
 import datetime
 import hashlib
+import json
 import pathlib
-from collections.abc import Callable, Iterable, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from sis import modelled_actors
 from sis.clock import Clock, now_iso
 from sis.episodic import EpisodicStore, ScoredWeek
 from sis.ports import Reading, Telemetry
 from sis.prediction_error import (
-    CALIFORNIA,
     Question,
     Step,
     failed,
@@ -56,6 +58,7 @@ from sis.sensor_input import Absent, SourceRules
 
 if TYPE_CHECKING:
     from sis.contract import FeatureContract
+    from sis.modelled_actors import ModelledActor
 
 # With no series yet for the target, the first scoring starts this far before
 # the last question the trace asks: a quarter of history to judge from, not
@@ -289,7 +292,7 @@ class Scored:
 
 
 def score_new(readings: Sequence[Reading], absent: Sequence[Absent], *, source: str,
-              ask: Ask, store: EpisodicStore, capture: str, target: str = CALIFORNIA,
+              ask: Ask, store: EpisodicStore, capture: str, target: str,
               unit: str = "", since: datetime.datetime | None = None,
               telemetry: Telemetry | None = None, clock: Clock | None = None,
               contract: str = "", origin: str = "",
@@ -356,15 +359,44 @@ class Predictor:
 
 
 def forecasters() -> tuple[FeatureContract, ...]:
-    """The forecasting contracts whose predictor can be scored, persistence first.
+    """The forecasting contracts whose predictor can be scored.
 
-    The twin (``ca_price_wholesale``) comes before its distributional sibling
-    (``ca_price_wholesale_dist``, Phase C), so it stays the default.
+    The ones a modelled actor declares (:mod:`sis.modelled_actors`) and this
+    checkout can judge, in the order they are declared.
     """
-    from sis.contract import CA_PRICE_PERSISTENCE, CA_PRICE_WHOLESALE, CA_PRICE_WHOLESALE_DIST
+    from sis import contract
 
-    return (CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()),
-            *((CA_PRICE_WHOLESALE_DIST,) if CA_PRICE_WHOLESALE_DIST else ()))
+    held = {c.name: c for c in contract.REGISTERED_CONTRACTS
+            if isinstance(c, contract.FeatureContract)}
+    return tuple(held[name] for actor in modelled_actors.MODELLED_ACTORS
+                 for name in actor.contracts if name in held)
+
+
+def live_contract(actor: ModelledActor,
+                  available: Sequence[FeatureContract] | None = None) -> FeatureContract | None:
+    """*actor*'s live contract. Pure given *available*.
+
+    With that one unavailable in this checkout: the actor's first that must
+    beat a baseline (``skill``), else its first, else None.
+    """
+    held = [c for c in (available if available is not None else forecasters())
+            if c.name in actor.contracts]
+    return next((c for c in held if c.name == actor.live),
+                next((c for c in held if c.skill is not None), held[0] if held else None))
+
+
+def scored_contracts(name: str | None,
+                     available: Sequence[FeatureContract] | None = None
+                     ) -> tuple[FeatureContract, ...]:
+    """The contracts scored after a capture: *name* if it forecasts, then every live one.
+
+    Every declared modelled actor is scored, whichever contract the run is on.
+    """
+    held = tuple(available) if available is not None else forecasters()
+    named = [c for c in held if c.name == name]
+    live = [c for actor in modelled_actors.MODELLED_ACTORS
+            if (c := live_contract(actor, held)) is not None]
+    return tuple({c.name: c for c in (*named, *live)}.values())
 
 
 def samples(contract: FeatureContract) -> int:
@@ -378,17 +410,17 @@ def forecast_contract(name: str | None,
                       available: Sequence[FeatureContract] | None = None) -> FeatureContract:
     """The contract whose predictor is scored. Pure given *available*.
 
-    *name* when it names a forecaster; otherwise the twin, the first one that
-    must beat a baseline (``skill``), else the first. A run of a contract that
-    forecasts nothing (``roman``) so scores the twin, not persistence.
+    *name* when it names a forecaster; otherwise the first modelled actor's
+    live contract (:func:`live_contract`). A run of a contract that forecasts
+    nothing (``roman``) so scores the twin, not persistence.
     """
     held = tuple(available) if available is not None else forecasters()
-    if not held:
+    chosen = next((c for c in held if c.name == name), None) or next(
+        (c for actor in modelled_actors.MODELLED_ACTORS
+         if (c := live_contract(actor, held)) is not None), None)
+    if chosen is None:
         raise ValueError("no forecasting contract is declared")
-    named = next((c for c in held if c.name == name), None)
-    if named is not None:
-        return named
-    return next((c for c in held if c.skill is not None), held[0])
+    return chosen
 
 
 def resolve(contract: FeatureContract, *, merged: str, root: pathlib.Path) -> Predictor:
@@ -449,15 +481,114 @@ def last_capture(lines: Sequence[dict[str, Any]]) -> str:
     return str(captures[-1]["capture"]) if captures else "no-capture"
 
 
+def _contract_series(contract_name: str, *,
+                     root: pathlib.Path | None = None) -> frozenset[str]:
+    """Every series currently shown in *contract_name*'s training or episode fixtures."""
+    import hashlib
+
+    from sis import sensor_trace
+    from sis.paths import PROJECT_ROOT
+
+    spec = next((c for c in forecasters() if c.name == contract_name), None)
+    if spec is None:
+        return frozenset()
+    base = root or PROJECT_ROOT
+    shown: set[str] = set()
+    if spec.training is not None:
+        training_path = base / spec.training.path
+        if training_path.is_file():
+            data = json.loads(training_path.read_text(encoding="utf-8"))
+            state = data.get("state") or {}
+            for rec in [*state.get("readings", ()), *state.get("absent", ())]:
+                if isinstance(rec, Mapping) and "series" in rec:
+                    shown.add(str(rec["series"]))
+        else:
+            shown.update(spec.training.series())
+    for b in spec.backtests:
+        ep = base / b.fixture
+        if not ep.is_file():
+            continue
+        raw = ep.read_bytes()
+        if b.fixture_sha256 is not None and hashlib.sha256(raw).hexdigest() != b.fixture_sha256:
+            raise sensor_trace.TraceRefused(
+                f"{b.fixture} does not match the sha256 listed in its private index")
+        for state in json.loads(raw.decode("utf-8")).get("args", ()):
+            if isinstance(state, Mapping):
+                for rec in [*state.get("readings", ()), *state.get("absent", ())]:
+                    if isinstance(rec, Mapping) and "series" in rec:
+                        shown.add(str(rec["series"]))
+    return frozenset(shown)
+
+
+def adopted_traces(
+    contract_name: str, *,
+    sources_path: pathlib.Path | None = None,
+    discovered_dir: pathlib.Path | None = None,
+    text_dir: pathlib.Path | None = None,
+    allowed_series: AbstractSet[str] | None = None,
+) -> tuple[list[Reading], list[Absent]]:
+    """Readings and absences from approved discovered and text traces on disk (OMNI-377).
+
+    Reads each approved source whose adapter and trace file exist back through
+    the sensor door (:func:`sis.sensor_trace.read_back`), filtered to series
+    actually adopted in *contract_name*'s fixture (*allowed_series*), so a
+    merged model receives its adopted columns during live scoring without
+    leaking unadopted or reverted candidate series. A source with no trace file
+    on disk is skipped; an unreadable or tampered trace raises
+    :class:`~sis.sensor_trace.TraceRefused`.
+    """
+    from sis import scout, sensor_sources, sensor_trace, text_signals
+
+    approved_file = sources_path or sensor_sources.APPROVED_SOURCES
+    if not approved_file.is_file():
+        return [], []
+    approved = sensor_sources.load(approved_file)
+    if not approved:
+        return [], []
+    wanted = (frozenset(allowed_series) if allowed_series is not None
+              else _contract_series(contract_name))
+    if not wanted:
+        return [], []
+    d_dir = discovered_dir or scout.TRACES
+    t_dir = text_signals.TRACES if text_dir is None else text_dir
+    schema = text_signals.schema_for(contract_name)
+    readings: list[Reading] = []
+    absent: list[Absent] = []
+    for source_id in sorted(approved):
+        entries: list[tuple[pathlib.Path, SourceRules]] = []
+        if (adapter := scout.ADAPTERS.get(source_id)) is not None:
+            if any(s in wanted for s in adapter.rules.series):
+                entries.append((d_dir / f"{source_id}.jsonl", adapter.rules))
+        if source_id in text_signals.TEXT_ADAPTERS and schema is not None:
+            src_rules = schema.rules(source_id)
+            if any(s in wanted for s in src_rules.series):
+                entries.append((t_dir / f"{source_id}.jsonl", src_rules))
+        for path, src_rules in entries:
+            if not path.is_file():
+                continue
+            lines = sensor_trace.load(path)
+            if not lines:
+                continue
+            src_readings, src_absent = sensor_trace.read_back(lines, src_rules)
+            readings.extend(r for r in src_readings if r.series in wanted)
+            absent.extend(a for a in src_absent if a.series in wanted)
+    return readings, absent
+
+
 def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor,
                 store: EpisodicStore, since: datetime.datetime | None = None,
                 timeout_s: float = 120.0, telemetry: Telemetry | None = None,
-                target: str = CALIFORNIA) -> Scored:
+                extra_traces: Sequence[tuple[pathlib.Path, SourceRules]] | None = None) -> Scored:
     """Read *trace* back through the door and :func:`score_new` *predictor* on it.
 
-    The predictor runs in a sandbox worker. Raises
+    The target and its unit are those of the modelled actor *predictor*'s
+    contract belongs to. Approved discovered/text traces on disk (or
+    *extra_traces* when given) are merged in through the sensor door too
+    (OMNI-377). The predictor runs in a sandbox worker. Raises
     :class:`~sis.sensor_trace.TraceRefused` for a trace that is missing or
-    does not read back, and ``ValueError`` for a store that keeps nothing.
+    does not read back, and ``ValueError`` for a store that keeps nothing, a
+    contract no modelled actor declares, or a series in another unit than the
+    actor's, which its thresholds are in.
     """
     from sis import sensor_trace
     from sis.episodic import NullEpisodicStore
@@ -465,25 +596,45 @@ def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor
 
     if isinstance(store, NullEpisodicStore):
         raise ValueError("episodic.store is none, so there is no series to keep")
+    actor = modelled_actors.of_contract(predictor.contract)
     lines = sensor_trace.load(trace)
     if not lines:
         raise sensor_trace.TraceRefused(
             f"no trace at {trace}: capture one first (scripts/capture_sensor.py)")
-    readings, absent = sensor_trace.read_back(lines, rules)
+    base_r, base_a = sensor_trace.read_back(lines, rules)
+    readings: list[Reading] = list(base_r)
+    absent: list[Absent] = list(base_a)
+    if extra_traces is not None:
+        for path, src_rules in extra_traces:
+            if not path.is_file():
+                continue
+            extra_lines = sensor_trace.load(path)
+            if not extra_lines:
+                continue
+            extra_r, extra_a = sensor_trace.read_back(extra_lines, src_rules)
+            readings.extend(extra_r)
+            absent.extend(extra_a)
+    else:
+        adopted_r, adopted_a = adopted_traces(predictor.contract)
+        readings.extend(adopted_r)
+        absent.extend(adopted_a)
     source = predictor.source
-    units = {r.unit for r in readings if r.series == target}
+    units = {r.unit for r in readings if r.series == actor.target}
+    if units - {actor.unit}:
+        raise ValueError(f"{actor.target} is in {', '.join(sorted(units))}, and modelled actor "
+                         f"{actor.name} is declared in {actor.unit}")
 
     def ask(asked: Sequence[Question]) -> list[Any]:
         return ask_in_sandbox(source, predictor.entry, asked, timeout_s=timeout_s,
                               samples=predictor.samples)
 
     return score_new(readings, absent, source=source, ask=ask, store=store,
-                     capture=last_capture(lines), target=target, unit=", ".join(sorted(units)),
+                     capture=last_capture(lines), target=actor.target, unit=actor.unit,
                      since=since, telemetry=telemetry, contract=predictor.contract,
                      origin=predictor.origin, ask_after=predictor.ask_after)
 
 
-__all__ = ["FIRST_WEEKS", "Plan", "Predictor", "Scored", "actual_known_at", "as_steps",
-           "base_reader", "default_since", "forecast_contract", "forecasters", "last_capture",
-           "latest", "live_predictor", "plan", "resolve", "rows", "samples", "score_new",
-           "score_trace", "version"]
+__all__ = ["FIRST_WEEKS", "Plan", "Predictor", "Scored", "actual_known_at", "adopted_traces",
+           "as_steps", "base_reader", "default_since", "forecast_contract", "forecasters",
+           "last_capture", "latest", "live_contract", "live_predictor", "plan", "resolve",
+           "rows", "samples", "score_new", "score_trace", "scored_contracts", "version"]

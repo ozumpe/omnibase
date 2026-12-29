@@ -11,10 +11,11 @@ nothing else changed (:mod:`sis.fixture_columns`), and stages the result in
 **Who writes ``specs/``** is ``policy.sensor_adoption`` (host-only: env or
 CLI). In ``human`` (the default) a human reviews the staged change and
 promotes it with the digest ``python -m sis.contract_author review`` prints,
-as for any contract. In ``auto_new_approved`` the loop promotes it itself
-(:func:`auto_promote`), but only a change that is exactly one new column
-from a source still in the approved file, checked again from the files on
-disk; anything else stops at a human in every mode.
+as for any contract. In ``auto_new_approved`` the ``settle`` command promotes
+it (:func:`promote_passed`), but only once a model passed on it from staging,
+and only a change that is exactly one new column from a source still in the
+approved file, checked again from the files on disk; anything else stops at a
+human in every mode.
 
 **Settling** (:func:`settle`): once the column is in ``specs/``, the holdout
 judgements on the new fixture decide (:func:`verdict`). A model that passed
@@ -28,6 +29,13 @@ In ``human`` the revert is staged for a human; in ``auto_new_approved`` the
 loop promotes it. Each automatic write goes into the operator audit log and
 pages through the Notifier.
 
+**Judged from staging** (OMNI-350, :mod:`sis.staged_exam`): a candidate may be
+judged on the staged column before ``specs/`` is written (:func:`verified` is
+the check before it). :func:`settle_staged` then keeps a column that helped a
+model pass for a human to promote, and drops one that lost. A column that
+passed there is adopted once it is promoted. A cycle does this by itself for
+the contract a column is staged for (OMNI-367, :mod:`sis.staged_cycle`).
+
 **One change at a time.** A new column is refused while the last one is
 unsettled or its revert is pending, and the command takes the run lock
 (:mod:`sis.run_lock`), so ``specs/`` never changes under a running gate.
@@ -35,6 +43,11 @@ unsettled or its revert is pending, and the command takes the run lock
 **The files are the fixture's**, not the contract's: contracts judged on one
 fixture (:func:`sis.holdout.fixture_home`) share the column, its lineage and
 the staging directory named for it.
+
+**Between ephemeral boxes** (OMNI-349) the ledger, the kept copies and the
+staging folder travel through the private bucket. A staged column that still
+waits is never replaced (:func:`awaiting`), and in ``human`` each newly staged
+change pages once.
 
 **Pick** (:func:`pick`): a "warns ahead" series before an "explains after
 the fact" one, then the higher score, then fewer false alarms. Only a source
@@ -57,6 +70,7 @@ import hashlib
 import json
 import pathlib
 import re
+import shutil
 import sys
 from collections.abc import Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
@@ -67,7 +81,7 @@ from sis import fixture_columns, holdout, sensor_sources, sensor_trace
 from sis.atomic import write_text_atomic
 from sis.backtest import Backtest
 from sis.backtest import holdout as held_out
-from sis.episodic import EpisodicEvent
+from sis.episodic import STAGED_PASS, EpisodicEvent
 from sis.fixture_builder import FixtureRefused
 from sis.holdout import weeks_key
 from sis.paths import PROJECT_ROOT, RUNTIME_DIR
@@ -78,9 +92,9 @@ from sis.sensor_input import Absent, SourceRules
 LEDGER = RUNTIME_DIR / "discovery" / "adoptions.jsonl"
 # The contract files as they were before each staged column, by manifest digest.
 BACKUPS = RUNTIME_DIR / "discovery" / "adoption_backups"
-STAGED, PROMOTED, REJECTED, ADOPTED, REVERTED = (
-    "staged", "promoted", "rejected", "adopted", "reverted")
-STATES = (STAGED, PROMOTED, REJECTED, ADOPTED, REVERTED)
+STAGED, PASSED, PROMOTED, REJECTED, ADOPTED, REVERTED = (
+    "staged", "passed", "promoted", "rejected", "adopted", "reverted")
+STATES = (STAGED, PASSED, PROMOTED, REJECTED, ADOPTED, REVERTED)
 SETTING = "policy.sensor_adoption"
 HUMAN, AUTO = "human", "auto_new_approved"
 _SHA256 = re.compile(r"[0-9a-f]{64}\Z")
@@ -105,19 +119,27 @@ class Record:
     fixture: str = ""           # the held-out fixture digest with the column in
     private: bool = False       # whether the column may be git-tracked
     licence: str = ""           # the approved licence's sha256 when it was staged
+    tag: str = ""               # the scout's tag and score when it was staged
+    score: float | None = None
 
     def __post_init__(self) -> None:
         if self.state not in STATES:
             raise ValueError(f"adoption state {self.state!r} is not one of {STATES}")
 
 
+class NotYet(FixtureRefused):
+    """Nothing is wrong: the last change waits for its review, verdict or revert."""
+
+
 # --- pure parts ----------------------------------------------------------------
 
 
-def closed(records: Iterable[Record], contract: str, weeks: str) -> frozenset[tuple[str, str]]:
+def closed(records: Iterable[Record], contract: str | AbstractSet[str],
+           weeks: str) -> frozenset[tuple[str, str]]:
     """The (source, series) already rejected or adopted on these weeks. Pure."""
+    allowed = {contract} if isinstance(contract, str) else contract
     return frozenset((r.source, r.series) for r in records
-                     if r.contract == contract and r.weeks == weeks
+                     if r.contract in allowed and r.weeks == weeks
                      and r.state in (REJECTED, ADOPTED))
 
 
@@ -153,7 +175,22 @@ def live(records: Sequence[Record], fixture: str) -> tuple[Record, str] | None:
     return None
 
 
-def verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str | None:
+def awaiting(records: Sequence[Record], staged: str, fixture: str, weeks: str) -> Record | None:
+    """The column staged under digest *staged*, if it still waits to be judged or promoted. Pure.
+
+    *fixture* and *weeks* are the contract's as it is now. None once the column
+    is in, once anything was decided on it, and after a rotation to other weeks,
+    for which it was not built.
+    """
+    about = [r for r in records if staged and r.digest == staged]
+    if not about or any(r.state not in (STAGED, PASSED) for r in about):
+        return None
+    last = about[-1]
+    return last if last.weeks == weeks and last.fixture != fixture else None
+
+
+def verdict(events: Iterable[EpisodicEvent],
+            contract: str | AbstractSet[str], fixture: str) -> str | None:
     """ADOPTED or REJECTED from the judgements on *fixture*, else None. Pure.
 
     REJECTED only for a candidate the backtest gate itself refused: a broken
@@ -163,12 +200,14 @@ def verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str
     is declined and no other waits, the next judgement decides. A feature
     step that passed holds nothing open: it has no PR to wait for. Read in
     time order, each cycle once, since the records of several runs are joined
-    file by file.
+    file by file. *contract* may name one contract or sibling contracts sharing
+    *fixture* (OMNI-378).
     """
+    allowed = {contract} if isinstance(contract, str) else contract
     seen: set[str] = set()
     waiting: set[str] = set()       # the PRs of candidates that passed
     for event in sorted(events, key=lambda e: e.ts):
-        if event.contract != contract or event.cycle_id in seen:
+        if event.contract not in allowed or event.cycle_id in seen:
             continue
         seen.add(event.cycle_id)
         if event.outcome in _MERGED and event.pr_id in waiting:
@@ -182,6 +221,27 @@ def verdict(events: Iterable[EpisodicEvent], contract: str, fixture: str) -> str
         if event.outcome == "verified_awaiting_human_merge" and event.pr_id:
             waiting.add(event.pr_id)
         elif event.reject_gate == "backtest" and not waiting:
+            return REJECTED
+    return None
+
+
+def staged_verdict(events: Iterable[EpisodicEvent],
+                   contract: str | AbstractSet[str], fixture: str) -> str | None:
+    """PASSED or REJECTED from the judgements made from staging on *fixture*, else None. Pure.
+
+    The first one that says something about the column decides, as in
+    :func:`verdict`: a pass, or a candidate the backtest gate itself refused.
+    *contract* may name one contract or a set of sibling contracts sharing
+    *fixture* (OMNI-378).
+    """
+    allowed = {contract} if isinstance(contract, str) else contract
+    for event in sorted(events, key=lambda e: e.ts):
+        if event.contract not in allowed or event.holdout_digest != fixture \
+                or event.staged_weeks is None or not holdout.judged_holdout(event):
+            continue
+        if event.outcome == STAGED_PASS:
+            return PASSED
+        if event.reject_gate == "backtest":
             return REJECTED
     return None
 
@@ -309,13 +369,15 @@ def stage(name: str, backtests: Sequence[Backtest], *,
           approved: Mapping[str, sensor_sources.ApprovedSource],
           ledger: pathlib.Path = LEDGER, traces: pathlib.Path = TRACES,
           text: pathlib.Path = TEXT_TRACES, staging_dir: pathlib.Path | None = None,
-          root: pathlib.Path = PROJECT_ROOT, now: datetime.datetime | None = None
-          ) -> Staged | None:
+          root: pathlib.Path = PROJECT_ROOT, page: Any = None,
+          now: datetime.datetime | None = None) -> Staged | None:
     """Pick a series for contract *name*, stage the column change, and record it.
 
     Returns None when no series qualifies. Never writes ``specs/``. Refused
     while the last column is unsettled or waits for its revert: a second one
     could not be judged apart from it, and staging would replace the revert.
+    Also refused while the last one waits for its judgement or promotion. In
+    ``human`` a newly staged column pages.
     """
     from sis import contract_author
 
@@ -324,16 +386,22 @@ def stage(name: str, backtests: Sequence[Backtest], *,
     digest = fixture_digest(backtests, old)
     records = read_ledger(ledger)
     if (current := live(records, digest)) is not None and current[1] != ADOPTED:
-        raise FixtureRefused(
+        raise NotYet(
             f"{current[0].source}/{current[0].series} is in specs/{home}/ and "
             + ("its revert is pending" if current[1] == REJECTED else "has no verdict yet")
             + f": python -m sis.adoption settle --contract {current[0].contract}")
 
     weeks = weeks_key(backtests)
-    # Another contract on the same fixture may have adopted a series already.
+    if (waits := awaiting(records, staged_digest(home, staging_dir),
+                          digest, weeks)) is not None:
+        raise NotYet(f"{waits.source}/{waits.series} is staged for {waits.contract} and waits for "
+                     "a review or its judgement "
+                     f"(digest {waits.digest}): python -m sis.contract_author review {home}")
+    # Another contract on the same fixture may have adopted or rejected a series already.
     shown = _series(old)
+    siblings = _siblings(name, home, records, ledger=ledger)
     choice = pick((c for c in candidates if c.series not in shown), contract=name,
-                  approved=frozenset(approved), skip=closed(records, name, weeks))
+                  approved=frozenset(approved), skip=closed(records, siblings, weeks))
     if choice is None:
         return None
     rules, readings, absent = series_input(name, choice.source, choice.series, home=home,
@@ -351,12 +419,57 @@ def stage(name: str, backtests: Sequence[Backtest], *,
     write_text_atomic(_backup_path(ledger, home, staged.digest),
                       json.dumps({"files": old}, sort_keys=True))
     at = (now or datetime.datetime.now(datetime.UTC)).isoformat()
-    append(ledger, Record(contract=name, source=choice.source, series=choice.series,
-                          weeks=weeks, state=STAGED, at=at, digest=staged.digest,
-                          fixture=fixture_digest(backtests, new), private=private,
-                          licence=source.licence_sha256))
+    record = Record(contract=name, source=choice.source, series=choice.series,
+                    weeks=weeks, state=STAGED, at=at, digest=staged.digest,
+                    fixture=fixture_digest(backtests, new), private=private,
+                    licence=source.licence_sha256, tag=choice.tag, score=choice.score)
+    append(ledger, record)
+    if mode() == HUMAN:
+        _page_review(page, record, home, staged.digest, "a new input column")
     return Staged(candidate=choice, digest=staged.digest, directory=staged.directory,
                   files=staged.files)
+
+
+def staged_digest(home: str, staging_dir: pathlib.Path | None) -> str:
+    """The digest of what is staged for *home*, or "" for nothing.
+
+    A manifest that is there but does not read is refused (``ValueError``):
+    it may be the change someone is reviewing.
+    """
+    from sis import contract_author
+
+    try:
+        return contract_author.load_staged(home, staging_dir=staging_dir).digest
+    except FileNotFoundError:
+        return ""
+
+
+def _page_review(page: Any, record: Record, home: str, digest: str, what: str) -> None:
+    """Ask a human to review a staged change. Names and scores, never a value."""
+    score = "not recorded" if record.score is None else f"{record.score:.2f}"
+    _page(page, f"omnibase staged {what} for {home}: review it",
+          f"Contract {record.contract}, source {record.source}, series {record.series}, "
+          f"tag {record.tag or 'not recorded'}, score {score}, staged digest {digest}. "
+          "Nothing changes until you promote it: docs/SENSOR_ADOPTION.md, "
+          "\"Reviewing a change the AWS run staged\".")
+
+
+def _siblings(name: str, home: str, records: Iterable[Record] = (), *,
+              ledger: pathlib.Path = LEDGER) -> frozenset[str]:
+    """*name*, *home*, and any sibling contract sharing ``specs/<home>/`` (OMNI-378)."""
+    from sis.contract import REGISTERED_CONTRACTS, FeatureContract
+
+    shared = {
+        c.name for c in REGISTERED_CONTRACTS
+        if isinstance(c, FeatureContract) and c.backtests
+        and holdout.fixture_home(c.backtests) == f"specs/{home}"
+    }
+    base = BACKUPS if ledger == LEDGER else ledger.parent / BACKUPS.name
+    from_backups = {
+        r.contract for r in records
+        if r.digest and _SHA256.match(r.digest) and (base / home / f"{r.digest}.json").is_file()
+    }
+    return frozenset({name, home, *shared, *from_backups})
 
 
 def _backup_path(ledger: pathlib.Path, name: str, digest: str) -> pathlib.Path:
@@ -399,31 +512,34 @@ def _latest_staged(records: Sequence[Record], name: str) -> Record:
     raise FixtureRefused(f"{name}: nothing is staged")
 
 
-def auto_promote(name: str, backtests: Sequence[Backtest], *,
-                 approved: Mapping[str, sensor_sources.ApprovedSource],
-                 ledger: pathlib.Path = LEDGER, traces: pathlib.Path = TRACES,
-                 text: pathlib.Path = TEXT_TRACES, staging_dir: pathlib.Path | None = None,
-                 root: pathlib.Path = PROJECT_ROOT,
-                 page: Any = None, now: datetime.datetime | None = None) -> Record:
-    """Write the last staged column into ``specs/`` without a human, in ``auto_new_approved``.
+@dataclass(frozen=True)
+class Change:
+    """A staged column change whose every byte was checked, as text."""
 
-    Refused in any other mode (:func:`mode`, read here), for a source no
-    longer approved or approved again under another licence since it was
-    staged, for a change already settled, for a staged change that is not the
-    recorded one, and for anything but exactly one new column on the live
-    contract, checked again from the staged files with the source's class as
-    it is approved now.
+    record: Record
+    home: str                   # the directory under specs/ it would be promoted to
+    before: str                 # the held-out fixture digest in specs/ now
+    fixture: str                # the one with the column in
+    files: Mapping[str, str]    # what was checked, relative to the fixture's directory
+    licensed: frozenset[str]    # the source's licensed series
+
+
+def verified(name: str, backtests: Sequence[Backtest], record: Record, *,
+             approved: Mapping[str, sensor_sources.ApprovedSource],
+             traces: pathlib.Path = TRACES, text: pathlib.Path = TEXT_TRACES,
+             staging_dir: pathlib.Path | None = None,
+             root: pathlib.Path = PROJECT_ROOT) -> Change:
+    """The staged change *record* names, read once and checked, or a refusal.
+
+    The staging area is loop-writable, so before anything trusts it: the
+    source is still approved under the same licence, the manifest is the one
+    recorded, the change is exactly one new column on the live contract, with
+    the source's class as it is approved now, and that column is what the
+    captured trace gives. The caller uses the returned text, never the files
+    again.
     """
     from sis import contract_author
 
-    if mode() != AUTO:
-        raise RequiresHumanApproval(
-            f"{name}: {SETTING} is {HUMAN!r}; a human promotes the staged column")
-    records = read_ledger(ledger)
-    record = _latest_staged(records, name)
-    if any(r.digest == record.digest and r.state in (REJECTED, ADOPTED) for r in records):
-        raise RequiresHumanApproval(
-            f"{name}: {record.source}/{record.series} is settled already")
     source = approved.get(record.source)
     if source is None:
         raise RequiresHumanApproval(f"{record.source} is not in the approved sources file")
@@ -450,6 +566,45 @@ def auto_promote(name: str, backtests: Sequence[Backtest], *,
             private=private):
         raise FixtureRefused(f"{home}: the staged column is not what the captured trace of "
                              f"{record.source} gives now; stage it again")
+    fixture = fixture_digest(backtests, new)
+    if fixture != record.fixture:
+        raise FixtureRefused(f"{home}: the staged fixture is not the one recorded; stage it again")
+    return Change(record=record, home=home, before=before, fixture=fixture, files=new,
+                  licensed=rules.licensed)
+
+
+def auto_promote(name: str, backtests: Sequence[Backtest], *,
+                 approved: Mapping[str, sensor_sources.ApprovedSource],
+                 ledger: pathlib.Path = LEDGER, traces: pathlib.Path = TRACES,
+                 text: pathlib.Path = TEXT_TRACES, staging_dir: pathlib.Path | None = None,
+                 root: pathlib.Path = PROJECT_ROOT,
+                 page: Any = None, now: datetime.datetime | None = None) -> Record:
+    """Write the last staged column into ``specs/`` without a human, in ``auto_new_approved``.
+
+    Refused in any other mode (:func:`mode`, read here), for a column no model
+    has passed on from staging (OMNI-367), for a source no longer approved or
+    approved again under another licence since it was staged, for a change
+    already settled, for a staged change that is not the recorded one, and for
+    anything but exactly one new column on the live contract, checked again from
+    the staged files with the source's class as it is approved now.
+    """
+    from sis import contract_author
+
+    if mode() != AUTO:
+        raise RequiresHumanApproval(
+            f"{name}: {SETTING} is {HUMAN!r}; a human promotes the staged column")
+    records = read_ledger(ledger)
+    record = _latest_staged(records, name)
+    if any(r.digest == record.digest and r.state in (REJECTED, ADOPTED) for r in records):
+        raise RequiresHumanApproval(
+            f"{name}: {record.source}/{record.series} is settled already")
+    if not any(r.digest == record.digest and r.state == PASSED for r in records):
+        raise RequiresHumanApproval(
+            f"{name}: no model has passed on {record.source}/{record.series} from staging yet")
+    change = verified(name, backtests, record, approved=approved, traces=traces, text=text,
+                      staging_dir=staging_dir, root=root)
+    home, before = change.home, change.before
+    staged = contract_author.load_staged(home, staging_dir=staging_dir)
     contract_author.promote(staged, approved=True, digest=record.digest,
                             specs_dir=root / "specs")
     done = replace(record, state=PROMOTED,
@@ -459,9 +614,27 @@ def auto_promote(name: str, backtests: Sequence[Backtest], *,
     _audit(ledger, done, home, before=before, after=record.fixture)
     _page(page, f"omnibase adopted {record.source}/{record.series} into {home}",
           f"{SETTING}={AUTO} wrote one new input column into specs/{home}/ "
-          f"(staged digest {record.digest}). The next holdout judgement on the new "
-          "fixture decides; a failed one removes the column again.")
+          f"(staged digest {record.digest}), after a model passed on it from staging. "
+          "That model is the next cycle's first candidate.")
     return done
+
+
+def promote_passed(name: str, backtests: Sequence[Backtest], *,
+                   approved: Mapping[str, sensor_sources.ApprovedSource],
+                   ledger: pathlib.Path = LEDGER, traces: pathlib.Path = TRACES,
+                   text: pathlib.Path = TEXT_TRACES, staging_dir: pathlib.Path | None = None,
+                   root: pathlib.Path = PROJECT_ROOT, page: Any = None,
+                   now: datetime.datetime | None = None) -> Record | None:
+    """:func:`auto_promote` the staged column of *name* if a model passed on it, else None."""
+    if mode() != AUTO:
+        return None
+    fixture = fixture_digest(backtests, contract_files(backtests, root=root))
+    waits = awaiting(read_ledger(ledger), staged_digest(_home(backtests), staging_dir),
+                     fixture, weeks_key(backtests))
+    if waits is None or waits.contract != name or waits.state != PASSED:
+        return None
+    return auto_promote(name, backtests, approved=approved, ledger=ledger, traces=traces,
+                        text=text, staging_dir=staging_dir, root=root, page=page, now=now)
 
 
 def _audit(ledger: pathlib.Path, record: Record, home: str, *, before: str, after: str) -> None:
@@ -491,21 +664,34 @@ def settle(name: str, backtests: Sequence[Backtest], events: Iterable[EpisodicEv
            now: datetime.datetime | None = None) -> Record | None:
     """Record the verdict on a live column, and take it out again if it lost.
 
-    None while there is no live column or no verdict on it yet. The verdict
-    is recorded first, so a revert that is refused or cut short leaves the
-    series rejected; the next settle finds it still live and reverts it then.
+    Without a live column, the staged one is settled (:func:`settle_staged`).
+    None while there is no verdict yet. The verdict is recorded first, so a
+    revert that is refused or cut short leaves the series rejected; the next
+    settle finds it still live and reverts it then.
     """
     fixture = fixture_digest(backtests, contract_files(backtests, root=root))
-    current = live(read_ledger(ledger), fixture)
-    if current is None or current[1] == ADOPTED:
+    records = read_ledger(ledger)
+    current = live(records, fixture)
+    if current is None:
+        return settle_staged(name, backtests, events, ledger=ledger, staging_dir=staging_dir,
+                             root=root, page=page, now=now)
+    if current[1] == ADOPTED:
         return None
     record, state = current
-    outcome = REJECTED if state == REJECTED else verdict(events, record.contract, fixture)
+    # A column that already helped a model pass from staging is in because it
+    # was promoted after that: that settles it (OMNI-350).
+    home = _home(backtests)
+    siblings = _siblings(name, home, records, ledger=ledger) | {record.contract}
+    passed = any(r.digest == record.digest and r.state == PASSED for r in records)
+    outcome = (REJECTED if state == REJECTED else ADOPTED if passed
+               else verdict(events, siblings, fixture))
     if outcome is None:
         return None
     at = (now or datetime.datetime.now(datetime.UTC)).isoformat()
     done = replace(record, state=outcome, at=at,
-                   reason=("a model that passed the holdout judgement on it is merged"
+                   reason=("it passed its holdout judgement from staging and was promoted"
+                           if outcome == ADOPTED and passed else
+                           "a model that passed the holdout judgement on it is merged"
                            if outcome == ADOPTED else
                            "a candidate failed the holdout judgement on the new fixture"))
     if state != outcome:
@@ -515,6 +701,61 @@ def settle(name: str, backtests: Sequence[Backtest], events: Iterable[EpisodicEv
     return done
 
 
+def settle_staged(name: str, backtests: Sequence[Backtest], events: Iterable[EpisodicEvent], *,
+                  ledger: pathlib.Path = LEDGER, staging_dir: pathlib.Path | None = None,
+                  root: pathlib.Path = PROJECT_ROOT, page: Any = None,
+                  now: datetime.datetime | None = None) -> Record | None:
+    """Act on the verdict of a judgement made from staging (OMNI-350).
+
+    Passed: the staged change stays for a human to promote, and the page says
+    that it helped. Rejected: the series is recorded as rejected for these
+    weeks, then the staged change is dropped; cut short in between, the next
+    call drops it. ``specs/`` is not touched. None when nothing is staged for
+    *name*, when there is no verdict, or when it was settled before.
+    """
+    home = _home(backtests)
+    digest = staged_digest(home, staging_dir)
+    # Match by staged digest across sibling contracts sharing *home* (OMNI-378),
+    # just as awaiting() does, so switching between ca_price_wholesale and
+    # ca_price_wholesale_dist still settles and drops the staged change.
+    about = [r for r in read_ledger(ledger) if digest and r.digest == digest]
+    if not about or about[-1].weeks != weeks_key(backtests):
+        return None
+    if about[-1].state == REJECTED and all(r.state in (STAGED, PASSED, REJECTED) for r in about):
+        _drop_staged(home, digest, staging_dir)
+        return None
+    if any(r.state != STAGED for r in about):
+        return None
+    siblings = _siblings(name, home, about, ledger=ledger) | {about[-1].contract}
+    outcome = staged_verdict(events, siblings, about[-1].fixture)
+    if outcome is None:
+        return None
+    done = replace(about[-1], state=outcome,
+                   at=(now or datetime.datetime.now(datetime.UTC)).isoformat(),
+                   reason=("a candidate passed every gate on the staged column"
+                           if outcome == PASSED else
+                           "a candidate failed the holdout judgement on the staged column"))
+    append(ledger, done)
+    if outcome == REJECTED:
+        _drop_staged(home, digest, staging_dir)
+    elif mode() == AUTO:
+        _page(page, f"omnibase: a model passed on {done.source}/{done.series} for {home}",
+              f"{SETTING}={AUTO}: `python -m sis.adoption settle --contract {done.contract}` "
+              f"writes the staged column (digest {digest}) into specs/{home}/.")
+    else:
+        _page_review(page, done, home, digest, "a new input column that helped a model pass")
+    return done
+
+
+def _drop_staged(home: str, digest: str, staging_dir: pathlib.Path | None) -> None:
+    """Remove the staged change *digest*, and nothing staged since."""
+    from sis import contract_author
+
+    staged = contract_author.load_staged(home, staging_dir=staging_dir)
+    if staged.digest == digest:
+        shutil.rmtree(staged.directory)
+
+
 def revert(backtests: Sequence[Backtest], record: Record, *,
            ledger: pathlib.Path = LEDGER, staging_dir: pathlib.Path | None = None,
            root: pathlib.Path = PROJECT_ROOT, page: Any = None) -> str:
@@ -522,7 +763,8 @@ def revert(backtests: Sequence[Backtest], record: Record, *,
 
     The kept copy must be exactly the live contract less the column, so a
     tampered copy is refused. It needs no trace: the column's values passed
-    the sensor door on the way in. Returns the staged revert's digest.
+    the sensor door on the way in. Returns the staged revert's digest. In
+    ``human`` it pages when the revert was not staged already.
     """
     from sis import contract_author
 
@@ -546,6 +788,7 @@ def revert(backtests: Sequence[Backtest], record: Record, *,
     draft = contract_author.ContractDraft(
         name=home, spec_ref=f"revert sensor adoption {record.source}/{record.series} "
                             "(OMNI-325)", files=restored)
+    already = staged_digest(home, staging_dir) if mode() == HUMAN else ""
     staged = contract_author.stage(draft, staging_dir=staging_dir)
     if mode() == AUTO:
         contract_author.promote(staged, approved=True, digest=staged.digest,
@@ -557,6 +800,8 @@ def revert(backtests: Sequence[Backtest], record: Record, *,
         _page(page, f"omnibase removed {record.source}/{record.series} from {home}",
               f"A holdout judgement with the new column failed, so {SETTING}="
               f"{AUTO} restored specs/{home}/ as it was (revert digest {staged.digest}).")
+    elif staged.digest != already:
+        _page_review(page, record, home, staged.digest, "the removal of a column that lost")
     return staged.digest
 
 
@@ -617,6 +862,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 1
     try:
         return _command(args, spec.name, spec.backtests)
+    except NotYet as exc:
+        print(f"{spec.name}: nothing new to {args.command}: {exc}")
+        return 0
     except (FixtureRefused, OSError, ValueError, RequiresHumanApproval, StagedChanged) as exc:
         print(f"{spec.name}: {args.command} stopped: {exc}", file=sys.stderr)
         return 1
@@ -633,10 +881,24 @@ def _command(args: argparse.Namespace, name: str, backtests: Sequence[Backtest])
     if args.command == "settle":
         from sis.episodic import get_episodic_store
 
+        in_specs = live(read_ledger(LEDGER),
+                        fixture_digest(backtests, contract_files(backtests))) is not None
         settled = settle(name, backtests, holdout.recorded_events(get_episodic_store()),
                          page=sns_pager())
-        if settled is None:
-            print(f"{name}: no live sensor column with a verdict to settle")
+        promoted = (promote_passed(name, backtests, approved=sensor_sources.load(),
+                                   page=sns_pager())
+                    if mode() == AUTO and not in_specs else None)
+        if promoted is not None:
+            print(f"{name}: adopted {promoted.source}/{promoted.series} into specs/{home}/ "
+                  f"({AUTO}), after a model passed on it from staging")
+        elif settled is None:
+            print(f"{name}: no sensor column with a verdict to settle")
+        elif settled.state == REJECTED and not in_specs:
+            print(f"{name}: {settled.source}/{settled.series} lost its judgement on the "
+                  "staged column, which is dropped; specs/ was never changed")
+        elif settled.state == PASSED:
+            print(f"{name}: {settled.source}/{settled.series} passed on the staged column: "
+                  f"python -m sis.contract_author review {home}")
         elif settled.state == REJECTED and mode() != AUTO:
             print(f"{name}: {settled.source}/{settled.series} lost its judgement; the "
                   f"revert is staged: python -m sis.contract_author review {home}")
@@ -649,15 +911,15 @@ def _command(args: argparse.Namespace, name: str, backtests: Sequence[Backtest])
                  state=state, reason=args.reason)
         print(f"{args.source}/{args.series}: recorded as {state} for {name}")
         return 0
-    staged = stage(name, backtests, candidates=read(CANDIDATES), approved=sensor_sources.load())
+    staged = stage(name, backtests, candidates=read(CANDIDATES),
+                   approved=sensor_sources.load(), page=sns_pager())
     if staged is None:
         print(f"{name}: no approved candidate series left to try on these weeks")
         return 0
     c = staged.candidate
     if mode() == AUTO:
-        auto_promote(name, backtests, approved=sensor_sources.load(), page=sns_pager())
-        print(f"{name}: adopted {c.source}/{c.series} into specs/{home}/ "
-              f"({AUTO}); the next holdout judgement decides")
+        print(f"{name}: staged {c.source}/{c.series} ({c.tag}, score {c.score:.2f}); the next "
+              f"cycle judges it from staging, and settle promotes it ({AUTO}) if a model passes")
         return 0
     print(f"{name}: staged {c.source}/{c.series} ({c.tag}, score {c.score:.2f}) as a new "
           f"input in {staged.directory}\n"
@@ -667,10 +929,12 @@ def _command(args: argparse.Namespace, name: str, backtests: Sequence[Backtest])
     return 0
 
 
-__all__ = ["ADOPTED", "AUTO", "HUMAN", "LEDGER", "PROMOTED", "REJECTED", "REVERTED", "SETTING",
-           "STAGED", "Record", "Staged", "auto_promote", "closed", "conclude",
-           "contract_files", "fixture_digest", "live", "main", "mode", "pick", "read_ledger",
-           "revert", "series_input", "settle", "stage", "verdict", "weeks_key"]
+__all__ = ["ADOPTED", "AUTO", "HUMAN", "LEDGER", "PASSED", "PROMOTED", "REJECTED", "REVERTED",
+           "SETTING", "STAGED", "TEXT_TRACES", "TRACES", "Change", "NotYet", "Record", "Staged",
+           "auto_promote", "awaiting", "closed", "conclude", "contract_files", "fixture_digest",
+           "live", "main", "mode", "pick", "promote_passed", "read_ledger", "revert",
+           "series_input", "settle", "settle_staged", "stage", "staged_digest", "staged_verdict",
+           "verdict", "verified", "weeks_key"]
 
 
 if __name__ == "__main__":

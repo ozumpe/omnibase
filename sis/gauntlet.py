@@ -65,7 +65,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
-from sis import canonical, config, pretest, scoring
+from sis import canonical, config, memorised, pretest, scoring
 from sis import verdict as verdict_mod
 from sis.backtest import (
     DEFAULT_COMPARATOR,
@@ -82,7 +82,9 @@ from sis.backtest import (
     EXIT_NO_SHOCK_CONTEXT,
     EXIT_NO_SKILL,
     EXIT_NOT_REPRODUCIBLE,
+    EXIT_TAIL,
     EXIT_TOO_FEW_TO_CALIBRATE,
+    WORST_MISS,
     Backtest,
     build_script,
     parse_expectation,
@@ -570,6 +572,10 @@ class Result:
     # contract weighs shocks: a count, never which weeks. Above 0 it means a
     # likely missing input, and the reason says so.
     unexplained_shocks: int | None = None
+    # The largest held-out miss as a share of the recorded value (OMNI-216).
+    # For the private episodic log: no reason, prompt or page may say it (M31),
+    # and no gate decides on it alone.
+    worst_miss: float | None = None
     # Which gate refused the candidate and what kind of refusal it is
     # (OMNI-208). Set on every failure validate() returns; None on a pass.
     # Code reads this, never the reason's wording.
@@ -654,6 +660,8 @@ class _GateContext:
     candidate_latency: float | None = None
     # Set by the backtest gate when the contract weighs shocks (OMNI-320).
     unexplained_shocks: int | None = None
+    # Set by the backtest gate, for the private log (OMNI-216).
+    worst_miss: float | None = None
     # The sandbox's own writable directory (HOME/TMPDIR, tool caches), kept
     # apart from ``tmp`` and off ``sys.path`` (OMNI-45, M9). None for a hand-built
     # context, which keeps the old single directory.
@@ -1138,9 +1146,14 @@ def _gate_pretest(ctx: _GateContext) -> Result | None:
         # Without a merged model a tie with the baseline is no model: any margin
         # above zero refuses it.
         margin = _PRETEST_TIE if ctx.incumbent_code is None else 0.0
+        # The means decide: eight weeks are too few for an interval to confirm
+        # anything, or for a share of them to be a tail (OMNI-216).
+        easy = (None if spec.skill.tail is None
+                else dataclasses.replace(spec.skill.tail, share=1.0))
         screen = dataclasses.replace(spec, backtests=tuple(backtests), training=None,
                                      shocks=None,
-                                     skill=dataclasses.replace(spec.skill, margin=margin))
+                                     skill=dataclasses.replace(spec.skill, margin=margin,
+                                                               confidence=None, tail=easy))
         result = _gate_backtest(dataclasses.replace(ctx, contract=screen), judged=False)
     if result is None or result.verdict is None:
         return result
@@ -1184,6 +1197,13 @@ def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
     spec, oracle_mod = ctx.contract, ctx.oracle
     if not spec.backtests:
         return None
+    if judged:
+        # Only the weeks the proposing model cannot have read about, when the
+        # configuration asks for that (OMNI-226).
+        try:
+            spec = memorised.judged_spec(spec, memorised.configured_rule())
+        except ValueError as exc:
+            return _harness(f"harness: the backtest gate has no weeks to judge on — {exc}")
 
     comparators_src = pathlib.Path(COMPARATORS_PATH)
     if not comparators_src.exists():
@@ -1251,10 +1271,11 @@ def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
     # seeds come from the validation's seed, which a rejection reports.
     stochastic = spec.determinism is Determinism.STOCHASTIC
     seeds = sample_seeds(ctx.seed, spec.sampled_runs) if stochastic else None
+    interval = spec.skill is not None and spec.skill.confidence is not None
     scoring_path = (str(ctx.put(f"{_HARNESS}/_sis_scoring.py",
                                 pathlib.Path(scoring.__file__).read_text(encoding="utf-8")))
-                    if stochastic else None)
-    seen = {"seed": ctx.seed} if stochastic else {}
+                    if stochastic or interval else None)
+    seen: dict[str, Any] = {"seed": ctx.seed} if stochastic else {}
     weighting = getattr(spec, "shocks", None) if stochastic and judged else None
     shocks: dict[str, Any] | None = None
     training = getattr(spec, "training", None)
@@ -1292,6 +1313,13 @@ def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
                           timeout=_timeout_seconds() * (2 if incumbent is not None else 1))
     if incumbent is not None and result.returncode != 0 and sandbox_mode() == "docker":
         _docker_kill(str(incumbent["worker"]))
+    # Taken out before anything else reads the output: a rejection's text goes
+    # to prompts and tickets, and this is measured on held-out answers (M31).
+    worst, stdout = _take_worst_miss(result.stdout)
+    result = subprocess.CompletedProcess(result.args, result.returncode, stdout, result.stderr)
+    if judged and worst is not None:
+        ctx.worst_miss = worst
+        seen["worst_miss"] = worst
     if failure := _worker_failure(result, "backtest", spec):
         return failure
     if result.returncode == EXIT_NO_ENTRY:
@@ -1317,6 +1345,14 @@ def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
     error = ("mean CRPS of its samples" if stochastic else "mean absolute error")
     if result.returncode == EXIT_NO_SKILL:
         detail = result.stdout.strip().rpartition("NOSKILL")[2].strip()
+        if _json_after(result.stdout, "NOSKILL").get("verdict") == "inconclusive":
+            return _reject(
+                "backtest_inconclusive",
+                f"backtest inconclusive: the candidate's {error} is far enough below the "
+                "baseline's on held-out history, but the interval cannot confirm it "
+                f"— {detail}{note}",
+                errors=result.stdout.splitlines(), **seen,
+            )
         return _reject(
             "backtest",
             "backtest failed: candidate did not beat the baseline on held-out "
@@ -1325,10 +1361,25 @@ def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
         )
     if result.returncode == EXIT_NO_GAIN:
         detail = result.stdout.strip().rpartition("NOGAIN")[2].strip()
+        if _json_after(result.stdout, "NOGAIN").get("verdict") == "inconclusive":
+            return _reject(
+                "backtest_inconclusive",
+                f"backtest inconclusive: the candidate's {error} is below the merged model's "
+                f"on held-out history, but the interval cannot confirm it — {detail}{note}",
+                errors=result.stdout.splitlines(), **seen,
+            )
         return _reject(
             "backtest",
             "backtest failed: candidate did not beat the merged model it would replace on "
                    f"held-out history ({error} not below it) — {detail}{note}",
+            errors=result.stdout.splitlines(), **seen,
+        )
+    if result.returncode == EXIT_TAIL:
+        detail = result.stdout.strip().rpartition("TAIL")[2].strip()
+        return _reject(
+            "backtest",
+            "backtest failed: too many of the candidate's answers on held-out history are "
+                   f"further off than the contract's tail budget allows — {detail}",
             errors=result.stdout.splitlines(), **seen,
         )
     if result.returncode == EXIT_NOT_REPRODUCIBLE:
@@ -1395,6 +1446,21 @@ def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
             errors=result.stdout.splitlines(),
         )
     return None
+
+
+def _take_worst_miss(stdout: str) -> tuple[float | None, str]:
+    """The worst held-out miss a backtest printed, and the output without it. Pure."""
+    worst: float | None = None
+    kept = []
+    for line in stdout.splitlines(keepends=True):
+        if line.startswith(f"{WORST_MISS} "):
+            try:
+                worst = float(json.loads(line.removeprefix(WORST_MISS)))
+            except (ValueError, TypeError):
+                worst = None
+            continue
+        kept.append(line)
+    return worst, "".join(kept)
 
 
 def _unexplained_shocks(stdout: str) -> int | None:
@@ -1514,7 +1580,7 @@ def _timed_out(result: subprocess.CompletedProcess[str], gate: str) -> Result | 
 DOCKER_FAULT_CODES = frozenset({125, 126, 127})
 
 # Gates that never touch the sandbox; a failure there cannot be a sandbox fault.
-_IN_PROCESS_GATES = frozenset({GateName.AST, GateName.NOOP})
+_IN_PROCESS_GATES = frozenset({GateName.AST, GateName.EMBEDDED_DATA, GateName.NOOP})
 
 # The pre-OMNI-208 reading of an old record's reason; validate() itself sets
 # a typed verdict on every failure and never parses one.
@@ -1647,6 +1713,15 @@ def _gate_ast(ctx: _GateContext) -> Result | None:
     except SyntaxError as exc:
         return _reject("ast", f"SyntaxError: {exc}")
     return None
+
+
+def _gate_embedded_data(ctx: _GateContext) -> Result | None:
+    """A module judged on held-out history may not carry a table of values (OMNI-226).
+
+    Before anything runs, so a remembered price series spends no judgement.
+    """
+    refused = memorised.table_refusal(ctx.code_str, ctx.contract, memorised.configured_limit())
+    return None if refused is None else _reject("embedded_data", refused)
 
 
 def _gate_noop(ctx: _GateContext) -> Result | None:
@@ -2760,6 +2835,7 @@ def _slo_round(ctx: _GateContext, slo: DomainSLO, *, start: int) -> Result | lis
 
 _GATES: dict[GateName, Callable[[_GateContext], Result | None]] = {
     GateName.AST: _gate_ast,
+    GateName.EMBEDDED_DATA: _gate_embedded_data,
     GateName.NOOP: _gate_noop,
     GateName.MYPY: _gate_mypy,
     GateName.INTERFACE: _gate_interface,
@@ -2913,13 +2989,15 @@ def validate(
                     # future one that forgets from reaching the org untyped.
                     failure = dataclasses.replace(failure, verdict=Verdict.of(
                         _REJECT_GATE.get(gate_name, gate_name.value), failure.reason))
-                return _seeded(_at_gate(_attribute(failure, gate_name, ctx), gate_name),
-                               run_seed)
+                failed = _at_gate(_attribute(failure, gate_name, ctx), gate_name)
+                if failed.worst_miss is None:     # measured, then a later gate failed
+                    failed = dataclasses.replace(failed, worst_miss=ctx.worst_miss)
+                return _seeded(failed, run_seed)
 
         return Result(
             passed=True, reason="all gates passed" + _missing_input_note(ctx.unexplained_shocks),
             latency_seconds=ctx.candidate_latency, unexplained_shocks=ctx.unexplained_shocks,
-            seed=run_seed,
+            seed=run_seed, worst_miss=ctx.worst_miss,
         )
 
 

@@ -11,6 +11,7 @@ triggers as steps.
 from __future__ import annotations
 
 import datetime
+import functools
 import importlib.util
 import json
 import pathlib
@@ -19,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from sis import episodic, error_series, model_error, prediction_error
+from sis import episodic, error_series, model_error, modelled_actors, prediction_error
 from sis.adapters import InMemoryTelemetry
 from sis.adapters_real import EIA_RULES, eia_period, eia_published
 from sis.episodic import JsonlEpisodicStore, NullEpisodicStore, ScoredWeek
@@ -27,7 +28,8 @@ from sis.paths import PROJECT_ROOT
 from sis.prediction_error import Question
 from sis.sensor_trace import Fetched, capture_lines, read_back
 
-CA = prediction_error.CALIFORNIA
+CA = modelled_actors.CALIFORNIA
+score_new = functools.partial(error_series.score_new, target=CA)
 US = "PET.EMM_EPMRR_PTE_NUS_DPG.W"
 UNIT = "Dollars per Gallon"
 FETCHED = datetime.datetime(2026, 10, 15, 2, 0, tzinfo=datetime.UTC)
@@ -80,7 +82,7 @@ def _score(lines: list[dict[str, Any]], store: episodic.EpisodicStore, asker: _A
            source: str = SOURCE, since: datetime.datetime | None = None,
            telemetry: InMemoryTelemetry | None = None) -> error_series.Scored:
     readings, absent = read_back(lines, EIA_RULES)
-    return error_series.score_new(
+    return score_new(
         readings, absent, source=source, ask=asker, store=store,
         capture=error_series.last_capture(lines), unit=UNIT,
         since=since or datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC),
@@ -149,7 +151,7 @@ def test_a_failed_week_is_kept_and_asked_again(tmp_path: pathlib.Path) -> None:
         return [RuntimeError("boom") if q.week.date() == fails else _persistence(q.state)
                 for q in asked]
 
-    first = error_series.score_new(
+    first = score_new(
         readings, absent, source=SOURCE, ask=flaky, store=store, capture="c0",
         since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
     [failed] = [row for row in store.scored() if row.week[:10] == fails.isoformat()]
@@ -158,7 +160,7 @@ def test_a_failed_week_is_kept_and_asked_again(tmp_path: pathlib.Path) -> None:
     assert first.failed == 1 and "1 failed" in first.report()
     # Failing again adds nothing; answering at last supersedes the failed row.
     held = len(store.scored())
-    error_series.score_new(readings, absent, source=SOURCE, ask=flaky, store=store,
+    score_new(readings, absent, source=SOURCE, ask=flaky, store=store,
                            capture="c1", since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
     assert len(store.scored()) == held
     asker = _Asker()
@@ -184,9 +186,9 @@ def test_a_predictor_that_starts_crashing_breaches_the_error_budget(
     for n in range(1, 9):
         lines = lines + _capture(lines, {day: PRICES[day] for day in DAYS[:6 + n]}, n)
         readings, absent = read_back(lines, EIA_RULES)
-        error_series.score_new(readings, absent, source=SOURCE, ask=crash, store=store,
-                               capture=f"c{n}",
-                               since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
+        score_new(readings, absent, source=SOURCE, ask=crash, store=store,
+                  capture=f"c{n}",
+                  since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
     steps = error_series.as_steps(store.scored(), target=CA,
                                   predictor=error_series.version(SOURCE))
     budget = model_error.BudgetRule(mae_budget=1.0, min_scored=4, windows=1)
@@ -203,8 +205,8 @@ def test_the_first_scoring_starts_a_quarter_back(tmp_path: pathlib.Path) -> None
     lines = _capture([], {day: 5.0 + i / 100 for i, day in enumerate(days)}, 0)
     readings, absent = read_back(lines, EIA_RULES)
     asker = _Asker()
-    error_series.score_new(readings, absent, source=SOURCE, ask=asker, store=store, capture="c0")
-    asked = prediction_error.questions(readings, absent)
+    score_new(readings, absent, source=SOURCE, ask=asker, store=store, capture="c0")
+    asked = prediction_error.questions(readings, absent, target=CA)
     last = max(q.at for q in asked)
     assert asker.weeks and all(
         q.at >= last - datetime.timedelta(weeks=error_series.FIRST_WEEKS)
@@ -384,15 +386,93 @@ def test_the_score_script_refuses_without_a_trace(
 
 def test_a_predictor_file_is_asked_when_its_contract_asks(
         tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # OMNI-268: --predictor scored the file at the retail release, a day before
-    # a contract that waits for the spot price (ask_after, OMNI-239) asks.
+    # OMNI-268 & OMNI-376 (M69): --predictor uses its contract's ask_after and samples.
     from types import SimpleNamespace
+
+    from sis.contract import Determinism
 
     waits = datetime.timedelta(days=1)
     monkeypatch.setattr(error_series, "forecast_contract", lambda name: SimpleNamespace(
-        name="ca_price_wholesale", entry="predict", ask_after=waits))
+        name="ca_price_wholesale", entry="predict", ask_after=waits,
+        determinism=Determinism.DETERMINISTIC, sampled_runs=0))
     path = tmp_path / "predictor.py"
     path.write_text("def predict(state):\n    return 0.0\n", encoding="utf-8")
     given = _module("score_capture")._given(path, "ca_price_wholesale")
     assert given.ask_after == waits and given.contract == "ca_price_wholesale"
-    assert given.origin == str(path)
+    assert given.origin == str(path) and given.samples == 0
+
+    monkeypatch.setattr(error_series, "forecast_contract", lambda name: SimpleNamespace(
+        name="ca_price_wholesale_dist", entry="predict_next_week", ask_after=waits,
+        determinism=Determinism.STOCHASTIC, sampled_runs=32))
+    dist_given = _module("score_capture")._given(path, "ca_price_wholesale_dist")
+    assert dist_given.samples == 32 and dist_given.contract == "ca_price_wholesale_dist"
+
+
+def test_score_trace_merges_approved_adopted_traces(
+        tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # OMNI-377 (M70): live scoring feeds approved discovered/text traces into
+    # the predictor's as_of view alongside eia.jsonl.
+    from types import SimpleNamespace
+
+    from sis import scout, sensor_sources
+    from sis.sensor_input import SeriesRule, SourceRules
+
+    trace = tmp_path / "eia.jsonl"
+    trace.write_text("".join(json.dumps(line, sort_keys=True) + "\n"
+                             for line in _capture([], PRICES, 0)), encoding="utf-8")
+
+    ext_series = "EXT.SIGNAL.W"
+    unadopted_series = "EXT.UNADOPTED.W"
+    ext_rules = SourceRules(source="ext", series={
+        ext_series: SeriesRule(unit=UNIT, minimum=0.0, maximum=10.0),
+        unadopted_series: SeriesRule(unit=UNIT, minimum=0.0, maximum=10.0),
+    })
+    ext_lines = capture_lines(
+        [],
+        [
+            Fetched(ext_series, UNIT,
+                    [(eia_period(d.strftime("%Y%m%d")), 0.25) for d in DAYS]),
+            Fetched(unadopted_series, UNIT,
+                    [(eia_period(d.strftime("%Y%m%d")), 9.99) for d in DAYS]),
+        ],
+        ext_rules, capture="ext-capture-0", fetched_at=FETCHED,
+        published=lambda _s, d: d + datetime.timedelta(days=1),
+        provenance=PROVENANCE)
+    discovered_dir = tmp_path / "discovered"
+    discovered_dir.mkdir()
+    (discovered_dir / "ext.jsonl").write_text(
+        "".join(json.dumps(line, sort_keys=True) + "\n" for line in ext_lines),
+        encoding="utf-8")
+    sources_file = tmp_path / "sensor_sources.json"
+    sources_file.write_text(json.dumps({"sources": [{
+        "id": "ext", "publisher": "Ext", "hosts": ["example.com"],
+        "licence_url": "https://example.com/licence", "licence_sha256": "0" * 64,
+        "approved_on": "2026-12-29", "approver": "olaf", "class": "public",
+    }]}), encoding="utf-8")
+
+    monkeypatch.setattr(sensor_sources, "APPROVED_SOURCES", sources_file)
+    monkeypatch.setattr(scout, "TRACES", discovered_dir)
+    monkeypatch.setitem(scout.ADAPTERS, "ext", SimpleNamespace(source_id="ext", rules=ext_rules))
+    monkeypatch.setattr(error_series, "_contract_series",
+                        lambda _name, **_kw: frozenset({"PET.EMM_EPMRR_PTE_SCA_DPG.W", ext_series}))
+
+    predictor = error_series.Predictor(
+        contract="ca_price_persistence", entry="predict_next_week",
+        source=(
+            "def predict_next_week(state):\n"
+            f"    if any(r['series'] == {unadopted_series!r} for r in state['readings']):\n"
+            "        raise RuntimeError('unadopted series leaked into live scoring')\n"
+            f"    ext = [r['value'] for r in state['readings'] if r['series'] == {ext_series!r}]\n"
+            "    if not ext:\n"
+            "        raise RuntimeError('adopted column missing')\n"
+            "    ca = [r['value'] for r in state['readings'] "
+            "if r['series'] == 'PET.EMM_EPMRR_PTE_SCA_DPG.W']\n"
+            "    return ca[-1] + ext[-1]\n"
+        ),
+        origin="test",
+    )
+    store = JsonlEpisodicStore(tmp_path / "episodic.jsonl")
+    scored = error_series.score_trace(trace, rules=EIA_RULES, predictor=predictor, store=store,
+                                      since=datetime.datetime(2022, 1, 1, tzinfo=datetime.UTC))
+    assert scored.new == len(DAYS) - 1
+    assert all(row.predicted is not None and not row.note for row in store.scored())

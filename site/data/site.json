@@ -1,86 +1,1076 @@
 {
-  "generated_at": "2026-11-27T02:17:15+00:00",
-  "code_version": "v0.7.0 and v0.8.0",
-  "repo_url": "https://github.com/ozumpe/omnibase",
-  "test_repo_url": "https://github.com/ozumpe/testrun",
-  "contract": "ca_price_wholesale",
-  "question": "What will California's average retail gasoline price be next week?",
-  "baseline": "persistence: next week's price will be the same as this week's",
-  "margin_pct": 10,
-  "scoreboard": {
-    "weeks": [],
-    "streak": 0
-  },
-  "tried": [
-    {
-      "ts": "2026-11-20T15:42:20.202527+00:00",
-      "contract": "ca_price_wholesale",
-      "verdict": "rejected",
-      "why": "It did not beat the baseline on history it had never seen.",
-      "cost_usd": 0.14,
-      "pr": null
-    },
-    {
-      "ts": "2026-11-20T15:44:56.185800+00:00",
-      "contract": "ca_price_wholesale",
-      "verdict": "rejected",
-      "why": "It did not beat the baseline on history it had never seen.",
-      "cost_usd": 0.23,
-      "pr": null
-    },
-    {
-      "ts": "2026-11-20T15:47:33.749476+00:00",
-      "contract": "ca_price_wholesale",
-      "verdict": "rejected",
-      "why": "It did not beat the baseline on history it had never seen.",
-      "cost_usd": 0.23,
-      "pr": null
-    },
-    {
-      "ts": "2026-11-21T06:50:05.733303+00:00",
-      "contract": "ca_price_wholesale",
-      "verdict": "passed every gate",
-      "why": "It passed every gate and opened a pull request for a human to merge.",
-      "cost_usd": 0.35,
-      "pr": "24"
-    },
-    {
-      "ts": "2026-11-21T06:54:08.056990+00:00",
-      "contract": "ca_price_wholesale",
-      "verdict": "merged by a human",
-      "why": "A human read the pull request and merged it.",
-      "cost_usd": 0.0,
-      "pr": "24"
-    },
-    {
-      "ts": "2026-11-21T06:54:15.248723+00:00",
-      "contract": "ca_price_wholesale",
-      "verdict": "nothing to improve",
-      "why": "Nothing left to improve: the merged version already passes every gate.",
-      "cost_usd": 0.0,
-      "pr": null
-    },
-    {
-      "ts": "2026-11-21T06:54:52.608403+00:00",
-      "contract": "ca_price_wholesale",
-      "verdict": "nothing to improve",
-      "why": "Nothing left to improve: the merged version already passes every gate.",
-      "cost_usd": 0.0,
-      "pr": null
-    },
-    {
-      "ts": "2026-11-21T06:55:29.934576+00:00",
-      "contract": "ca_price_wholesale",
-      "verdict": "nothing to improve",
-      "why": "Nothing left to improve: the merged version already passes every gate.",
-      "cost_usd": 0.0,
-      "pr": null
-    }
+ "generated_at": "2026-12-26T01:43:18+00:00",
+ "repo_url": "https://github.com/ozumpe/omnibase",
+ "test_repo_url": "https://github.com/ozumpe/testrun",
+ "contract": "ca_price_wholesale",
+ "question": "What will California's average retail gasoline price be next week?",
+ "baseline": "persistence: next week's price will be the same as this week's",
+ "margin_pct": 10,
+ "scoreboard": {
+  "weeks": [
+   {
+    "week": "2026-09-07",
+    "next_week": "2026-09-14",
+    "predicted": 5.765,
+    "baseline": 5.678,
+    "actual": 5.827,
+    "beat_baseline": true,
+    "live": false
+   },
+   {
+    "week": "2026-09-14",
+    "next_week": "2026-09-21",
+    "predicted": 5.909,
+    "baseline": 5.827,
+    "actual": 6.003,
+    "beat_baseline": true,
+    "live": false
+   },
+   {
+    "week": "2026-09-21",
+    "next_week": "2026-09-28",
+    "predicted": 6.1,
+    "baseline": 6.003,
+    "actual": 6.189,
+    "beat_baseline": true,
+    "live": false
+   },
+   {
+    "week": "2026-09-28",
+    "next_week": "2026-10-05",
+    "predicted": 6.291,
+    "baseline": 6.189,
+    "actual": 6.227,
+    "beat_baseline": false,
+    "live": false
+   },
+   {
+    "week": "2026-10-05",
+    "next_week": "2026-10-12",
+    "predicted": 6.248,
+    "baseline": 6.227,
+    "actual": 6.104,
+    "beat_baseline": false,
+    "live": false
+   },
+   {
+    "week": "2026-10-12",
+    "next_week": "2026-10-19",
+    "predicted": 6.036,
+    "baseline": 6.104,
+    "actual": 6.031,
+    "beat_baseline": true,
+    "live": false
+   },
+   {
+    "week": "2026-10-19",
+    "next_week": "2026-10-26",
+    "predicted": 5.991,
+    "baseline": 6.031,
+    "actual": 5.888,
+    "beat_baseline": true,
+    "live": false
+   },
+   {
+    "week": "2026-10-26",
+    "next_week": "2026-11-02",
+    "predicted": 5.809,
+    "baseline": 5.888,
+    "actual": 5.748,
+    "beat_baseline": true,
+    "live": false
+   },
+   {
+    "week": "2026-11-02",
+    "next_week": "2026-11-09",
+    "predicted": 5.671,
+    "baseline": 5.748,
+    "actual": 5.562,
+    "beat_baseline": true,
+    "live": false
+   },
+   {
+    "week": "2026-11-23",
+    "next_week": "2026-11-30",
+    "predicted": 5.212,
+    "baseline": 5.274,
+    "actual": 5.187,
+    "beat_baseline": true,
+    "live": true
+   },
+   {
+    "week": "2026-11-30",
+    "next_week": "2026-12-07",
+    "predicted": 5.139,
+    "baseline": 5.187,
+    "actual": 5.132,
+    "beat_baseline": true,
+    "live": true
+   },
+   {
+    "week": "2026-12-07",
+    "next_week": "2026-12-14",
+    "predicted": 5.102,
+    "baseline": 5.132,
+    "actual": 5.051,
+    "beat_baseline": true,
+    "live": true
+   }
   ],
-  "cost": {
-    "spent_usd": 0.96,
-    "budget_usd": 2.5,
-    "accepted": 1,
-    "per_accepted_usd": 0.96
+  "merged_at": "2026-11-21T06:54:08.056990+00:00",
+  "live": {
+   "judged": 3,
+   "beat": 3,
+   "error_usd": 0.028,
+   "baseline_error_usd": 0.074
   }
+ },
+ "runs": [
+  {
+   "ts": "2026-09-26T23:58:38.987744+00:00",
+   "release": null,
+   "quiet": false,
+   "cost_usd": 0.11,
+   "attempts": [
+    {
+     "ts": "2026-09-26T23:58:38.987744+00:00",
+     "problem": "Not recorded",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.04,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-26T23:59:28.221182+00:00",
+     "problem": "Not recorded",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.04,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-27T00:00:22.916594+00:00",
+     "problem": "Not recorded",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.03,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-09-27T05:19:18.133716+00:00",
+   "release": null,
+   "quiet": false,
+   "cost_usd": 0.08,
+   "attempts": [
+    {
+     "ts": "2026-09-27T05:19:18.133716+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.01,
+     "pr": "11",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-27T05:20:05.465639+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.01,
+     "pr": "12",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-27T05:25:53.518187+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-27T05:26:37.021540+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-27T05:28:07.096530+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-09-29T04:41:49.993223+00:00",
+   "release": null,
+   "quiet": false,
+   "cost_usd": 0.27,
+   "attempts": [
+    {
+     "ts": "2026-09-29T04:41:49.993223+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T04:42:38.654536+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T04:43:46.562828+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.05,
+     "pr": "15",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T04:44:48.688355+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.06,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T04:45:38.331696+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.03,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T04:47:03.875263+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.1,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-09-29T20:15:40.746631+00:00",
+   "release": null,
+   "quiet": false,
+   "cost_usd": 0.28,
+   "attempts": [
+    {
+     "ts": "2026-09-29T20:15:40.746631+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T20:16:23.268904+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T20:17:05.831547+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T20:20:52.848262+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T20:21:43.166761+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.04,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T20:22:41.620612+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.04,
+     "pr": "16",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T20:26:51.389242+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.06,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T20:27:40.509161+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.04,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T20:28:27.055651+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.03,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-09-29T22:19:13.100410+00:00",
+   "release": "v0.3.3",
+   "quiet": false,
+   "cost_usd": 0.24,
+   "attempts": [
+    {
+     "ts": "2026-09-29T22:19:13.100410+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T22:19:59.624897+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.03,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T22:20:55.255608+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.04,
+     "pr": "17",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T22:21:49.552703+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.04,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T22:22:41.634076+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "inconclusive",
+     "kind": "neutral",
+     "why": "The timing could not tell whether it was faster.",
+     "cost_usd": 0.04,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T22:23:51.045810+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.08,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-09-29T22:33:51.568973+00:00",
+   "release": "v0.3.3",
+   "quiet": false,
+   "cost_usd": 0.15,
+   "attempts": [
+    {
+     "ts": "2026-09-29T22:33:51.568973+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.01,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T22:34:44.337238+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.03,
+     "pr": "18",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T22:36:33.597885+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T22:37:15.858505+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-29T22:38:23.844399+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.07,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-09-30T18:19:19.606874+00:00",
+   "release": "v0.3.5",
+   "quiet": false,
+   "cost_usd": 0.04,
+   "attempts": [
+    {
+     "ts": "2026-09-30T18:19:19.606874+00:00",
+     "problem": "Practice: write a Roman numeral converter",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.04,
+     "pr": "19",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-30T18:23:03.362579+00:00",
+     "problem": "Practice: write a Roman numeral converter",
+     "verdict": "nothing to improve",
+     "kind": "check",
+     "why": "Nothing left to improve: the merged version already passes every gate.",
+     "cost_usd": 0.0,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 3
+    }
+   ]
+  },
+  {
+   "ts": "2026-09-30T22:52:44.252806+00:00",
+   "release": "v0.3.6",
+   "quiet": false,
+   "cost_usd": 0.29,
+   "attempts": [
+    {
+     "ts": "2026-09-30T22:52:44.252806+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-30T22:53:36.649507+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.04,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-30T22:54:38.648002+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.04,
+     "pr": "20",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-30T22:56:05.156827+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.03,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-30T22:56:55.285717+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.03,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-30T22:58:03.431846+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.06,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-30T22:59:06.429231+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.04,
+     "pr": "21",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-30T23:07:36.450156+00:00",
+     "problem": "Practice: make a number routine faster",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "Its answers differed from the reference.",
+     "cost_usd": 0.03,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-09-30T23:08:06.963070+00:00",
+   "release": "v0.3.6",
+   "quiet": false,
+   "cost_usd": 0.03,
+   "attempts": [
+    {
+     "ts": "2026-09-30T23:08:06.963070+00:00",
+     "problem": "Practice: write a Roman numeral converter",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.03,
+     "pr": "22",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-09-30T23:39:37.281800+00:00",
+     "problem": "Practice: write a Roman numeral converter",
+     "verdict": "nothing to improve",
+     "kind": "check",
+     "why": "Nothing left to improve: the merged version already passes every gate.",
+     "cost_usd": 0.0,
+     "pr": null,
+     "model": null,
+     "count": 3
+    }
+   ]
+  },
+  {
+   "ts": "2026-10-13T04:08:43.258327+00:00",
+   "release": "v0.3.7",
+   "quiet": false,
+   "cost_usd": 0.0,
+   "attempts": [
+    {
+     "ts": "2026-10-13T04:08:43.258327+00:00",
+     "problem": "Practice: write a Roman numeral converter",
+     "verdict": "nothing to improve",
+     "kind": "check",
+     "why": "Nothing left to improve: the merged version already passes every gate.",
+     "cost_usd": 0.0,
+     "pr": null,
+     "model": null,
+     "count": 3
+    }
+   ]
+  },
+  {
+   "ts": "2026-10-26T00:34:40.192220+00:00",
+   "release": "v0.3.7",
+   "quiet": false,
+   "cost_usd": 0.0,
+   "attempts": [
+    {
+     "ts": "2026-10-26T00:34:40.192220+00:00",
+     "problem": "Practice: write a Roman numeral converter",
+     "verdict": "nothing to improve",
+     "kind": "check",
+     "why": "Nothing left to improve: the merged version already passes every gate.",
+     "cost_usd": 0.0,
+     "pr": null,
+     "model": null,
+     "count": 3
+    }
+   ]
+  },
+  {
+   "ts": "2026-10-29T14:57:49.653624+00:00",
+   "release": "v0.4.0",
+   "quiet": false,
+   "cost_usd": 0.0,
+   "attempts": [
+    {
+     "ts": "2026-10-29T14:57:49.653624+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "failed to run",
+     "kind": "error",
+     "why": "The run itself failed before any code could be judged.",
+     "cost_usd": 0.0,
+     "pr": null,
+     "model": null,
+     "count": 3
+    }
+   ]
+  },
+  {
+   "ts": "2026-10-31T08:06:55.690384+00:00",
+   "release": "v0.5.0",
+   "quiet": false,
+   "cost_usd": 0.24,
+   "attempts": [
+    {
+     "ts": "2026-10-31T08:06:55.690384+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "step passed",
+     "kind": "pass",
+     "why": "One step of a larger change passed every gate.",
+     "cost_usd": 0.01,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-10-31T08:07:51.573816+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.02,
+     "pr": "23",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-10-31T08:24:51.009699+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-10-31T08:25:33.721438+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-10-31T08:27:30.120933+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.16,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-11-06T15:41:19.707452+00:00",
+   "release": "v0.5.0",
+   "quiet": false,
+   "cost_usd": 0.11,
+   "attempts": [
+    {
+     "ts": "2026-11-06T15:41:19.707452+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-11-06T15:41:58.392394+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.02,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-11-06T15:43:07.611269+00:00",
+     "problem": "Practice: make a sort faster",
+     "verdict": "no improvement",
+     "kind": "neutral",
+     "why": "It was not measurably faster.",
+     "cost_usd": 0.07,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-11-14T01:42:40.319330+00:00",
+   "release": "v0.6.0",
+   "quiet": false,
+   "cost_usd": 0.63,
+   "attempts": [
+    {
+     "ts": "2026-11-14T01:42:40.319330+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "The model gave no finished answer, so there was nothing to judge.",
+     "cost_usd": 0.21,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-11-14T01:45:01.954103+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It did not beat the baseline on held-out history.",
+     "cost_usd": 0.2,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-11-14T01:47:26.623567+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "The model gave no finished answer, so there was nothing to judge.",
+     "cost_usd": 0.21,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-11-20T15:42:20.202527+00:00",
+   "release": "v0.7.0",
+   "quiet": false,
+   "cost_usd": 0.61,
+   "attempts": [
+    {
+     "ts": "2026-11-20T15:42:20.202527+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It did not beat the baseline on held-out history.",
+     "cost_usd": 0.14,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-11-20T15:44:56.185800+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It did not beat the baseline on held-out history.",
+     "cost_usd": 0.23,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-11-20T15:47:33.749476+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "rejected",
+     "kind": "reject",
+     "why": "It did not beat the baseline on held-out history.",
+     "cost_usd": 0.23,
+     "pr": null,
+     "model": "claude-opus-4-8",
+     "count": 1
+    }
+   ]
+  },
+  {
+   "ts": "2026-11-21T06:50:05.733303+00:00",
+   "release": "v0.8.0",
+   "quiet": false,
+   "cost_usd": 0.35,
+   "attempts": [
+    {
+     "ts": "2026-11-21T06:50:05.733303+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.35,
+     "pr": "24",
+     "model": "claude-opus-4-8",
+     "count": 1
+    },
+    {
+     "ts": "2026-11-21T06:54:08.056990+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "merged by a human",
+     "kind": "merge",
+     "why": "A human read the pull request and merged it.",
+     "cost_usd": 0.0,
+     "pr": "24",
+     "model": null,
+     "count": 1
+    },
+    {
+     "ts": "2026-11-21T06:54:15.248723+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "nothing to improve",
+     "kind": "check",
+     "why": "Nothing left to improve: the merged version already passes every gate.",
+     "cost_usd": 0.0,
+     "pr": null,
+     "model": null,
+     "count": 3
+    }
+   ]
+  },
+  {
+   "ts": "2026-11-27T15:41:35.022159+00:00",
+   "release": "v0.9.0",
+   "quiet": false,
+   "cost_usd": 0.0,
+   "attempts": [
+    {
+     "ts": "2026-11-27T15:41:35.022159+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "nothing to improve",
+     "kind": "check",
+     "why": "Nothing left to improve: the merged version already passes every gate.",
+     "cost_usd": 0.0,
+     "pr": null,
+     "model": null,
+     "count": 3
+    }
+   ]
+  },
+  {
+   "ts": "2026-12-03T20:12:11.198101+00:00",
+   "release": "v0.10.1",
+   "quiet": false,
+   "cost_usd": 0.0,
+   "attempts": [
+    {
+     "ts": "2026-12-03T20:12:11.198101+00:00",
+     "problem": "California gas price, next week",
+     "verdict": "nothing to improve",
+     "kind": "check",
+     "why": "Nothing left to improve: the merged version already passes every gate.",
+     "cost_usd": 0.0,
+     "pr": null,
+     "model": null,
+     "count": 3
+    }
+   ]
+  },
+  {
+   "ts": "2026-12-10T20:05:00+00:00",
+   "release": "v0.10.2",
+   "quiet": true,
+   "cost_usd": 0.0,
+   "attempts": []
+  },
+  {
+   "ts": "2026-12-17T20:05:00+00:00",
+   "release": "v0.11.0",
+   "quiet": true,
+   "cost_usd": 0.0,
+   "attempts": []
+  },
+  {
+   "ts": "2026-12-25T20:10:42.975320+00:00",
+   "release": "v0.12.0",
+   "quiet": false,
+   "cost_usd": 0.78,
+   "attempts": [
+    {
+     "ts": "2026-12-25T20:10:42.975320+00:00",
+     "problem": "California gas price, with its uncertainty",
+     "verdict": "passed every gate",
+     "kind": "pass",
+     "why": "It passed every gate and opened a pull request for a human to merge.",
+     "cost_usd": 0.78,
+     "pr": "25",
+     "model": "claude-opus-5-6",
+     "count": 1
+    }
+   ]
+  }
+ ],
+ "totals": {
+  "runs": 22,
+  "quiet_runs": 2,
+  "ideas": 60,
+  "passed": 24,
+  "stopped": 36
+ },
+ "cost": {
+  "spent_usd": 4.2,
+  "budget_usd": 2.5,
+  "accepted": 13,
+  "per_accepted_usd": 0.32
+ }
 }

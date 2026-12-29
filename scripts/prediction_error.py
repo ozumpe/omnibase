@@ -31,7 +31,7 @@ import sys
 # Allow running as a plain script: put the repo root (parent of scripts/) on the path.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
-from sis import prediction_error, sensor_trace  # noqa: E402
+from sis import modelled_actors, prediction_error, sensor_trace  # noqa: E402
 from sis.adapters import InMemoryTelemetry  # noqa: E402
 from sis.adapters_real import EIA_RULES, EIA_TRACE  # noqa: E402
 from sis.contract import CA_PRICE_PERSISTENCE  # noqa: E402
@@ -93,20 +93,21 @@ def main(argv: list[str] | None = None) -> int:
     if args.scenario is None and args.start is None and args.end is None:
         start, end = (_day(day.isoformat()) for day in AUTUMN_2022)
     predictor = args.predictor or default_predictor()
+    actor = modelled_actors.of_contract(CA_PRICE_PERSISTENCE.name)
     try:
         source, readings, absent = load(args)
     except ValueError as exc:  # TraceRefused is one
         print(f"refused: {exc}", file=sys.stderr)
         return 1
-    asked = prediction_error.questions(readings, absent, start=start, end=end)
+    asked = prediction_error.questions(readings, absent, target=actor.target, start=start,
+                                       end=end)
     if not asked:
         print(f"refused: {source} asks no question in that window", file=sys.stderr)
         return 1
     answers = prediction_error.ask_in_sandbox(
         predictor.read_text(encoding="utf-8"), CA_PRICE_PERSISTENCE.entry, asked,
         timeout_s=args.timeout)
-    units = {r.unit for r in readings if r.series == prediction_error.CALIFORNIA}
-    report = prediction_error.score(asked, answers, unit=", ".join(sorted(units)),
+    report = prediction_error.score(asked, answers, target=actor.target, unit=actor.unit,
                                     source=source)
     prediction_error.publish(report, InMemoryTelemetry(), ref=source)
     shown = predictor.relative_to(PROJECT_ROOT) if predictor.is_relative_to(PROJECT_ROOT) \

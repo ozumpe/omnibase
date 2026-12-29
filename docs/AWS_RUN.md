@@ -23,7 +23,7 @@ This document has four parts:
 
 | | |
 |---|---|
-| Code | release tag **`v0.12.0`** (`var.repo_ref`), never a branch — see [Which code runs](#which-code-runs) |
+| Code | release tag **`v0.13.0`** (`var.repo_ref`), never a branch — see [Which code runs](#which-code-runs) |
 | Box | one `m7i.xlarge`, `us-east-1`, **no inbound ports**; shell via SSM only |
 | Contract | Class 1, one with room left: `sort` and `sum_of_divisors` have both converged, so re-seed a naive one on `ozumpe/testrun`'s `develop` first ([Before every run](#before-every-run-a-target-with-room-left)). Or Class 2: `roman` (built from its spec, no re-seed), `ca_price_wholesale`, or its Phase C sibling `ca_price_wholesale_dist`, judged on the same private episodes (they must be in the artifacts bucket) |
 | Where artifacts land | Jira `TES`, GitHub `ozumpe/testrun` (PRs against `develop`) |
@@ -393,8 +393,9 @@ What to expect, Class 2 (`roman`, OMNI-147):
   scratch.
 
 **d. The dataset keeps itself** (OMNI-140). The loop uploads
-the episodic log, its state, the operator audit and the console log
-(`runtime/loop.log`, from step c) to
+the episodic log, its state, the operator audit, the console log
+(`runtime/loop.log`, from step c) and every prompt and answer
+(`llm_calls.jsonl`, OMNI-346) to
 `s3://<bucket>/runs/<start time>/` after every cycle
 (`loop.artifact_sync_every`), and once more when it stops for any reason:
 converged, breaker, `--loop-max-cycles`, nothing to do (`loop.stop_when_idle`), Ctrl-C, or a crash. It ends with
@@ -402,8 +403,8 @@ converged, breaker, `--loop-max-cycles`, nothing to do (`loop.stop_when_idle`), 
 process or a replaced box loses at most the cycle in flight. A slow or failing
 bucket prints `[sis] WARNING: artifacts not synced …` and the loop carries on.
 
-A run's folder holds the box's files whole: the log, the audit and
-`loop.log` are appended to by every process on the box, and the spend in
+A run's folder holds the box's files whole: the log, the audit,
+`loop.log` and `llm_calls.jsonl` are appended to by every process on the box, and the spend in
 `episodic_state.json` carries over by design. So a folder also holds every
 earlier run's records, and read as one run it double-counts. Its `run.json`
 (OMNI-144) says which part is this run's: `files.<name>.from_byte` is where
@@ -430,7 +431,7 @@ its own:
 ```bash
 aws s3 sync runtime/ "s3://$ARTIFACTS_BUCKET/runs/$(date +%Y%m%d-%H%M)/" \
   --exclude "*" --include "episodic*" --include "operator_audit*" \
-  --include "loop*.log"
+  --include "loop*.log" --include "llm_calls*.jsonl"
 ```
 
 After a `--loop` that was killed, sync into the loop's own folder, never a
@@ -443,7 +444,7 @@ Its `run.json` stays as of the loop's last sync.
 run="$(grep -o 's3://[^ ]*/runs/[0-9-]*/' runtime/loop.log | tail -n 1)"
 aws s3 sync runtime/ "$run" \
   --exclude "*" --include "episodic*" --include "operator_audit*" \
-  --include "loop*.log"
+  --include "loop*.log" --include "llm_calls*.jsonl"
 ```
 
 **e. Capture the sensor, when a run calls for it** (OMNI-35). A scheduled run
@@ -463,7 +464,8 @@ aws s3 cp runtime/sensor_traces/eia.jsonl \
 
 On the laptop, fetch it into `runtime/sensor_traces/eia.jsonl` and build the
 fixture there ("Build a fixture" in `docs/SENSOR_RUNBOOK.md`). The
-instance role writes only under `runs/`, `traces/` and `series/` (OMNI-246);
+instance role writes only under `runs/`, `traces/`, `series/`, `discovery/` and
+`fixtures/` (OMNI-246, OMNI-215), and deletes only under `discovery/staging/`;
 it reads the whole bucket.
 
 ### 6. While it runs (box, a second session)
@@ -563,20 +565,52 @@ python scripts/aws_scheduled_run.py run --contract sum_of_divisors --box ephemer
 a clean loop exit only (code 0, no crash, interrupt or HOLDING), the runner
 builds the worklist, then runs research, text signals and the scout on the
 contract (docs/SENSOR_RUNBOOK.md), with whatever the run's spend cap has left.
+Last it settles the previous sensor column and stages the next one for your
+review (OMNI-349), which pages you; how to review, promote or decline it is in
+[SENSOR_ADOPTION.md](SENSOR_ADOPTION.md#reviewing-a-change-the-aws-run-staged).
+The staged column, its ledger and the held models are also fetched before the
+loop, which judges a column that waits for a verdict (OMNI-367), and written back
+right after it, however it ended. That cycle spends from the run's budget even
+when no error budget was breached.
 Their state lives in the bucket under `discovery/`, fetched before and written
-back after, so a new box neither re-proposes a source nor pays twice for a
-document. If that state can't be fetched, nothing runs; if it can't be written
+back after, so a new box neither re-proposes a source, pays twice for a
+document nor replaces a change you are reviewing. If that state can't be fetched, nothing runs; if it can't be written
 back, the run pages. The log and spend state go up to the run's folder again
 afterwards. A failing step is a log line, never the run's exit code. Research
 also needs the Atlassian settings in the secret. A release without the modules
-skips the step. Discovery gets `--discovery-minutes` (30) in all, each step
+(any before OMNI-349) skips the step. Discovery gets `--discovery-minutes` (30) in all, each step
 under `timeout` with what is left, and `--limit-minutes` must cover the loop
 and that (the runner refuses less than 30 minutes for the loop). The box also
 gets the Anthropic key for search, whatever the proposer. **Before the first
 `--discovery` run, re-apply the base stack
-on your Mac** (`tofu -chdir=infra/aws apply -var create_instance=false`; the
-[OMNI-249 move](#moving-to-the-locked-down-keys-omni-249) includes it): the box's role gains write access
-to `discovery/*`.
+on your Mac** (`tofu -chdir=infra/aws apply -var create_instance=false`) if its
+last apply is older than v0.12.0: the box's role gains write access
+to `discovery/*`. v0.13.0 also lets it delete under
+`discovery/staging/`, and nowhere else. Until that is applied, a run that drops
+a staged column pages, because the column stays in the bucket.
+
+**Re-draft an approved fixture (`--redraft ca_price_wholesale`, OMNI-215).** Off
+unless asked for, ephemeral boxes only. Before the loop starts, the box drafts
+the next rotation of the held-out weeks and an AWS document signs it. The run's
+report says what came of it: `not-due` with the week that makes enough, a refusal
+with its reason, or the command that takes the attestation into `specs/`. The run
+goes on either way. The draft waits in the bucket under
+`fixtures/<name>/<sha256 of its private.json>/`, and later boxes fetch the weeks
+from there, so nothing is synced by hand.
+
+Before the first one, once, on your Mac:
+
+1. Apply the base stack from the release that has it, and attach the new runner
+   policy ([both below](#setting-up-or-changing-the-documents-and-the-policy)).
+   It adds a KMS key, about $1 a month.
+2. Save the key's public half and merge it through a pull request. Until it is on
+   develop, every attestation is refused:
+   ```bash
+   tofu -chdir=infra/aws output -raw fixture_signer_public_key > specs/fixture_signer.pem
+   ```
+
+What to do with an attestation:
+[SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#rotate-the-held-out-weeks-omni-225).
 
 **Setting up ephemeral runs (once, laptop).** Split the stack in two: the base
 stays yours, the box becomes the task's.
@@ -593,19 +627,20 @@ stays yours, the box becomes the task's.
    `${account_id}` where your account goes; the script fills it in from
    `--account-id` or from `aws.account_id` (quoted) in `secrets.local.yml`
    (OMNI-273). The scheduled run itself never reads either file. The box needs
-   a release that has OMNI-249. Moving an
-   existing setup over is [below](#moving-to-the-locked-down-keys-omni-249).
+   v0.12.0 or later. The commands are
+   [below](#setting-up-or-changing-the-documents-and-the-policy).
 
 #### What the keys can do (OMNI-249)
 
-They hold no shell and can launch nothing themselves. The base stack has two
+They hold no shell and can launch nothing themselves. The base stack has three
 SSM documents (`infra/aws/run_documents.tf`), and the policy lets the keys start
-those two and no other:
+those and no other:
 
 | Document | What it does | What the caller picks |
 |---|---|---|
 | `sis-first-run-launch-box` | launches the box (`infra/aws/launch_box.py`), as the role `sis-first-run-launcher` | a release tag and the run id |
-| `sis-first-run-box-step` | runs one step on the box, as root (`infra/aws/box_step.sh`): `boot`, `start`, `tail` or `interrupt` | the step, the run id, and for `start` flags such as `--contract=roman`, in a charset without shell characters |
+| `sis-first-run-box-step` | runs one step on the box, as root (`infra/aws/box_step.sh`): `boot`, `start`, `tail`, `interrupt` or `redraft` | the step, the run id, and for `start` and `redraft` flags such as `--contract=roman`, in a charset without shell characters |
+| `sis-first-run-attest-fixture` | has the box re-draft an approved fixture and signs it (`infra/aws/attest_fixture.py`), as the role `sis-first-run-attester` | the fixture and the run id |
 
 - **Why a launch document.** IAM has no condition on user data. Whoever may call
   `ec2:RunInstances` with the box's role can boot a machine whose user data
@@ -633,65 +668,44 @@ those two and no other:
   a box a scheduled run built, never one you built; read the artifacts bucket,
   which includes the licensed private fixtures. They can't write to it.
 
-The driver uses the documents when it can see both. If it can't, because the
-base stack or the policy is older, it takes the old way (tofu on
-`infra/aws/box`, and `AWS-RunShellScript`) and says so in its first line. So
-swapping the policy is what moves a run over, and swapping it back undoes it.
+A run whose keys can't see the first two documents is refused (exit 3): the base stack is
+older than v0.12.0, or the user has another policy.
 
-#### Moving to the locked-down keys (OMNI-249)
+#### Setting up or changing the documents and the policy
 
-Once, on the machine that holds the base stack's state, with admin
-credentials. Do steps 3 to 5 in one sitting, not just before a scheduled run.
-Before step 4 every scheduled run goes the old way.
+On the machine that holds the base stack's state, with admin credentials, and
+not just before a scheduled run:
 
-1. Merge the change to `develop` and cut a release from it. Runs are unaffected:
-   the old policy keeps the driver on the old way.
-2. Check out that release and pull its providers:
+1. Check out the release, then plan. Read the plan before applying it.
    ```bash
    git fetch --tags && git checkout <the release tag>
    tofu -chdir=infra/aws init
-   ```
-3. Apply the base stack. Expect 6 to add (two documents, the marker that
-   replaces each when it changes, the launcher role and its policy) and nothing
-   destroyed. The box's role also gains write access to `discovery/*` if it
-   lacks it (OMNI-321), so one apply serves both.
-   ```bash
    tofu -chdir=infra/aws plan -var create_instance=false -out=base.tfplan
    tofu -chdir=infra/aws apply base.tfplan
    ```
-4. Swap the policy. The first two commands show what is attached now; note the
-   old policy's ARN, or save the inline policy's text, for the way back.
+2. Write the policy for your account and attach it to the runner's user. It must
+   be the only policy there: any other one can give back what this one withholds.
    ```bash
-   aws iam list-attached-user-policies --user-name <the runner user>
-   aws iam list-user-policies --user-name <the runner user>
    poetry run python scripts/runner_policy.py --account-id <account-id>
    aws iam create-policy --policy-name sis-scheduled-runner-documents \
      --policy-document file://infra/aws/scheduled_runner_policy.local.json
    aws iam attach-user-policy --user-name <the runner user> \
      --policy-arn arn:aws:iam::<account-id>:policy/sis-scheduled-runner-documents
-   aws iam detach-user-policy --user-name <the runner user> --policy-arn <the old ARN>
+   aws iam list-attached-user-policies --user-name <the runner user>
+   aws iam list-user-policies --user-name <the runner user>
    ```
-   An inline policy is removed with `aws iam delete-user-policy` instead. The
-   keys are locked down only once the old policy is gone.
-5. Make a watched run. Its first line must name the two documents, and it must
-   end with `instance destroyed: yes`:
+3. Make a watched run. It must end with `instance destroyed: yes`:
    ```bash
    python scripts/aws_scheduled_run.py run --contract ca_price_wholesale --box ephemeral
    ```
-   If it fails, attach the old policy again and detach the new one: the next
-   run goes the old way, whatever the base stack holds.
 
 #### What a run does
 
-On the old way, an ephemeral run downloads OpenTofu 1.10.6 and refuses it unless its
-sha256 is the one pinned in the script, and keeps the box stack's state at
-`s3://sis-first-run-artifacts-<account>/tofu/box.tfstate`, with S3's own lock
-beside it, so a second run cannot apply at the same time. Either way it refuses to start
-if any instance already carries the Name tag: it never adopts a box it did not
+An ephemeral run refuses to start if any instance already carries the Name tag: it never adopts a box it did not
 build. Then it waits up to 40 minutes for the bootstrap's last line
 (`sis bootstrap complete`), and a failed bootstrap ends the run before any
 spend. `--repo-ref vX.Y.Z` picks the release the box clones; the launch
-document takes no branch (the old way does, with `--allow-branch-ref`, OMNI-63).
+document takes no branch (to run one, build the box yourself, step 1).
 A box that can't be destroyed in two tries, or a launch that can't be seen to
 have ended (it goes on inside AWS for up to 5 minutes), is reported
 as `instance destroyed: NO, take it down by hand`, and the script exits 1.
@@ -703,7 +717,9 @@ step 5a (OMNI-177), then the earlier runs' episodic logs for the holdout
 budget (OMNI-207), then this week's EIA capture into the bucket's canonical
 trace (`traces/eia.jsonl`, OMNI-214; a capture that fails pages and leaves the
 trace as it was, and the run goes on: see
-[SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#weekly-nothing-to-do)), with the
+[SENSOR_RUNBOOK.md](SENSOR_RUNBOOK.md#weekly-nothing-to-do); the regional
+stocks go to `traces/eia_stocks.jsonl` and the monthly supply figures to
+`traces/eia_supply.jsonl` the same way, OMNI-328 and OMNI-329), with the
 scored error series fetched from `series/episodic_scored.jsonl` before it and
 written back after it (OMNI-232; never into `runtime/history/`, which the
 holdout budget reads as cycle records), then
@@ -715,7 +731,9 @@ OMNI-82), then
 model error, and the loop stops at the first tick that starts nothing, so a
 week without a breach runs no cycle, and its `[loop] model-error` lines say
 why; `--trigger repeat` runs `--loop-trigger repeat` instead, for a contract
-with nothing merged yet, whose first build no error can start, OMNI-341), teed to `runtime/loop.log` between a
+with nothing merged yet, whose first build no error can start, OMNI-341;
+`--parallel 2` adds `--loop-parallel-candidates 2`, two proposals at once per
+step under the same `--budget-usd`, OMNI-354; without it a step has one), teed to `runtime/loop.log` between a
 `[scheduled] <run id> start` and `exit` line. It reads this run's part of the
 log every minute, presses Ctrl-C in the pane once when the loop holds for a PR
 (it would only wait for you) or after `--limit-minutes` (60), gives the loop 15
@@ -723,11 +741,7 @@ minutes to finish its cycle and sync (step 5d), and **stops (or destroys) the
 instance on every way out**, an error included. A failed log read is retried
 (five in a row end the run), and SIGTERM (the task killed) presses Ctrl-C,
 gives the loop 1 minute to sync, then takes the box down (OMNI-266). A
-running `tofu apply` or `destroy` is never cut short by SIGTERM, since a
-killed tofu can leave the state lock held; the run stops once it ends. tofu
-runs in its own session, so a SIGTERM sent to the runner's process group
-(`timeout`, a terminal) does not reach it; a systemd unit that kills its whole
-cgroup still does, so use `KillMode=mixed` there. Wherever the SIGTERM lands,
+launch under way is waited for first, so its box is not missed. Wherever the SIGTERM lands,
 the box still comes down and the run still reports (OMNI-283). Give
 whatever sends SIGTERM a few minutes before SIGKILL, or the box can be left up. It prints the run's `[cycle]`, `[loop]`
 and sync lines, and exits 0 only for a run that ended, with the box stopped
@@ -874,14 +888,13 @@ a debugging session nobody needs yet. Revisit when runs are routine.
 | `aws_budgets_budget` | the infra-side spend alarm (80% and 100% of a monthly cap) |
 
 The base stack's state stays local, on the laptop that applies it
-(`*.tfstate` is gitignored, like `terraform.tfvars`). The scheduled runs' box
-stack (`infra/aws/box`) keeps its state in the artifacts bucket instead, with a
-lock, because a task on another machine applies and destroys it
+(`*.tfstate` is gitignored, like `terraform.tfvars`). A scheduled run's box is in no state: the launch document
+builds it and the run terminates it
 ([Scheduled runs](#scheduled-runs-omni-168-omni-169)).
 
 ### Which code runs
 
-The box runs the **release tag** in `var.repo_ref` — `v0.12.0` by default
+The box runs the **release tag** in `var.repo_ref` — `v0.13.0` by default
 (OMNI-63). A tag, not `develop`: a run's results are only worth something if
 they name the code that produced them, and a branch names whatever it pointed
 at when the box booted. `tofu plan` refuses a branch unless
@@ -1019,7 +1032,7 @@ aims at the loop's own folder.
 ```bash
 aws s3 sync ~/omnibase/runtime/ "s3://$ARTIFACTS_BUCKET/runs/$(date +%Y%m%d-%H%M)/" \
   --exclude "*" --include "episodic*" --include "operator_audit*" \
-  --include "loop*.log"
+  --include "loop*.log" --include "llm_calls*.jsonl"
 ```
 
 `operator_audit.jsonl` rides along because it records which config key a human

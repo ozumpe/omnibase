@@ -23,6 +23,7 @@ from __future__ import annotations
 import contextlib
 import fcntl
 import json
+import math
 import time
 import uuid
 from collections import Counter
@@ -54,6 +55,17 @@ NEUTRAL_OUTCOMES = verdict.NEUTRAL_OUTCOMES
 # a NEUTRAL_OUTCOMES gate: the SWE says which case it is.
 NO_GAIN = "no_gain"
 
+# A proposal of a parallel step that no gate judged, because another candidate
+# of the step ended it first (OMNI-353). Its cost is charged; it is neither a
+# failure nor an acceptance, uses no held-out judgement and says nothing about
+# convergence.
+NOT_JUDGED = "not_judged"
+
+# A candidate that passed every gate on a *staged* sensor column (OMNI-350): it
+# used a held-out judgement, but nothing is merged or in a PR, so it is neither
+# an accepted improvement nor a failure.
+STAGED_PASS = "passed_on_staged"
+
 # Every neutral cycle status: no bug, no breaker count.
 NEUTRAL_STATUSES = frozenset({*NEUTRAL_OUTCOMES.values(), NO_GAIN})
 
@@ -82,6 +94,8 @@ class EpisodicEvent:
     ts: str
     # outcome: verified_awaiting_human_merge | human_merged | agent_merged |
     #          rolled_back | qa_rejected |
+    #          not_judged (a parallel step's, NOT_JUDGED) |
+    #          passed_on_staged (STAGED_PASS) |
     #          no_change | inconclusive | no_gain (neutral: NEUTRAL_STATUSES) |
     #          budget_denied | circuit_breaker_open | paused (sis.admin) | ...
     outcome: str
@@ -92,8 +106,9 @@ class EpisodicEvent:
     pr_id: str | None = None
     candidate_sha: str | None = None
     gauntlet_passed: bool | None = None
-    # reject_gate: ast | noop | mypy | interface | acceptance | invariant
-    #            | backtest | correctness | benchmark | benchmark_inconclusive
+    # reject_gate: ast | embedded_data | noop | mypy | interface | acceptance | invariant
+    #            | backtest | backtest_inconclusive | correctness | benchmark
+    #            | benchmark_inconclusive
     #            | benchmark_unmeasurable | benchmark_malformed | policy | timeout
     #            | benchmark_worker (the candidate's benchmark worker crashed,
     #                         OMNI-208) | unknown (an untyped failure no
@@ -163,6 +178,27 @@ class EpisodicEvent:
     # (OMNI-338). Kept here, in the private log, so a verdict can be rerun.
     # None when no validation ran (a resubmission, a pause) and on older rows.
     gauntlet_seed: int | None = None
+    # The candidate's largest held-out miss, as a share of the recorded value
+    # (OMNI-216). Reported here only: it is measured on held-out answers, so no
+    # prompt, ticket or public page shows it (M31).
+    worst_miss: float | None = None
+    # A proposal made over several turns (OMNI-347): how many, and the last
+    # turn's output tokens and limit. ``output_tokens`` above is then the total
+    # of all turns, which ``output_limit``, one call's limit, does not bound.
+    # None for a one-call proposal and on older rows.
+    turns: int | None = None
+    last_output_tokens: int | None = None
+    last_output_limit: int | None = None
+    # The step a candidate belonged to and its place in it, when the step
+    # worked on several (OMNI-353): one row per candidate, the same step_id.
+    # None for a step with one candidate and on older rows.
+    step_id: str | None = None
+    slot: int | None = None
+    # The held-out weeks (sis.holdout.weeks_key) of a judgement made on a staged
+    # fixture (OMNI-350). Its ``holdout_digest`` may never reach specs/ or its
+    # lineage, so the weeks are what the holdout budget counts it by. None for
+    # every judgement on specs/ and on older rows.
+    staged_weeks: str | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -442,7 +478,9 @@ _DUCK_TYPES: dict[str, str] = {
     "baseline_sha": "VARCHAR",
     "trigger": "VARCHAR", "trigger_mae": "DOUBLE", "trigger_basis": "VARCHAR",
     "resubmitted": "BOOLEAN", "trigger_firings": "VARCHAR", "trigger_predictor": "VARCHAR",
-    "gauntlet_seed": "BIGINT",
+    "gauntlet_seed": "BIGINT", "worst_miss": "DOUBLE",
+    "turns": "BIGINT", "last_output_tokens": "BIGINT", "last_output_limit": "BIGINT",
+    "step_id": "VARCHAR", "slot": "BIGINT", "staged_weeks": "VARCHAR",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 
@@ -716,11 +754,24 @@ def event_from_cycle_result(
         baseline_sha=_opt_str(result.get("baseline_sha")),
         resubmitted=result.get("resubmitted") is True,
         gauntlet_seed=_opt_count(result.get("gauntlet_seed")),
+        worst_miss=_opt_miss(result.get("worst_miss")),
+        turns=_opt_count(usage.get("turns")),
+        last_output_tokens=_opt_count(usage.get("last_output_tokens")),
+        last_output_limit=_opt_count(usage.get("last_output_limit")),
+        step_id=_opt_str(result.get("step_id")),
+        slot=_opt_count(result.get("slot")),
+        staged_weeks=_opt_str(result.get("staged_weeks")),
     )
 
 
 def _opt_str(value: Any) -> str | None:
     return None if value is None else str(value)
+
+
+def _opt_miss(value: Any) -> float | None:
+    """A share of a value, or None for anything that is not one: finite and not negative."""
+    ok = isinstance(value, int | float) and not isinstance(value, bool) and 0 <= value < math.inf
+    return float(value) if ok else None
 
 
 def _opt_count(value: Any) -> int | None:

@@ -11,9 +11,11 @@ The resolution is a one-way path with a human in it:
 
     draft (in-process)  →  staging (loop-writable)  →  specs/ (human-approved)
 
-**No gate reads staging.** Nothing under ``runtime/contract_staging/`` is ever
-copied into a validation sandbox or imported by the loop; only ``specs/`` is. So
-a plausible drafted acceptance test still costs nothing until a human reads it.
+**No gate reads a drafted contract from staging.** Only ``specs/`` is copied
+into a validation sandbox or imported by the loop, so a plausible drafted
+acceptance test still costs nothing until a human reads it. The one exception
+is a staged sensor column, which :mod:`sis.staged_exam` first checks to be the
+live contract plus that column and nothing else.
 
 That is *narrower* than the "staging is inert" claim this module used to make,
 and the narrowing is deliberate rather than cosmetic: :func:`stage` now executes
@@ -22,6 +24,10 @@ discriminates. Drafted tests are generated code, so that execution takes the
 same preconditions every other generated-code path takes
 (``gauntlet.ensure_sandbox_ready``) — and the docstring says so, because a
 safety property a reader relies on must not be quietly false.
+
+**One more way in, for a re-draft only** (OMNI-215): :func:`promote_attested`
+takes a rotation of a fixture a human already approved, signed by the weekly
+AWS box's document. A brand-new fixture still stops at a human.
 
 **Promotion raises without approval**, the same ``RequiresHumanApproval`` shape
 the adapters already use for deleting a Jira issue or merging to ``main``. One
@@ -62,12 +68,12 @@ import shutil
 import stat
 import sys
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from xml.etree import ElementTree
 
-from sis import gauntlet
+from sis import config, fixture_attestation, gauntlet
 from sis.atomic import write_bytes_atomic
 from sis.backtest import PRIVATE_INDEX, sha256_hex
 from sis.paths import CONTRACT_STAGING_DIR, SPECS_DIR
@@ -485,10 +491,11 @@ def stage(
 ) -> StagedContract:
     """Write *draft* to the staging area and return what a human has to approve.
 
-    The loop may call this freely. No gate reads a staged file and the validation
-    sandbox is only ever handed ``specs/``. Re-staging the same contract replaces
-    the previous draft, so a second attempt after review feedback does not leave
-    the first lying around to be approved by mistake.
+    The loop may call this freely: a drafted exam is judged by nothing until it
+    is in ``specs/`` (see the module's text for the one exception). Re-staging
+    the same contract replaces the previous draft, so a second attempt after
+    review feedback does not leave the first lying around to be approved by
+    mistake.
 
     **This is not a pure write.** When *public_api* is given, the drafted tests
     are executed once against a null implementation
@@ -608,24 +615,84 @@ def promote(staged: StagedContract, *, approved: bool = False, digest: str | Non
             raise StagedChanged(f"{relative} of {staged.name!r} changed after review; "
                                 "stage and review it again")
         content[relative] = data
+    _write_contract(target, content, contract=staged.name)
+    return target
+
+
+def _write_contract(target: Path, content: dict[str, bytes], *, contract: str) -> None:
+    """Write *content*, checked by the caller, into the contract directory *target*."""
     target.mkdir(parents=True, exist_ok=True)
     # Every path is checked before any is written, each file is replaced whole,
     # and the private index goes last: a promotion cut short leaves the old
     # index, whose digests refuse the new files, and promoting again completes
     # it. The lineage goes first, so no cut hands judgements back (OMNI-325).
+    _check_destinations(target, content, contract=contract)
+    for relative in sorted(content, key=lambda r: (r == PRIVATE_INDEX, r != _LINEAGE, r)):
+        write_bytes_atomic(target / relative, content[relative])
+    _remove_superseded(target, set(content), contract=contract)
+
+
+def _check_destinations(target: Path, content: Iterable[str], *, contract: str) -> None:
+    """Refuse if writing *content* into *target* would go through a symlink."""
     for relative in content:
         destination = target / relative
         cur = target
         for part in Path(relative).parts[:-1]:
             cur = cur / part
             if cur.is_symlink():
-                raise ValueError(f"contract {staged.name!r}: destination {cur} is a symlink")
+                raise ValueError(f"contract {contract!r}: destination {cur} is a symlink")
         if destination.is_symlink():
-            raise ValueError(f"contract {staged.name!r}: destination {destination} is a symlink")
-    for relative in sorted(content, key=lambda r: (r == PRIVATE_INDEX, r != _LINEAGE, r)):
-        write_bytes_atomic(target / relative, content[relative])
-    _remove_superseded(target, set(content), contract=staged.name)
-    return target
+            raise ValueError(f"contract {contract!r}: destination {destination} is a symlink")
+
+
+def promote_attested(files: Mapping[str, str], attestation: str, *,
+                     specs_dir: Path | None = None) -> tuple[Path, fixture_attestation.Statement]:
+    """Copy a re-draft of an approved fixture into ``specs/`` on its signed attestation.
+
+    The second way in (OMNI-215), beside :func:`promote`'s human. It takes no
+    approval argument, because the signature is the approval: *attestation*
+    must verify against the key a human put in ``specs/``, and *files* must be
+    what it signed, a rotation of the held-out set that is there now
+    (:func:`sis.fixture_attestation.check_redraft`). Anything else raises
+    ``AttestationRefused`` with nothing written, and waits for a human. The
+    attestation is kept under ``specs/attestations/``. Private episodes are not
+    in *files*: git never held them, and every reader checks them against the
+    promoted ``private.json``.
+
+    Returns the contract directory written and the statement.
+    """
+    specs = specs_dir or SPECS_DIR
+    refused = fixture_attestation.AttestationRefused
+    try:
+        key = _read_regular_nofollow(specs / fixture_attestation.SIGNER_KEY,
+                                     label=fixture_attestation.SIGNER_KEY)
+    except (OSError, ValueError):
+        raise refused(f"specs/{fixture_attestation.SIGNER_KEY} is not there: until a human "
+                      "adds the signer's public key, nothing is promoted without their "
+                      "review") from None
+    statement = fixture_attestation.verify(attestation, key.decode("utf-8", "replace"))
+    name = statement.fixture
+    _check_name(name)
+    target = specs / name
+    if target.is_symlink() or target.resolve().parent != specs.resolve():
+        raise ValueError(f"contract {name!r} would not land directly under {specs}")
+    committed = {path: _read_regular_nofollow(target / path, label=f"{name}/{path}")
+                 .decode("utf-8")
+                 for path in sorted(fixture_attestation.PUBLIC_FILES) if (target / path).exists()}
+    fixture_attestation.check_redraft(
+        statement, committed, files, min_weeks=int(config.get("brakes.holdout_rotation_min_weeks")))
+    kept = specs / fixture_attestation.ATTESTATIONS_DIR
+    record = kept / f"{name}_{statement.first}.json"
+    if kept.is_symlink() or record.is_symlink():
+        raise ValueError(f"{record} is a symlink")
+    _check_destinations(target, files, contract=name)
+    kept.mkdir(exist_ok=True)
+    # First, so a promotion cut short leaves the evidence and an old index,
+    # and running it again completes it.
+    write_bytes_atomic(record, attestation.encode("utf-8"))
+    _write_contract(target, {path: text.encode("utf-8") for path, text in files.items()},
+                    contract=name)
+    return target, statement
 
 
 _LINEAGE = "holdout_lineage.json"

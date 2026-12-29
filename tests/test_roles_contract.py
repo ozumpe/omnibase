@@ -12,6 +12,10 @@ from sis.paths import PROJECT_ROOT
 
 _ROLES_SRC = (PROJECT_ROOT / "sis" / "roles.py").read_text(encoding="utf-8")
 
+# The parts of one SWE step that can end it with a result (OMNI-352).
+_SWE_STEPS = ("_prepare", "_implement", "_not_proposed", "_reject", "_publish",
+              "_failed_after_proposal")
+
 
 def _method(class_name: str, method_name: str) -> ast.FunctionDef:
     tree = ast.parse(_ROLES_SRC)
@@ -29,10 +33,10 @@ def _returned_dict_literals(func: ast.FunctionDef) -> list[ast.Dict]:
 def _swe_exits() -> list[ast.Dict]:
     """Every result dict the SWE's step can end in.
 
-    ``implement`` is a guard since OMNI-55: the work is in ``_implement``, and
+    ``implement`` is a guard since OMNI-55: the work is in the steps it calls, and
     an error after the proposal ends in ``_failed_after_proposal``.
     """
-    exits = [literal for name in ("_implement", "_failed_after_proposal")
+    exits = [literal for name in _SWE_STEPS
              for literal in _returned_dict_literals(_method("SWE", name))]
     # The guard itself builds no result of its own that could miss a field.
     assert _returned_dict_literals(_method("SWE", "implement")) == []

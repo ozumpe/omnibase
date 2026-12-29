@@ -463,6 +463,10 @@ def build_state_panel() -> pn.viewable.Viewable:
             )
         )
     else:
+        from sis.self_model import deployment_lines
+
+        lines = deployment_lines(state["snapshot"].get("deployments", {}))
+        state_items.append(_markdown("\n".join(f"- {line}" for line in lines)))
         state_items.append(pn.pane.JSON(state["snapshot"], depth=3, name="SelfModel"))
 
     brake_items: list[Any] = [_markdown("## Brakes")]

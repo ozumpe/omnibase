@@ -15,7 +15,7 @@ held-out EIA history, and with `--loop-trigger model-error` a sustained
 forecast error starts a cycle (Phase B).
 
 **Landing page:** <https://ozumpe.github.io/omnibase/> (GitHub Pages, published
-from `site/` whenever it changes on `develop`).
+from `site/` whenever it changes on `develop`, and daily from every run's records).
 
 > **New to the code?** [`docs/CODE_TOUR.md`](docs/CODE_TOUR.md) is a reading
 > guide written for people learning Python + Ray. Want to contribute? See

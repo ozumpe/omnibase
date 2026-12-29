@@ -14,6 +14,7 @@ GitHub/AWS) is a change *inside* this actor; the roles are unaffected.
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from typing import Any
 
 import ray
@@ -60,20 +61,24 @@ class Workspace:
         self.docs: DocumentStore
         self.work: WorkTracker
         self.vcs: VersionControl
-        self.cloud: Cloud
+        # One deploy adapter per contract, made when first used (OMNI-357):
+        # what is live for one says nothing about another.
+        self.clouds: dict[str, Cloud] = {}
+        self._new_cloud: Callable[[], Cloud]
 
         if settings.adapters == "real":
             # Real Confluence/Jira/GitHub/AWS adapters, credentials from the
             # configured secret source (local YAML or AWS Secrets Manager).
-            from sis.adapters_real import make_real_adapters
+            from sis.adapters_real import RealCloud, make_real_adapters
 
-            self.docs, self.work, self.vcs, self.cloud = make_real_adapters(settings, tel)
+            self.docs, self.work, self.vcs, _ = make_real_adapters(settings, tel)
+            self._new_cloud = lambda: RealCloud(tel)
         else:
             # Default: in-memory artifact bus — no credentials, fully local.
             self.docs = InMemoryDocumentStore(tel)
             self.work = InMemoryWorkTracker(tel)
             self.vcs = InMemoryVersionControl(tel, default_base=version_control_base(settings))
-            self.cloud = InMemoryCloud(tel)
+            self._new_cloud = lambda: InMemoryCloud(tel)
 
         # The pager (OMNI-62) is chosen by its own key, not adapters.mode: a
         # real-adapter run without a topic still runs — but says, once and
@@ -192,17 +197,24 @@ class Workspace:
         return self.vcs.read_file(ref, path)
 
     # --- Cloud (AWS + Ray Serve canary) ---
-    def deploy_canary(self, version: str, metrics: dict[str, float] | None = None) -> DeployRecord:
-        return self.cloud.deploy_canary(version, metrics=metrics)
+    # *contract* names whose deployment is meant; "" is a PR of no known one.
+    def _cloud(self, contract: str) -> Cloud:
+        if contract not in self.clouds:
+            self.clouds[contract] = self._new_cloud()
+        return self.clouds[contract]
 
-    def promote(self, version: str) -> DeployRecord:
-        return self.cloud.promote(version)
+    def deploy_canary(self, version: str, metrics: dict[str, float] | None = None,
+                      contract: str = "") -> DeployRecord:
+        return self._cloud(contract).deploy_canary(version, metrics=metrics)
 
-    def live_version(self) -> str | None:
-        return self.cloud.live_version()
+    def promote(self, version: str, contract: str = "") -> DeployRecord:
+        return self._cloud(contract).promote(version)
 
-    def rollback(self, version: str) -> None:
-        self.cloud.rollback(version)
+    def live_version(self, contract: str = "") -> str | None:
+        return self._cloud(contract).live_version()
+
+    def rollback(self, version: str, contract: str = "") -> None:
+        self._cloud(contract).rollback(version)
 
     # --- Telemetry / audit trail ---
     def emit(self, event: str, **fields: object) -> None:

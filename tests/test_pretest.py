@@ -66,21 +66,27 @@ def _fixture(tmp_path: pathlib.Path, series: tuple[str, ...]) -> Backtest:
     fixture, expect = tmp_path / "held_fixture.json", tmp_path / "held_expect.json"
     fixture.write_text(json.dumps({"schema": 1, "event_time": state["as_of"], "args": [state]}))
     expect.write_text(json.dumps({"schema": 1, "value": 3.6}))
-    return Backtest(name="2020-01-13", fixture=str(fixture), expect=str(expect), tolerance=0.15)
+    return Backtest(name="2020-01-13", fixture=str(fixture), expect=str(expect))
+
+
+def _held(tmp_path: pathlib.Path, series: tuple[str, ...]) -> tuple[Backtest, ...]:
+    """Two held-out weeks, the fewest an interval can be taken over."""
+    episode = _fixture(tmp_path, series)
+    return episode, replace(episode, name="2020-01-20")
 
 
 def test_it_screens_only_when_the_split_shows_every_held_out_series(
         tmp_path: pathlib.Path) -> None:
     base = replace(ca_price_wholesale(), training=split())
-    assert pretest.screens(replace(base, backtests=(_fixture(tmp_path, (TARGET, OTHER)),)))
-    spot = replace(base, backtests=(_fixture(tmp_path, (TARGET, "PET.EER_EPMRR_PF4.W")),))
+    assert pretest.screens(replace(base, backtests=_held(tmp_path, (TARGET, OTHER))))
+    spot = replace(base, backtests=_held(tmp_path, (TARGET, "PET.EER_EPMRR_PF4.W")))
     assert not pretest.screens(spot)
     assert pretest.shown(spot) is spot.training
     missing = Backtest(name="2020-01-20", fixture=str(tmp_path / "gone.json"),
                        expect=str(tmp_path / "gone.json"))
-    assert not pretest.screens(replace(base, backtests=(missing,)))
-    assert not pretest.screens(replace(base, backtests=(_fixture(tmp_path, (TARGET,)),),
-                                       skill=None))
+    gone = (missing, replace(missing, name="2020-01-27"))
+    assert not pretest.screens(replace(base, backtests=gone))
+    assert not pretest.screens(replace(base, backtests=_held(tmp_path, (TARGET,)), skill=None))
 
 
 _TREND = ("def predict_next_week(state):\n"
@@ -96,7 +102,7 @@ _LATEST = ("def predict_next_week(state):\n"
 def _screen(tmp_path: pathlib.Path, candidate: str, incumbent: str | None
             ) -> gauntlet.Result | None:
     spec = replace(ca_price_wholesale(), training=split(),
-                   backtests=(_fixture(tmp_path, (TARGET, OTHER)),))
+                   backtests=_held(tmp_path, (TARGET, OTHER)))
     sandbox = tmp_path / "sandbox"
     sandbox.mkdir(exist_ok=True)
     ctx = _ctx(sandbox, spec, candidate_source=candidate,  # type: ignore[arg-type]

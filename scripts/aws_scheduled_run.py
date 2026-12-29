@@ -16,8 +16,13 @@ start two SSM documents of the base stack and nothing else. ``<name>-launch-box`
 builds the box from a release tag; ``<name>-box-step`` runs one named step of
 the box's own copy of this script (``box start|tail|interrupt``). The keys hold
 no shell and can launch nothing themselves. Where the documents can't be seen
-(an older base stack or runner policy), the run takes the old way: tofu and
-``AWS-RunShellScript``. That way goes once the policy is swapped.
+(an older base stack or runner policy), the run is refused.
+
+With ``--redraft FIXTURE`` a third document, ``<name>-attest-fixture``, first has
+the box re-draft that approved fixture and signs what it drafted (OMNI-215):
+before the loop starts, with a key neither these keys nor the box can use. The
+attestation lands in ``runtime/attestations/``; ``scripts/adopt_fixture.py``
+takes it from there. A re-draft that fails or is not due never ends the run.
 
 Two ways to have a box (``--box``):
 
@@ -25,10 +30,8 @@ Two ways to have a box (``--box``):
   stopped. It is started for the run and stopped after. A box that is already
   running is refused, never touched: a human may be using it.
 - ``ephemeral`` (OMNI-169): the run builds its own box through the launch
-  document (the old way: ``tofu apply`` on ``infra/aws/box``, state in the
-  artifacts bucket), waits for its bootstrap, and terminates it after, on every
-  way out. The base it stands on
-  (``infra/aws`` with ``create_instance = false``) stays human, so the secret
+  document, waits for its bootstrap, and terminates it after, on every way out.
+  The base it stands on (``infra/aws`` with ``create_instance = false``) stays human, so the secret
   keeps its value and the pager its confirmed subscription. Any box already
   carrying the Name tag is refused: the run never adopts a box it did not build.
 
@@ -51,18 +54,13 @@ import argparse
 import contextlib
 import dataclasses
 import enum
-import hashlib
-import os
 import pathlib
-import platform
 import re
 import signal
 import subprocess
 import sys
 import tempfile
 import time
-import urllib.request
-import zipfile
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, Protocol
 
@@ -71,26 +69,18 @@ DEFAULT_NAME = "sis-first-run"  # infra/aws variables.tf name_prefix, the instan
 DEFAULT_SECRET_ID = "sis/first-run/credentials"  # infra/aws variables.tf secret_name
 TMUX_SESSION = "sis"
 RUNNER_PATH = "/home/ubuntu/sis-scheduled-run.sh"
+# Root's own note that a loop was started here: ubuntu, and so the loop, can't
+# remove it. A box that has it never re-drafts a fixture (OMNI-215).
+STARTED_MARK = "/var/lib/sis-loop-started"
 LOG_PATH = "/home/ubuntu/omnibase/runtime/loop.log"
 
-BOX_STACK = pathlib.Path(__file__).resolve().parent.parent / "infra" / "aws" / "box"
-STATE_KEY = "tofu/box.tfstate"
-
-# The one OpenTofu a run downloads, checked against its release's SHA256SUMS
-# (1.10 is the first with S3's own state lock, ``use_lockfile``).
-TOFU_VERSION = "1.10.6"
-TOFU_SHA256 = {
-    "amd64": "15b7bed76420b50da3e121769c43341df8cd57d751ca14e6dbe9c850124c6dac",
-    "arm64": "a32f653d686a8cad9b9be82101eb5b5e834fbfa8d095842fa1820c5d27fad967",
-}
-
-# Every value that reaches a shell line is checked against one of these first.
+# Every value that reaches a shell line is checked against one of these first,
+# with fullmatch: `$` alone also takes a line break after the last character.
 _CONTRACT = re.compile(r"^[a-z_][a-z0-9_]{0,63}$")
 _RUN_ID = re.compile(r"^[0-9]{8}T[0-9]{6}Z$")
 _SECRET_ID = re.compile(r"^[A-Za-z0-9/_+=.@-]{1,512}$")
-# ...and every value that reaches a tofu -var.
+# The one kind of ref the launch document takes.
 _RELEASE_TAG = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+$")
-_GIT_REF = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,99}$")
 _MODEL = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,99}$")
 # The LLM providers a run may use, each with the variable its key is exported
 # as. sis.llm.KEY_ENV, written out: the box runs a release tag (OMNI-293); a
@@ -102,6 +92,11 @@ LLM_KEY_ENV = {"anthropic": "ANTHROPIC_API_KEY", "gemini": "GEMINI_API_KEY",
 # holds them: sis.contract's index paths, written out (the driver imports no
 # engine code); a test holds the two equal.
 PRIVATE_SPEC = {"ca_price_wholesale_dist": "ca_price_wholesale"}
+# The sensor sources a human approved (sis.sensor_sources.APPROVED_SOURCES).
+APPROVED_SOURCES = "specs/sensor_sources.json"
+# Private fixtures that scripts/redraft_fixture.py can rotate and sign (OMNI-375).
+# Written out as above; a test holds this equal to build_fixture.FIXTURES' private entries.
+ROTATABLE_FIXTURES = ("ca_price_wholesale",)
 # What starts a cycle on the box (main.py --loop-trigger). model-error watches
 # a merged model's scored errors (OMNI-242); repeat builds one that has
 # nothing merged yet, such as a new contract's first build.
@@ -153,6 +148,8 @@ class RunConfig:
     discovery_minutes: int = DEFAULT_DISCOVERY_MINUTES
     # What starts a cycle (TRIGGERS).
     trigger: str = "model-error"
+    # Candidates one step proposes at the same time (OMNI-354).
+    parallel: int = 1
 
     @property
     def providers(self) -> tuple[str, ...]:
@@ -167,16 +164,18 @@ class RunConfig:
         return tuple(dict.fromkeys(roles))
 
     def __post_init__(self) -> None:
-        if not _CONTRACT.match(self.contract):
+        if not _CONTRACT.fullmatch(self.contract):
             raise ValueError(f"contract {self.contract!r} is not a contract name")
-        if not _RUN_ID.match(self.run_id):
+        if not _RUN_ID.fullmatch(self.run_id):
             raise ValueError(f"run id {self.run_id!r} is not YYYYMMDDTHHMMSSZ")
-        if not _SECRET_ID.match(self.secret_id):
+        if not _SECRET_ID.fullmatch(self.secret_id):
             raise ValueError(f"secret id {self.secret_id!r} is not a Secrets Manager name")
         if not 5 <= self.discovery_minutes <= 120:
             raise ValueError("discovery_minutes must be between 5 and 120")
         if self.trigger not in TRIGGERS:
             raise ValueError(f"trigger {self.trigger!r} is not one of {', '.join(TRIGGERS)}")
+        if not 1 <= self.parallel <= 4:
+            raise ValueError("parallel must be between 1 and 4")
         if not 1 <= self.max_cycles <= 100:
             raise ValueError("max_cycles must be between 1 and 100")
         if not 0 < self.budget_usd <= 10:
@@ -190,7 +189,7 @@ class RunConfig:
                                  f"{', '.join(sorted(LLM_KEY_ENV))}")
         for role, model in (("proposer", self.proposer_model),
                             ("reviewer", self.reviewer_model)):
-            if model is not None and not _MODEL.match(model):
+            if model is not None and not _MODEL.fullmatch(model):
                 raise ValueError(f"{role} model {model!r} is not a model id")
 
 
@@ -212,6 +211,10 @@ def exit_marker(run_id: str) -> str:
 # on a script that is newer than the box. Each is sent inline.
 # --------------------------------------------------------------------------
 
+# Where the box puts a re-draft in the bucket, each under its private.json's sha256.
+REDRAFTS = "fixtures"
+
+
 def private_fixture_lines(contract: str, end: str) -> str:
     """Shell that fetches *contract*'s private fixtures and checks them (OMNI-177, L62).
 
@@ -226,7 +229,7 @@ def private_fixture_lines(contract: str, end: str) -> str:
     private index does nothing here. A contract judged on another's weeks
     (:data:`PRIVATE_SPEC`) fetches that one's.
     """
-    if not _CONTRACT.match(contract):
+    if not _CONTRACT.fullmatch(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
     spec = f"specs/{PRIVATE_SPEC.get(contract, contract)}"
     digests = ('.episodes[] | "\\(.fixture_sha256)  \\(.fixture)", '
@@ -241,6 +244,12 @@ def private_fixture_lines(contract: str, end: str) -> str:
   aws s3 sync "s3://$ARTIFACTS_BUCKET/{spec}/private/" {spec}/private/ \\
       --only-show-errors 2>"$HOME/.sis-private.err" \\
     || refuse "could not fetch {spec}/private/ from the artifacts bucket: \\
+$(tr '\\n' ' ' < "$HOME/.sis-private.err" | tail -c 400)"
+  # A re-drafted set (OMNI-215) is under its index's own digest instead.
+  digest=$(sha256sum {spec}/private.json | cut -c 1-64)
+  aws s3 sync "s3://$ARTIFACTS_BUCKET/{REDRAFTS}/{spec.removeprefix("specs/")}/$digest/private/" \\
+      {spec}/private/ --only-show-errors 2>"$HOME/.sis-private.err" \\
+    || refuse "could not fetch {spec}'s re-drafted weeks from the artifacts bucket: \\
 $(tr '\\n' ' ' < "$HOME/.sis-private.err" | tail -c 400)"
   (cd {spec} && jq -r '{digests}' private.json \\
       | sha256sum --check --strict --quiet) >"$HOME/.sis-private.err" 2>&1 \\
@@ -285,6 +294,51 @@ fi
 TRACE_KEY = "traces/eia.jsonl"
 TRACE_PATH = "runtime/sensor_traces/eia.jsonl"
 
+
+@dataclasses.dataclass(frozen=True)
+class SideTrace:
+    """A trace the capture fills beside EIA's own, kept in the bucket the same way.
+
+    No model reads one. ``trace`` and ``rules`` are its names in
+    ``sis.adapters_real``: a release without them does not capture it.
+    """
+
+    name: str
+    key: str
+    trace: str
+    rules: str
+
+    @property
+    def path(self) -> str:
+        return f"runtime/sensor_traces/{self.key.rsplit('/', 1)[-1]}"
+
+    @property
+    def modules(self) -> str:
+        return f"from sis.adapters_real import {self.trace}"
+
+    @property
+    def read_back(self) -> str:
+        return ("from sis import sensor_trace as t; "
+                f"from sis.adapters_real import {self.rules}, {self.trace}; "
+                f"ls = t.load({self.trace}); t.read_back(ls, {self.rules}); "
+                "h = [x for x in ls if x.get('kind') == 'capture'][-1]; "
+                "cs = list(h.get('counts', {}).values()); "
+                "r = sum(c.get('rejected', 0) for c in cs); "
+                "v = sum(c.get('vanished', 0) for c in cs); "
+                "m = len(h.get('missing', ())); "
+                "print(', '.join(x for x in (r and str(r) + ' refused', "
+                "v and str(v) + ' vanished', m and str(m) + ' missing') if x))")
+
+
+# The regional stocks (OMNI-328), and the monthly movements and balance (OMNI-329).
+STOCKS = SideTrace("stocks", "traces/eia_stocks.jsonl", "EIA_STOCKS_TRACE", "EIA_STOCK_RULES")
+SUPPLY = SideTrace("supply", "traces/eia_supply.jsonl", "EIA_SUPPLY_TRACE", "EIA_SUPPLY_RULES")
+SIDE_TRACES = (STOCKS, SUPPLY)
+
+# Whose scoreboard the landing page shows (scripts/export_site_data.py). Its
+# merged predictor is scored every week, whichever contract the run is for.
+SITE_CONTRACT = "ca_price_wholesale"
+
 # Reads the trace back through the door after a capture; inline, because the
 # box runs a release tag and this must not need a script newer than it.
 _READ_BACK = ("from sis import sensor_trace; from sis.adapters_real import EIA_RULES, EIA_TRACE; "
@@ -310,6 +364,68 @@ _SERIES_READ_BACK = (
     "print(len(lines))")
 
 
+def _side_trace_functions(side: SideTrace, run_id: str) -> str:
+    """The shell functions ``fetch_<name>`` and ``keep_<name>`` of one side trace."""
+    n = side.name
+    return f"""\
+  {n}_etag="" {n}_kept=0 {n}_before=0 {n}_err="$HOME/.sis-{n}.err"
+  {n}_failed() {{
+    local detail="" note="${{2:-}}"
+    [ -n "$note" ] || note="the bucket's copy is unchanged"
+    detail=$(tail -n 1 "${n}_err" 2>/dev/null | tail -c 300)
+    [ -n "$detail" ] && detail=": $detail"
+    echo "[scheduled] {n} trace: $1$detail; $note" | tee -a "$log"
+    if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
+      aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \
+          --subject "sis: the {n} trace was not kept" \
+          --message "Run {run_id}: $1$detail. $note. The loop's run goes on." >/dev/null 2>&1 \
+        || echo "[scheduled] {n} trace: the page could not be sent" | tee -a "$log"
+    fi
+  }}
+  fetch_{n}() {{
+    if ! poetry run python -c "{side.modules}" >/dev/null 2>&1; then return 0; fi
+    mkdir -p "$(dirname {side.path})"
+    if ! {n}_etag=$(aws s3api head-object --bucket "$ARTIFACTS_BUCKET" --key {side.key} \
+        --query ETag --output text 2>"${n}_err"); then
+      {n}_etag=""
+      if grep -qE "Not Found|404" "${n}_err"; then {n}_kept=1
+      else {n}_failed "could not read the bucket's copy"; fi
+    elif ! aws s3api get-object --bucket "$ARTIFACTS_BUCKET" --key {side.key} \
+        --if-match "${n}_etag" {side.path} >/dev/null 2>"${n}_err"; then
+      {n}_failed "could not fetch it"
+    else
+      {n}_kept=1 {n}_before=$(wc -l < {side.path})
+    fi
+  }}
+  keep_{n}() {{
+    local after issues
+    [ "${n}_kept" = 1 ] && [ "$capture_ran" = 1 ] || return 0
+    if [ ! -f {side.path} ]; then
+      : > "${n}_err"; {n}_failed "nothing was captured"; return 0
+    fi
+    after=$(wc -l < {side.path})
+    if [ "$after" -le "${n}_before" ]; then
+      : > "${n}_err"; {n}_failed "nothing was captured ($after lines kept)"; return 0
+    fi
+    if ! issues=$(poetry run python -c "{side.read_back}" 2>"${n}_err"); then
+      {n}_failed "it does not read back after the capture"; return 0
+    fi
+    if [ -n "${n}_etag" ]; then set -- --if-match "${n}_etag"
+    else set -- --if-none-match '*'; fi
+    if ! aws s3api put-object --bucket "$ARTIFACTS_BUCKET" --key {side.key} \
+        --body {side.path} "$@" >/dev/null 2>"${n}_err"; then
+      {n}_failed "could not write it back"; return 0
+    fi
+    echo "[scheduled] {n} trace: ${n}_before -> $after lines, written back to the bucket" \
+      | tee -a "$log"
+    if [ -n "$issues" ]; then
+      : > "${n}_err"
+      {n}_failed "capture reported $issues" "what it accepted was kept and written back"
+    fi
+  }}
+"""
+
+
 def trace_lines(run_id: str, contract: str) -> str:
     """Shell that captures EIA's week into the bucket's trace (OMNI-214). Never ends the run.
 
@@ -332,12 +448,29 @@ def trace_lines(run_id: str, contract: str) -> str:
     grew and the bucket still holds what was read, or created with
     ``--if-none-match`` on the first run. A series that cannot be fetched is
     never written back (this box's rows alone would replace the history), and
-    any failure pages and leaves the bucket's copy as it was.
+    any failure pages and leaves the bucket's copy as it was. The landing
+    page's own contract (:data:`SITE_CONTRACT`) is scored too when the run is
+    for another, or its scoreboard would stand still (OMNI-348). Nothing is
+    scored when an approved source's traces cannot be fetched (OMNI-391).
+
+    The traces the capture fills beside it (:data:`SIDE_TRACES`: OMNI-328,
+    OMNI-329) are kept in the same way, each seeded by the first run whose
+    release captures it. A failure there pages and touches nothing else.
     """
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
-    if not _CONTRACT.match(contract):
+    if not _CONTRACT.fullmatch(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
+    sides = "".join(_side_trace_functions(side, run_id) for side in SIDE_TRACES)
+    fetch_sides = "".join(f"  fetch_{side.name}\n" for side in SIDE_TRACES)
+    keep_sides = "".join(f"  keep_{side.name}\n" for side in SIDE_TRACES)
+    also = "" if contract == SITE_CONTRACT else f"""
+  if [ "$score" = 1 ] \\
+      && ! poetry run python scripts/score_capture.py --contract {SITE_CONTRACT} 2>&1 \\
+      | sed -u 's/^/[capture] /' | tee -a "$log"; then
+    echo "[scheduled] scored series: {SITE_CONTRACT} was not scored; the landing page's" \\
+      "scoreboard misses this week" | tee -a "$log"
+  fi"""
     return f"""if [ -n "${{ARTIFACTS_BUCKET:-}}" ]; then
   capture_failed() {{
     echo "[scheduled] sensor capture: $1; the bucket's trace is unchanged" | tee -a "$log"
@@ -367,7 +500,9 @@ seed it once from the canonical trace (docs/SENSOR_RUNBOOK.md)"
       return 0
     fi
     before=$(wc -l < {TRACE_PATH})
-    poetry run python scripts/capture_sensor.py --contract {contract} 2>&1 \\
+    capture_ran=1
+    [ "$score" = 1 ] || set -- --no-score
+    poetry run python scripts/capture_sensor.py --contract {contract} "$@" 2>&1 \\
       | sed -u 's/^/[capture] /' | tee -a "$log"
     code=${{PIPESTATUS[0]}}
     if ! poetry run python -c "{_READ_BACK}" >"$err" 2>&1; then
@@ -464,31 +599,115 @@ $(tr '\\n' ' ' < "$err" | tail -c 300)"
     echo "[scheduled] scored series: $series_before -> $after row(s), written back to the bucket" \\
       | tee -a "$log"
   }}
-  fetch_series
+  capture_ran=0
+{sides}{fetch_sides}  fetch_series
+  # An approved source's traces may hold a column the merged model reads
+  # (OMNI-377). One that cannot be fetched stops this run's scoring: a week
+  # scored without its column would be kept (OMNI-391). An empty prefix is no
+  # failure, and with no approved source there is nothing to fetch.
+  score=1
+  fetch_adopted() {{
+    local err="$HOME/.sis-adopted.err" prefix dir
+    [ -f {APPROVED_SOURCES} ] || return 0
+    [ "$(jq '.sources | length' {APPROVED_SOURCES} 2>/dev/null)" != 0 ] || return 0
+    for prefix in discovery/traces/discovered discovery/traces/text; do
+      dir="runtime/sensor_traces/${{prefix##*/}}"
+      mkdir -p "$dir"
+      if ! aws s3 sync "s3://$ARTIFACTS_BUCKET/$prefix/" "$dir/" \\
+          --only-show-errors >/dev/null 2>"$err"; then
+        score=0
+        series_failed "could not fetch $prefix/: \\
+$(tr '\\n' ' ' < "$err" | tail -c 300); nothing is scored this run, the next one catches up"
+        return 0
+      fi
+    done
+  }}
+  fetch_adopted
   # What the bucket's series held is earlier runs' rows (OMNI-251).
   poetry run python -m sis.artifact_sync mark {SERIES_PATH.rsplit("/", 1)[-1]} >/dev/null 2>&1 \\
     || echo "[scheduled] scored series: its fetched rows are not marked as earlier runs'" \\
       | tee -a "$log"
-  capture_trace
+  capture_trace{also}
   keep_series
-fi
+{keep_sides}fi
 """
 
 
 # Sensor discovery's state, kept in the bucket between ephemeral boxes
 # (OMNI-321): the worklist, the researched and read ledgers, the ranked
 # candidates and the discovered sources' traces. Local dir -> bucket prefix.
-DISCOVERY_DIRS = (("runtime/discovery", "discovery/state"),
+# The staged contract change (OMNI-349) comes first, so a write-back cut short
+# leaves a staged change the ledger lacks, which is only staged again.
+DISCOVERY_DIRS = (("runtime/contract_staging", "discovery/staging"),
+                  ("runtime/discovery", "discovery/state"),
                   ("runtime/sensor_traces/discovered", "discovery/traces/discovered"),
                   ("runtime/sensor_traces/text", "discovery/traces/text"))
-_DISCOVERY_MODULES = "import sis.research, sis.scout, sis.text_signals"
-# In order: text signals before the scout, which ranks their flags too.
+# NotYet marks a release whose adoption never replaces a change under review.
+_DISCOVERY_MODULES = ("import sis.research, sis.scout, sis.text_signals; "
+                      "from sis.adoption import NotYet")
+# On the box a column is only ever staged: a human promotes it.
+_ADOPT_MODE = "--policy-sensor-adoption human"
+# In order: text signals before the scout, which ranks their flags too; the
+# verdict on the last column before the next one is staged.
 DISCOVERY_STEPS = (("sis.discovery", "worklist", "worklist"),
                    ("sis.research", "run", "research"),
                    ("sis.text_signals", "run", "text"),
-                   ("sis.scout", "run", "scout"))
-# What discovery adds to after the loop's last sync: the log and the spend.
-_RESYNCED = ("loop.log", "episodic.jsonl", "episodic_state.json")
+                   ("sis.scout", "run", "scout"),
+                   ("sis.adoption", f"settle {_ADOPT_MODE}", "settle"),
+                   ("sis.adoption", f"stage {_ADOPT_MODE}", "stage"))
+# What discovery adds to after the loop's last sync: the log, the spend and its
+# own model calls.
+_RESYNCED = ("loop.log", "episodic.jsonl", "episodic_state.json", "llm_calls.jsonl")
+
+
+def staged_lines(run_id: str) -> tuple[str, str]:
+    """Shell before and after the loop for a staged sensor column (OMNI-367).
+
+    Before: the staged column, the adoption ledger and the held models from the
+    bucket, so that a cycle can judge the column or bring its model. The
+    sources' traces, which the column is checked against, came with the EIA
+    trace. After: what the loop decided, back to the private bucket however it
+    ended, since discovery runs only after a clean exit. Whatever cannot be
+    fetched leaves no column on the box, and then nothing is written back, or
+    an empty folder would replace the bucket's. A failed write-back pages.
+    """
+    pairs = [(local, prefix) for local, prefix in DISCOVERY_DIRS
+             if prefix in ("discovery/staging", "discovery/state")]
+    fetch = "".join(f"""  mkdir -p {local}
+  if ! aws s3 sync "s3://$ARTIFACTS_BUCKET/{prefix}/" {local}/ --only-show-errors \\
+      2>"$HOME/.sis-staged.err"; then
+    echo "[scheduled] staged column: could not fetch {prefix}/: \\
+$(tr '\\n' ' ' < "$HOME/.sis-staged.err" | tail -c 300); no column is judged this run" \\
+      | tee -a "$log"
+    staged_kept=0
+  fi
+""" for local, prefix in pairs)
+    keep = "".join(f"""  if ! aws s3 sync {local}/ "s3://$ARTIFACTS_BUCKET/{prefix}/" \\
+      {"--delete " if prefix == "discovery/staging" else ""}--only-show-errors \\
+      2>"$HOME/.sis-staged.err"; then
+    discovery_page "could not write {prefix}/ back after the loop: \\
+$(tr '\\n' ' ' < "$HOME/.sis-staged.err" | tail -c 300)"
+  fi
+""" for local, prefix in pairs)
+    before = f"""discovery_page() {{
+  echo "[scheduled] sensor discovery: $1" | tee -a "$log"
+  if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
+    aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \\
+        --subject "sis: sensor discovery could not keep its state" \\
+        --message "Run {run_id}: $1. The next box may repeat work or pay twice." \\
+        >/dev/null 2>&1 \\
+      || echo "[scheduled] sensor discovery: the page could not be sent" | tee -a "$log"
+  fi
+}}
+staged_kept=0
+if [ -n "${{ARTIFACTS_BUCKET:-}}" ]; then
+  staged_kept=1
+{fetch}  if [ "$staged_kept" = 0 ]; then rm -rf runtime/contract_staging; fi
+fi
+"""
+    return before, f"""if [ "$staged_kept" = 1 ]; then
+{keep}fi
+"""
 
 
 def discovery_lines(contract: str, run_id: str,
@@ -499,10 +718,12 @@ def discovery_lines(contract: str, run_id: str,
     (SIGTERM, Ctrl-C, the run's time limit) or HOLDING line since the run's
     start marker, so a box being taken down never starts paid research.
     Worklist, research, text signals and scout run in that order on the
-    contract (the scout ranks the text flags too), each one's failure a log
-    line, never the run's. Their state is fetched from the bucket first and
-    written back after, so a new box neither re-proposes a source nor pays
-    twice for a document. If the state cannot be fetched, nothing runs: this
+    contract (the scout ranks the text flags too), then the adoption step
+    settles the last sensor column and stages the next for a human's review
+    (OMNI-349); each one's failure is a log line, never the run's. Their
+    state is fetched from the bucket first and written back after, so a new
+    box neither re-proposes a source, pays twice for a document nor replaces
+    a change under review. If the state cannot be fetched, nothing runs: this
     box alone would start from empty. A failed write-back pages. The log and
     the spend state are synced to the run's folder again afterwards, since
     the loop's own last sync came before discovery. Spend comes out of the
@@ -513,9 +734,9 @@ def discovery_lines(contract: str, run_id: str,
     than a minute is skipped, so a slow server can't hold the run past its
     limit and cost it its exit marker.
     """
-    if not _CONTRACT.match(contract):
+    if not _CONTRACT.fullmatch(contract):
         raise ValueError(f"contract {contract!r} is not a contract name")
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
     fetch = "".join(f"""    mkdir -p {local}
     if ! aws s3 sync "s3://$ARTIFACTS_BUCKET/{prefix}/" {local}/ --only-show-errors \\
@@ -525,8 +746,11 @@ $(tr '\\n' ' ' < "$err" | tail -c 300); skipped" | tee -a "$log"
       return 0
     fi
 """ for local, prefix in DISCOVERY_DIRS)
-    keep = "".join(f"""  if ! aws s3 sync {local}/ "s3://$ARTIFACTS_BUCKET/{prefix}/" \\
-      --only-show-errors 2>"$err"; then
+    # discovery/staging is mirrored with --delete so a settled/dropped staged
+    # column is removed from S3 rather than resurrected on the next box (OMNI-378).
+    keep = "".join(f"""  mkdir -p {local}
+  if ! aws s3 sync {local}/ "s3://$ARTIFACTS_BUCKET/{prefix}/" \\
+      {"--delete " if prefix == "discovery/staging" else ""}--only-show-errors 2>"$err"; then
     discovery_page "could not write {prefix}/ back: $(tr '\\n' ' ' < "$err" | tail -c 300)"
   fi
 """ for local, prefix in DISCOVERY_DIRS)
@@ -547,17 +771,7 @@ $(tr '\\n' ' ' < "$err" | tail -c 300); skipped" | tee -a "$log"
 """ for module, command, tag in DISCOVERY_STEPS)
     unclean = "|".join(re.escape(m) for m in (_CRASHED, _INTERRUPTED, _HOLDING))
     resync = " ".join(_RESYNCED)
-    return f"""discovery_page() {{
-  echo "[scheduled] sensor discovery: $1" | tee -a "$log"
-  if [ -n "${{SIS_NOTIFY_SNS_TOPIC_ARN:-}}" ]; then
-    aws sns publish --topic-arn "$SIS_NOTIFY_SNS_TOPIC_ARN" \\
-        --subject "sis: sensor discovery could not keep its state" \\
-        --message "Run {run_id}: $1. The next box may repeat work or pay twice." \\
-        >/dev/null 2>&1 \\
-      || echo "[scheduled] sensor discovery: the page could not be sent" | tee -a "$log"
-  fi
-}}
-discover() {{
+    return f"""discover() {{
   local err="$HOME/.sis-discovery.err" dest f left status
   local until=$((SECONDS + {minutes * 60}))
   if [ -z "${{ARTIFACTS_BUCKET:-}}" ]; then
@@ -641,11 +855,15 @@ def runner_script(cfg: RunConfig) -> str:
         # The loop builds until a step passes every gate (its PR then holds
         # the run), the breaker trips or the max cycles run out.
         flags += " --loop-trigger repeat"
+    if cfg.parallel > 1:
+        flags += f" --loop-parallel-candidates {cfg.parallel}"
     start, end = start_marker(cfg.run_id), exit_marker(cfg.run_id)
     fetch = (private_fixture_lines(cfg.contract, end) + history_lines(end)
              + trace_lines(cfg.run_id, cfg.contract))
-    discovery = (discovery_lines(cfg.contract, cfg.run_id, cfg.discovery_minutes)
-                 if cfg.discovery else "")
+    staged, keep_staged = staged_lines(cfg.run_id) if cfg.discovery else ("", "")
+    discovery = keep_staged + (
+        discovery_lines(cfg.contract, cfg.run_id, cfg.discovery_minutes)
+        if cfg.discovery else "")
     return f"""#!/bin/bash
 # Written by scripts/aws_scheduled_run.py (OMNI-168) for run {cfg.run_id}. No secrets.
 set -o pipefail
@@ -677,14 +895,14 @@ if ! poetry run python scripts/check_connections.py --deep 2>&1 | sed -u 's/^/[c
   echo "[scheduled] check_connections failed; nothing was spent" | tee -a "$log"
   echo "{end} 1" | tee -a "$log"; exit 1
 fi
-poetry run python -u main.py {flags} 2>&1 | tee -i -a "$log"
+{staged}poetry run python -u main.py {flags} 2>&1 | tee -i -a "$log"
 code=$?
 {discovery}echo "{end} $code" | tee -a "$log"
 """
 
 
 def start_commands(cfg: RunConfig) -> list[str]:
-    """``AWS-RunShellScript`` lines (run as root) that start the loop in tmux.
+    """Shell lines (run as root) that start the loop in tmux.
 
     Refuses, with ``SIS_REFUSED``, if a loop or the tmux session already
     exists: two loops would not share the spend cap (M28).
@@ -696,6 +914,7 @@ def start_commands(cfg: RunConfig) -> list[str]:
         "echo 'SIS_REFUSED: a loop is already running'; pgrep -af 'main.py'; exit 3; fi",
         f"if sudo -iu ubuntu tmux has-session -t {TMUX_SESSION} 2>/dev/null; then "
         f"echo 'SIS_REFUSED: tmux session {TMUX_SESSION} exists'; exit 3; fi",
+        f"install -m 600 -o root -g root /dev/null {STARTED_MARK}",
         f"cat > {RUNNER_PATH} <<'SIS_RUNNER_EOF'\n{script}SIS_RUNNER_EOF",
         f"chown ubuntu:ubuntu {RUNNER_PATH} && chmod 700 {RUNNER_PATH}",
         f"sudo -iu ubuntu tmux new-session -d -s {TMUX_SESSION} 'bash -l {RUNNER_PATH}'",
@@ -712,7 +931,7 @@ def tail_commands(run_id: str) -> list[str]:
     A tail alone dropped the marker once a run's log passed it, and the
     driver waited out its limit and grace for a loop that had stopped (M35).
     """
-    if not _RUN_ID.match(run_id):
+    if not _RUN_ID.fullmatch(run_id):
         raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
     kinds = [exit_marker(run_id), _STOPPED, _HOLDING, _SYNCED, _CRASHED]
     keys = "|".join(kinds)
@@ -754,19 +973,61 @@ def interrupt_commands() -> list[str]:
     ]
 
 
-def bootstrap_commands() -> list[str]:
-    """Where a new box's first boot is: ``SIS_BOOT done``, ``failed`` or ``running``.
+def redraft_script(fixture: str, run_id: str) -> str:
+    """What ``ubuntu`` runs for the redraft step (OMNI-215): draft, upload, state.
 
-    ``cloud-init status`` covers user_data; the bootstrap's own last line is
-    what says the repo, poetry and the sandbox image are all there.
+    The files go to the bucket under the new index's digest, so nothing is
+    overwritten, and the last line printed is the statement to sign. Values
+    never reach the output: ``scripts/redraft_fixture.py`` prints none.
     """
+    return f"""#!/bin/bash
+# Written by scripts/aws_scheduled_run.py (OMNI-215) for run {run_id}. No secrets.
+set -o pipefail
+no() {{ echo "SIS_REDRAFT refused $1"; exit 1; }}
+cd ~/omnibase || no "no clone"
+work=$(mktemp -d) || no "no scratch directory"
+trap 'rm -rf "$work"' EXIT
+why() {{ tr '\n' ' ' < "$work/err" | tail -c 400; }}
+[ -n "${{ARTIFACTS_BUCKET:-}}" ] || no "ARTIFACTS_BUCKET is not set"
+git diff --quiet HEAD || no "the clone was changed"
+release=$(git describe --tags --exact-match 2>"$work/err") || no "not a release: $(why)"
+aws s3 cp "s3://$ARTIFACTS_BUCKET/{TRACE_KEY}" "$work/eia.jsonl" --only-show-errors \
+  2>"$work/err" || no "could not fetch the trace: $(why)"
+timeout 240 poetry run python scripts/redraft_fixture.py --fixture {fixture} \
+  --trace "$work/eia.jsonl" --out "$work/out" --run-id {run_id} --release "$release" \
+  >"$work/said" 2>"$work/err"
+code=$?
+said=$(grep '^SIS_REDRAFT ' "$work/said" | tail -n 1)
+[ -n "$said" ] || no "the draft ended with code $code: $(why)"
+case "$said" in
+  "SIS_REDRAFT drafted "*) ;;
+  *) echo "$said"; exit "$code" ;;
+esac
+aws s3 cp --recursive "$work/out/files/" \
+  "s3://$ARTIFACTS_BUCKET/{REDRAFTS}/{fixture}/${{said##* }}/" --only-show-errors \
+  2>"$work/err" || no "could not upload the draft: $(why)"
+echo "$said"
+echo "SIS_STATEMENT $(cat "$work/out/statement.json")"
+"""
+
+
+def redraft_commands(fixture: str, run_id: str) -> list[str]:
+    """Shell lines (run as root) of the redraft step. Refuses once a loop is there."""
+    if not _CONTRACT.fullmatch(fixture):
+        raise ValueError(f"fixture {fixture!r} is not a contract name")
+    if not _RUN_ID.fullmatch(run_id):
+        raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
     return [
-        "st=$(cloud-init status 2>/dev/null | sed -n 's/^status: //p')",
-        "if grep -q '^sis bootstrap complete' /var/log/sis-bootstrap.log 2>/dev/null; then "
-        "echo SIS_BOOT done; "
-        "elif [ \"$st\" = error ] || [ \"$st\" = done ] || [ \"$st\" = degraded ]; then "
-        "echo SIS_BOOT failed; tail -n 20 /var/log/sis-bootstrap.log 2>/dev/null; "
-        "else echo SIS_BOOT running; fi",
+        "set -eu",
+        f"if [ -e {STARTED_MARK} ] || [ -e {RUNNER_PATH} ] || "
+        "pgrep -f 'python.*main.py' >/dev/null; then "
+        "echo 'SIS_REDRAFT refused a loop was started on this box'; exit 3; fi",
+        # Root's own new file, which ubuntu may read and not change.
+        "script=$(mktemp /tmp/sis-redraft.XXXXXXXX)",
+        f"cat > \"$script\" <<'SIS_REDRAFT_EOF'\n{redraft_script(fixture, run_id)}"
+        "SIS_REDRAFT_EOF",
+        'chmod 644 "$script"',
+        'exec sudo -iu ubuntu bash -l "$script"',
     ]
 
 
@@ -777,21 +1038,25 @@ class Step(enum.Enum):
     START = "start"
     TAIL = "tail"
     INTERRUPT = "interrupt"
+    REDRAFT = "redraft"     # sent by the attest-fixture document, never by the driver
 
 
 # The steps ``box <step>`` knows. The box-step document (infra/aws/box_step.sh)
 # looks for this line in the box's copy of the script, which is a release's.
-BOX_STEPS = (Step.START, Step.TAIL, Step.INTERRUPT)
+BOX_STEPS = (Step.START, Step.TAIL, Step.INTERRUPT, Step.REDRAFT)
 
 
-def step_commands(step: Step, run_id: str = "", cfg: RunConfig | None = None) -> list[str]:
-    """The shell of one step, whoever runs it: the box itself, or the old way."""
-    if step is Step.BOOT:
-        return bootstrap_commands()
+def step_commands(step: Step, run_id: str = "", cfg: RunConfig | None = None,
+                  fixture: str = "") -> list[str]:
+    """The shell of one of :data:`BOX_STEPS`, for the box to run."""
+    if step not in BOX_STEPS:
+        raise ValueError(f"{step.value} is the document's own step (infra/aws/box_step.sh)")
     if step is Step.TAIL:
         return tail_commands(run_id)
     if step is Step.INTERRUPT:
         return interrupt_commands()
+    if step is Step.REDRAFT:
+        return redraft_commands(fixture, run_id)
     if cfg is None:
         raise ValueError("the start step needs the run's settings")
     return start_commands(cfg)
@@ -821,6 +1086,7 @@ def box_options(cfg: RunConfig) -> str:
         ("--reviewer-provider", cfg.reviewer_provider, None),
         ("--reviewer-model", cfg.reviewer_model, None),
         ("--trigger", cfg.trigger, "model-error"),
+        ("--parallel", cfg.parallel, 1),
         ("--discovery-minutes", cfg.discovery_minutes, DEFAULT_DISCOVERY_MINUTES)]
     given += [(flag, value) for flag, value, default in optional if value != default]
     flags = [f"{flag}={value}" for flag, value in given]
@@ -832,13 +1098,14 @@ def box_options(cfg: RunConfig) -> str:
     return options
 
 
-def run_step_here(step: Step, run_id: str, cfg: RunConfig | None = None) -> int:
+def run_step_here(step: Step, run_id: str, cfg: RunConfig | None = None,
+                  fixture: str = "") -> int:
     """On the box: run *step*'s shell, its output to SSM through ours.
 
     From a file, as SSM runs its own: as an argument, the start step's text
     would hold ``main.py`` and its ``pgrep`` would find itself.
     """
-    script = "\n".join(step_commands(step, run_id, cfg)) + "\n"
+    script = "\n".join(step_commands(step, run_id, cfg, fixture)) + "\n"
     with tempfile.TemporaryDirectory(prefix="sis-step-") as tmp:
         path = pathlib.Path(tmp) / "step.sh"
         path.write_text(script, encoding="utf-8")
@@ -934,7 +1201,7 @@ class Terminated(BaseException):
     """
 
 
-# While a step must not be cut short (tofu holding its state lock, the box
+# While a step must not be cut short (the launch document at work, the box
 # coming down), SIGTERM is noted here instead of raised.
 _deferring = 0
 _term_pending = False
@@ -954,8 +1221,7 @@ def _on_sigterm(signum: int, frame: object) -> None:
 def sigterm_deferred(*, then_raise: bool = True) -> Iterator[None]:
     """Hold off a SIGTERM until the block ends, then raise it (*then_raise*).
 
-    Around ``tofu``: raising inside :func:`subprocess.run` kills tofu mid-apply
-    and can leave its S3 state lock held for the ``tofu destroy`` that follows.
+    Around the launch: the box could appear after the tear-down had looked for it.
     Around the tear-down, with ``then_raise=False``: nothing is left to stop.
     A held SIGTERM is spent when the outermost block ends, raised or not, so a
     later block never raises a stale one; an error out of the block ends the
@@ -971,7 +1237,7 @@ def sigterm_deferred(*, then_raise: bool = True) -> Iterator[None]:
         if not _deferring:
             held, _term_pending = _term_pending, False
     if then_raise and held:
-        raise Terminated("SIGTERM (held until tofu finished)")
+        raise Terminated("SIGTERM (held until the step finished)")
 
 
 def trap_sigterm() -> None:
@@ -984,9 +1250,7 @@ class Box:
     """The run instance, through EC2 and SSM. *ec2* and *ssm* are boto3 clients."""
 
     def __init__(self, ec2: Any, ssm: Any, *, name: str = DEFAULT_NAME,
-                 sleep: Callable[[float], None] = time.sleep,
-                 documents: bool = False) -> None:
-        self.documents = documents   # through the box-step document (OMNI-249)
+                 sleep: Callable[[float], None] = time.sleep) -> None:
         self.ec2, self.ssm, self.name, self.sleep = ec2, ssm, name, sleep
         self._id: str | None = None
 
@@ -1072,28 +1336,20 @@ class Box:
     def step(self, step: Step, run_id: str = "", cfg: RunConfig | None = None,
              timeout_s: int = 300) -> tuple[str, str]:
         """Have the box do *step*; return (status, output) as :meth:`_send` does."""
-        if not self.documents:
-            return self.run(step_commands(step, run_id, cfg), timeout_s)
         parameters = {"Step": [step.value]}
         if run_id:
             parameters["RunId"] = [run_id]
         if cfg is not None:
             parameters["Options"] = [box_options(cfg)]
-        return self._send(step_document(self.name), parameters, timeout_s,
-                          DocumentVersion=DEFAULT_VERSION)
+        return self._send(parameters, timeout_s)
 
-    def run(self, commands: Sequence[str], timeout_s: int = 300) -> tuple[str, str]:
-        """The old way: run *commands* as root; return (status, output)."""
-        return self._send("AWS-RunShellScript", {
-            "commands": list(commands), "executionTimeout": [str(timeout_s)]}, timeout_s)
-
-    def _send(self, document: str, parameters: dict[str, list[str]],
-              timeout_s: int, **version: str) -> tuple[str, str]:
-        """Send it, wait for it; return (status, output): stdout, and stderr too
+    def _send(self, parameters: dict[str, list[str]], timeout_s: int) -> tuple[str, str]:
+        """Send the box-step document, wait for it; return (status, output): stdout, and stderr too
         when the command failed or stdout is empty, since it then says why."""
         sent = self.ssm.send_command(
-            InstanceIds=[self.instance_id], DocumentName=document, Parameters=parameters,
-            TimeoutSeconds=60, Comment="OMNI-168 scheduled run", **version)
+            InstanceIds=[self.instance_id], DocumentName=step_document(self.name),
+            DocumentVersion=DEFAULT_VERSION, Parameters=parameters,
+            TimeoutSeconds=60, Comment="OMNI-168 scheduled run")
         command_id = sent["Command"]["CommandId"]
         for _ in range(timeout_s // 2 + 30):
             self.sleep(2)
@@ -1115,6 +1371,7 @@ class Box:
 # The base stack's two documents (OMNI-249)
 # --------------------------------------------------------------------------
 
+_VARIABLES = pathlib.Path(__file__).resolve().parent.parent / "infra" / "aws" / "variables.tf"
 DEFAULT_VERSION = "$DEFAULT"   # SSM's own name for a document's default version
 
 
@@ -1126,13 +1383,69 @@ def step_document(name: str) -> str:
     return f"{name}-box-step"
 
 
+def attest_document(name: str) -> str:
+    return f"{name}-attest-fixture"
+
+
+ATTESTATIONS = pathlib.Path(__file__).resolve().parent.parent / "runtime" / "attestations"
+ATTEST_S = 420   # the attest step's timeoutSeconds (run_documents.tf)
+
+
+def ask_for_redraft(box: Box, fixture: str, run_id: str, directory: pathlib.Path,
+                    every_s: float = 5) -> str:
+    """Have *fixture* re-drafted on the box and signed; say in one line what came of it.
+
+    The attest-fixture document asks the box and signs (OMNI-215); an
+    attestation is written into *directory*. Never raises but for
+    :class:`Terminated`: the run is worth having without a re-draft. An
+    execution not seen to end is cancelled by nothing here: the document signs
+    only while no loop was started, so the start that follows ends its chance.
+    """
+    head = f"re-draft of {fixture}:"
+    try:
+        execution = str(box.ssm.start_automation_execution(
+            DocumentName=attest_document(box.name), DocumentVersion=DEFAULT_VERSION,
+            Parameters={"Fixture": [fixture], "RunId": [run_id]})["AutomationExecutionId"])
+        waited, failures = 0.0, 0
+        while waited < ATTEST_S + 60:
+            box.sleep(every_s)
+            waited += every_s
+            try:
+                now = box.ssm.get_automation_execution(
+                    AutomationExecutionId=execution)["AutomationExecution"]
+            except Exception:  # noqa: BLE001 - the box may still be drafting: ask again
+                failures += 1
+                if failures >= POLL_RETRIES:
+                    raise
+                continue
+            failures = 0
+            status = str(now["AutomationExecutionStatus"])
+            if status == "Success":
+                break
+            if status not in ("Pending", "InProgress", "Waiting"):
+                why = str(now.get("FailureMessage", ""))[-600:]
+                return f"{head} failed ({status}): {why}"
+        else:
+            return f"{head} did not finish in time"
+        outputs = now.get("Outputs") or {}
+        said = str((outputs.get("attest.Outcome") or ["no answer"])[0])
+        signed = str((outputs.get("attest.Attestation") or ["none"])[0])
+        if signed == "none":
+            return f"{head} {said}"
+        directory.mkdir(parents=True, exist_ok=True)
+        path = directory / f"{fixture}-{run_id}.json"
+        path.write_text(signed, encoding="utf-8")
+        return f"{head} {said}, signed; next: scripts/adopt_fixture.py --attestation {path}"
+    except Exception as exc:  # noqa: BLE001 - reported; the run goes on without it
+        return f"{head} failed: {type(exc).__name__}: {str(exc)[:600]}"
+
+
 def documents_ready(ssm: Any, name: str) -> bool:
-    """Whether the run can go through the documents.
+    """Whether both documents are there for this caller.
 
     No if either is missing (the base stack is older) or may not be seen (the
-    caller still has the old runner policy, which doesn't grant it). So swapping
-    the policy is what moves a run to the documents, and swapping it back undoes
-    that. Any other error is raised: it says nothing about either.
+    caller has another policy). Any other error is raised: it says nothing
+    about either.
     """
     for document in (launch_document(name), step_document(name)):
         try:
@@ -1146,145 +1459,14 @@ def documents_ready(ssm: Any, name: str) -> bool:
     return True
 
 
-def default_repo_ref(variables: pathlib.Path = BOX_STACK.parent / "variables.tf") -> str:
+def default_repo_ref(variables: pathlib.Path = _VARIABLES) -> str:
     """The release tag of ``infra/aws``'s ``repo_ref`` default."""
     block = variables.read_text(encoding="utf-8").partition('variable "repo_ref"')[2]
     block = block.partition("\n}\n")[0]   # never a later variable's default
     found = re.search(r'^  default\s*=\s*"([^"]+)"$', block, re.M)
-    if found is None or not _RELEASE_TAG.match(found.group(1)):
+    if found is None or not _RELEASE_TAG.fullmatch(found.group(1)):
         raise RuntimeError(f"{variables} has no release tag as repo_ref's default")
     return found.group(1)
-
-
-# --------------------------------------------------------------------------
-# OpenTofu (OMNI-169)
-# --------------------------------------------------------------------------
-
-def tofu_arch(machine: str | None = None) -> str:
-    m = (machine or platform.machine()).lower()
-    if m in ("x86_64", "amd64"):
-        return "amd64"
-    if m in ("aarch64", "arm64"):
-        return "arm64"
-    raise RuntimeError(f"no OpenTofu build pinned for {m}")
-
-
-def install_tofu(cache: pathlib.Path,
-                 fetch: Callable[[str], bytes] | None = None) -> pathlib.Path:
-    """The pinned ``tofu``, downloaded once and refused if its checksum differs."""
-    arch = tofu_arch()
-    target = cache / f"tofu-{TOFU_VERSION}-{arch}" / "tofu"
-    if target.exists():
-        return target
-    name = f"tofu_{TOFU_VERSION}_linux_{arch}.zip"
-    url = f"https://github.com/opentofu/opentofu/releases/download/v{TOFU_VERSION}/{name}"
-    data = (fetch or _fetch)(url)
-    digest = hashlib.sha256(data).hexdigest()
-    if digest != TOFU_SHA256[arch]:
-        raise RuntimeError(f"{name}: sha256 {digest} is not the pinned {TOFU_SHA256[arch]}")
-    target.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
-        zpath = pathlib.Path(tmp) / name
-        zpath.write_bytes(data)
-        with zipfile.ZipFile(zpath) as zf:
-            zf.extract("tofu", tmp)
-        extracted = pathlib.Path(tmp) / "tofu"
-        extracted.chmod(0o755)
-        extracted.replace(target)
-    return target
-
-
-def _fetch(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 - a fixed https URL
-        return bytes(resp.read())
-
-
-@dataclasses.dataclass(frozen=True)
-class BoxVars:
-    """What ``infra/aws/box`` is applied with; each value is checked first."""
-
-    run_id: str
-    region: str = DEFAULT_REGION
-    name_prefix: str = DEFAULT_NAME
-    repo_ref: str | None = None          # None: the stack's default release tag
-    allow_branch_ref: bool = False
-
-    def __post_init__(self) -> None:
-        if not _RUN_ID.match(self.run_id):
-            raise ValueError(f"run id {self.run_id!r} is not YYYYMMDDTHHMMSSZ")
-        if not re.match(r"^[a-z]{2}-[a-z]+-[0-9]$", self.region):
-            raise ValueError(f"region {self.region!r} is not an AWS region")
-        if not re.match(r"^[a-z][a-z0-9-]{0,40}$", self.name_prefix):
-            raise ValueError(f"name {self.name_prefix!r} is not a name prefix")
-        if self.repo_ref is not None:
-            if not _GIT_REF.match(self.repo_ref) or ".." in self.repo_ref:
-                raise ValueError(f"repo ref {self.repo_ref!r} is not a git ref")
-            if not _RELEASE_TAG.match(self.repo_ref) and not self.allow_branch_ref:
-                raise ValueError(f"repo ref {self.repo_ref!r} is not a release tag; "
-                                 "a branch needs --allow-branch-ref (OMNI-63)")
-
-    def args(self) -> list[str]:
-        out = [f"-var=region={self.region}", f"-var=name_prefix={self.name_prefix}",
-               f"-var=run_id={self.run_id}"]
-        if self.repo_ref is not None:
-            out.append(f"-var=repo_ref={self.repo_ref}")
-        if self.allow_branch_ref:
-            out.append("-var=allow_branch_ref=true")
-        return out
-
-
-def tofu_commands(vars_: BoxVars, bucket: str) -> dict[str, list[str]]:
-    """init, apply and destroy for ``infra/aws/box`` (argv tails, after the binary)."""
-    if not re.match(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", bucket):
-        raise ValueError(f"bucket {bucket!r} is not an S3 bucket name")
-    common = ["-input=false", "-no-color"]
-    return {
-        "init": ["init", *common, "-reconfigure", f"-backend-config=bucket={bucket}",
-                 f"-backend-config=key={STATE_KEY}", f"-backend-config=region={vars_.region}"],
-        "apply": ["apply", *common, "-auto-approve", *vars_.args()],
-        "destroy": ["destroy", *common, "-auto-approve", *vars_.args()],
-    }
-
-
-class Tofu:
-    """``tofu`` on the box stack. *run* is :func:`subprocess.run`'s shape."""
-
-    def __init__(self, binary: pathlib.Path, vars_: BoxVars, bucket: str, *,
-                 stack: pathlib.Path = BOX_STACK, data_dir: pathlib.Path | None = None,
-                 run: Callable[..., Any] = subprocess.run,
-                 say: Callable[[str], None] = print) -> None:
-        self.binary, self.stack, self.run_, self.say = binary, stack, run, say
-        self.commands = tofu_commands(vars_, bucket)
-        self.env = {**os.environ, "TF_IN_AUTOMATION": "1", "TF_INPUT": "0",
-                    "TF_DATA_DIR": str(data_dir or pathlib.Path(tempfile.mkdtemp(
-                        prefix="sis-box-tofu-")))}
-        self._initialised = False
-
-    def _do(self, step: str, timeout_s: int) -> None:
-        argv = [str(self.binary), f"-chdir={self.stack}", *self.commands[step]]
-        # Never kill tofu while it holds the state lock: SIGTERM is held off
-        # here, and tofu runs in its own session, so a signal sent to this
-        # process's group (timeout(1), a terminal) does not reach it either.
-        with sigterm_deferred():
-            done = self.run_(argv, env=self.env, capture_output=True, text=True,
-                             timeout=timeout_s, check=False, start_new_session=True)
-        tail = "\n".join((done.stdout + done.stderr).strip().splitlines()[-15:])
-        if done.returncode != 0:
-            raise RuntimeError(f"tofu {step} failed ({done.returncode}):\n{tail}")
-        self.say(f"[scheduled] tofu {step}: ok")
-
-    def init(self) -> None:
-        if not self._initialised:
-            self._do("init", 600)
-            self._initialised = True
-
-    def apply(self) -> None:
-        self.init()
-        self._do("apply", 1200)
-
-    def destroy(self) -> None:
-        self.init()
-        self._do("destroy", 1200)
 
 
 # --------------------------------------------------------------------------
@@ -1326,39 +1508,6 @@ def _refuse_beside_another(box: Box) -> None:
                       "using it, or an earlier run could not destroy it)")
 
 
-class EphemeralBox:
-    """OMNI-169: the run's own box, ``tofu apply``-ed for it and destroyed after."""
-
-    gone_word = "destroyed"
-
-    def __init__(self, tofu: Tofu) -> None:
-        self.tofu = tofu
-        self.applied = False
-
-    def check(self, box: Box) -> None:
-        _refuse_beside_another(box)
-
-    def bring_up(self, box: Box) -> None:
-        self.applied = True   # from here on, a failure is torn down: apply may half-succeed
-        self.tofu.apply()
-        box.wait_online(timeout_s=900)
-        box.wait_bootstrapped()
-
-    def tear_down(self, box: Box) -> bool:
-        if not self.applied:
-            return True
-        last: Exception | None = None
-        for _ in range(2):   # one retry: a destroy right after a failed apply can race
-            try:
-                self.tofu.destroy()
-                break
-            except Exception as exc:  # noqa: BLE001 - retried, then reported
-                last = exc
-        else:
-            raise RuntimeError(f"tofu destroy failed twice: {last}")
-        return box.gone()
-
-
 class LaunchedBox:
     """OMNI-249: the run's own box, built by the launch document, terminated after.
 
@@ -1375,9 +1524,9 @@ class LaunchedBox:
     SCRIPT_S = 300  # the launch step's timeoutSeconds (run_documents.tf)
 
     def __init__(self, run_id: str, repo_ref: str) -> None:
-        if not _RUN_ID.match(run_id):
+        if not _RUN_ID.fullmatch(run_id):
             raise ValueError(f"run id {run_id!r} is not YYYYMMDDTHHMMSSZ")
-        if not _RELEASE_TAG.match(repo_ref):
+        if not _RELEASE_TAG.fullmatch(repo_ref):
             raise Refused(f"repo ref {repo_ref!r} is not a release tag, and the launch "
                           "document builds a box from nothing else (OMNI-249); to run a "
                           "branch, build the box yourself (docs/AWS_RUN.md step 1)")
@@ -1391,10 +1540,10 @@ class LaunchedBox:
         _refuse_beside_another(box)
 
     def bring_up(self, box: Box) -> None:
-        self.launched = True   # from here on, a failure is torn down: it may have launched
         # A SIGTERM waits for the launch to end: taken in the middle, the box
         # could appear after the tear-down had looked for it.
         with sigterm_deferred():
+            self.launched = True   # from here on, a failure is torn down: it may have launched
             self._launch(box)
         box.wait_online(timeout_s=900)
         box.wait_bootstrapped()
@@ -1464,7 +1613,7 @@ class LaunchedBox:
             return True
         settled = self._settle(box)
         last: Exception | None = None
-        for _ in range(2):   # one retry, as for tofu destroy
+        for _ in range(2):   # one retry
             try:
                 ours = set(box.of_run(self.run_id))
                 if self._instance is not None:   # its tag may not show yet
@@ -1491,13 +1640,14 @@ class Outcome:
     lines: list[str] = dataclasses.field(default_factory=list)
     error: str | None = None
     gone_word: str = "stopped"
+    redraft: str | None = None   # what came of the re-draft, if one was asked for
 
 
 # Log polls that may fail in a row before the watch gives up (OMNI-266): an SSM
 # call can fail for a moment (throttling, a dropped connection) mid-run.
 POLL_RETRIES = 5
 # After SIGTERM: how long the loop gets to stop and sync its logs. Short, because
-# the box must still come down (an ephemeral box's tofu destroy takes a minute
+# the box must still come down (terminating an ephemeral box takes a minute
 # or two) before whatever sent SIGTERM loses patience and sends SIGKILL.
 TERM_GRACE_S = 60.0
 
@@ -1542,12 +1692,16 @@ def _wind_down(box: Box, cfg: RunConfig, out: Outcome, text: str, *, grace_s: fl
 def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float = 900,
              poll_s: float = 60, clock: Callable[[], float] = time.monotonic,
              say: Callable[[str], None] = print,
-             lifecycle: Lifecycle | None = None, term_grace_s: float = TERM_GRACE_S) -> Outcome:
+             lifecycle: Lifecycle | None = None, term_grace_s: float = TERM_GRACE_S,
+             redraft: str | None = None,
+             attestations: pathlib.Path = ATTESTATIONS) -> Outcome:
     """Bring the box up, run the loop, stop the loop, take the box down: always the last.
 
     A transient failure to read the log is retried (:data:`POLL_RETRIES`). On
     :class:`Terminated` (SIGTERM, see :func:`trap_sigterm`) a started loop is
     stopped and given *term_grace_s* to sync before the box is taken down.
+    *redraft* names a fixture to have re-drafted and signed before the loop
+    starts (:func:`ask_for_redraft`), whatever comes of it.
     """
     life = lifecycle or StoppedBox()
     out = Outcome(gone_word=life.gone_word)
@@ -1564,6 +1718,9 @@ def run_once(box: Box, cfg: RunConfig, *, limit_s: float = 3600, grace_s: float 
             say(f"[scheduled] bringing the box up for run {cfg.run_id}")
             life.bring_up(box)
             say(f"[scheduled] {box.instance_id} is up")
+            if redraft is not None:
+                out.redraft = ask_for_redraft(box, redraft, cfg.run_id, attestations)
+                say(f"[scheduled] {out.redraft}")
             status, stdout = box.step(Step.START, cfg.run_id, cfg)
             if "SIS_STARTED" not in stdout:
                 out.error = f"the loop did not start ({status}): {stdout.strip()[-500:]}"
@@ -1629,6 +1786,8 @@ def report(cfg: RunConfig, out: Outcome) -> str:
             f"loop synced to S3: {'yes' if out.state.synced else 'NO'}; "
             f"instance {out.gone_word}: "
             f"{'yes' if out.instance_stopped else 'NO, take it down by hand'}"]
+    if out.redraft:
+        head.append(out.redraft)
     if out.interrupted:
         head.append("the loop was interrupted (a hold or the time limit)")
     if out.abandoned:
@@ -1644,12 +1803,6 @@ def _clients(region: str) -> tuple[Any, Any]:
     import boto3
 
     return boto3.client("ec2", region_name=region), boto3.client("ssm", region_name=region)
-
-
-def _account(region: str) -> str:
-    import boto3
-
-    return str(boto3.client("sts", region_name=region).get_caller_identity()["Account"])
 
 
 def add_run_options(run: argparse.ArgumentParser) -> None:
@@ -1671,6 +1824,9 @@ def add_run_options(run: argparse.ArgumentParser) -> None:
                      help="what starts a cycle on the box: model-error (a merged model's "
                           "sustained error, OMNI-242) or repeat (build a contract that has "
                           "nothing merged yet)")
+    run.add_argument("--parallel", type=int, default=1,
+                     help="candidates one step proposes at the same time, 1 to 4 (OMNI-212); "
+                          "fewer when the budget or the held-out judgements left are short")
     run.add_argument("--discovery-minutes", type=int, default=DEFAULT_DISCOVERY_MINUTES,
                      help="with --discovery: its whole time after the loop (5 to 120)")
 
@@ -1683,7 +1839,8 @@ def run_config(args: argparse.Namespace, run_id: str) -> RunConfig:
                      proposer_model=args.proposer_model,
                      reviewer_provider=args.reviewer_provider,
                      reviewer_model=args.reviewer_model, discovery=args.discovery,
-                     discovery_minutes=args.discovery_minutes, trigger=args.trigger)
+                     discovery_minutes=args.discovery_minutes, trigger=args.trigger,
+                     parallel=args.parallel)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1697,22 +1854,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     run.add_argument("--limit-minutes", type=float, default=60,
                      help="the run's whole time; with --discovery it must cover the loop "
                           "and --discovery-minutes")
+    run.add_argument("--redraft", metavar="FIXTURE", default=None,
+                     help="ephemeral: before the loop starts, have the box re-draft this "
+                          "approved private fixture and sign it (OMNI-215)")
     run.add_argument("--dry-run", action="store_true",
                      help="print what would be sent to the box; call no AWS API")
     run.add_argument("--box", choices=("stopped", "ephemeral"), default="stopped",
-                     help="start and stop a human's stopped box (OMNI-168), or build one "
-                          "with tofu and destroy it after (OMNI-169)")
+                     help="start and stop a human's stopped box (OMNI-168), or have one "
+                          "launched and terminate it after (OMNI-169)")
     run.add_argument("--repo-ref", default=None,
                      help="ephemeral: the release tag the new box clones (default: the "
                           "stack's)")
-    run.add_argument("--allow-branch-ref", action="store_true",
-                     help="ephemeral: let --repo-ref name a branch (OMNI-63)")
-    run.add_argument("--bucket", default=None,
-                     help="ephemeral: the state bucket (default: the artifacts bucket, "
-                          "<name>-artifacts-<account>)")
-    run.add_argument("--tofu", type=pathlib.Path, default=None,
-                     help=f"ephemeral: a tofu binary (default: download {TOFU_VERSION}, "
-                          "checksum-verified)")
     sub.add_parser("status", help="the instance's state")
     on_box = sub.add_parser("box", help="on the box only, by the box-step document: one step")
     steps = on_box.add_subparsers(dest="step", required=True)
@@ -1721,10 +1873,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         one.add_argument("--run-id", required=True)
         if known is Step.START:
             add_run_options(one)
+        if known is Step.REDRAFT:
+            one.add_argument("--fixture", required=True)
     args = parser.parse_args(argv)
 
     if args.command == "box":
         asked = Step(args.step)
+        if asked is Step.REDRAFT:
+            return run_step_here(asked, args.run_id, None, args.fixture)
         return run_step_here(asked, args.run_id,
                              run_config(args, args.run_id) if asked is Step.START else None)
 
@@ -1733,39 +1889,47 @@ def main(argv: Sequence[str] | None = None) -> int:
         if cfg.discovery and args.limit_minutes < cfg.discovery_minutes + 30:
             parser.error(f"--limit-minutes {args.limit_minutes:g} leaves the loop less than 30 "
                          f"minutes before --discovery-minutes {cfg.discovery_minutes}")
-        box_vars = BoxVars(run_id=cfg.run_id, region=args.region, name_prefix=args.name,
-                           repo_ref=args.repo_ref, allow_branch_ref=args.allow_branch_ref)
-        if args.dry_run:
-            if args.box == "ephemeral":
-                bucket = args.bucket or f"{args.name}-artifacts-000000000000"
-                for step, tail in tofu_commands(box_vars, bucket).items():
-                    line = f"tofu -chdir={BOX_STACK} {' '.join(tail)}"
-                    print(f"# tofu {step}: {line.replace('000000000000', '<account>')}")
-            print(f"# through the documents (OMNI-249): {step_document(args.name)} "
-                  f"Step=start RunId={cfg.run_id} Options={box_options(cfg)}")
-            print("\n".join(start_commands(cfg)))
-            return 0
-        ec2, ssm = _clients(args.region)
-        documents = documents_ready(ssm, args.name)
-        print("[scheduled] driving the box through " + (
-            f"{launch_document(args.name)} and {step_document(args.name)}" if documents else
-            "AWS-RunShellScript: the run documents are missing, or these keys still have "
-            "the old runner policy (OMNI-249)"))
-        box = Box(ec2, ssm, name=args.name, documents=documents)
+        if args.redraft is not None and not _CONTRACT.fullmatch(args.redraft):
+            parser.error(f"--redraft {args.redraft!r} is not a fixture's name")
+        if args.redraft is not None and args.redraft not in ROTATABLE_FIXTURES:
+            hint = (f" (use --redraft {PRIVATE_SPEC[args.redraft]!r})"
+                    if args.redraft in PRIVATE_SPEC else "")
+            parser.error(
+                f"--redraft {args.redraft!r} is not a rotatable private fixture{hint}; "
+                f"known: {', '.join(ROTATABLE_FIXTURES)}")
+        if args.redraft is not None and args.box != "ephemeral":
+            parser.error("--redraft needs --box ephemeral: only a box that has never run a "
+                         "loop is signed for")
         life: Lifecycle = StoppedBox()
-        if args.box == "ephemeral" and documents:
+        if args.box == "ephemeral":
             try:
                 life = LaunchedBox(cfg.run_id, args.repo_ref or default_repo_ref())
             except Refused as exc:
                 print(f"[scheduled] refused: {exc}", file=sys.stderr)
                 return 3
-        elif args.box == "ephemeral":
-            bucket = args.bucket or f"{args.name}-artifacts-{_account(args.region)}"
-            binary = args.tofu or install_tofu(pathlib.Path.home() / ".cache" / "sis")
-            life = EphemeralBox(Tofu(binary, box_vars, bucket))
+        if args.dry_run:
+            if isinstance(life, LaunchedBox):
+                print(f"# launch document (OMNI-249): {launch_document(args.name)} "
+                      f"RepoRef={life.repo_ref} RunId={life.run_id}")
+            print(f"# through the documents (OMNI-249): {step_document(args.name)} "
+                  f"Step=start RunId={cfg.run_id} Options={box_options(cfg)}")
+            if args.redraft is not None:
+                print(f"# first (OMNI-215): {attest_document(args.name)} "
+                      f"Fixture={args.redraft} RunId={cfg.run_id}")
+            print("\n".join(start_commands(cfg)))
+            return 0
+        ec2, ssm = _clients(args.region)
+        names = f"{launch_document(args.name)} and {step_document(args.name)}"
+        if not documents_ready(ssm, args.name):
+            print(f"[scheduled] refused: these keys can't see {names}: apply the base stack, "
+                  "or attach the runner policy (OMNI-249)", file=sys.stderr)
+            return 3
+        print(f"[scheduled] driving the box through {names}")
+        box = Box(ec2, ssm, name=args.name)
         trap_sigterm()
         try:
-            out = run_once(box, cfg, limit_s=args.limit_minutes * 60, lifecycle=life)
+            out = run_once(box, cfg, limit_s=args.limit_minutes * 60, lifecycle=life,
+                           redraft=args.redraft)
         except Refused as exc:
             print(f"[scheduled] refused: {exc}", file=sys.stderr)
             return 3

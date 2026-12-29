@@ -27,9 +27,16 @@ recorded properly. So the format is decided here, before the first trace:
   the capture it names, known no later than that capture's fetch (exactly at
   it, unless reconstructed), with the block as long as its capture says. A
   line that fails either check fails the read: it does not vanish from it.
-  What this cannot catch is a forgery consistent with itself, a made-up
-  capture line with plausible values after it. The trace is staging, not the
-  exam: a human reviews it on its way into ``specs/`` (OMNI-35).
+- **Chained** (OMNI-192). A capture line carries the sha256 of its own value
+  lines and of the capture line before it, so a past line cannot be edited,
+  deleted or reordered without the read failing at the block where the chain
+  breaks. The first chained capture is the genesis: it is marked, and seals
+  every line written before chains existed. What this cannot catch is a
+  forgery consistent with itself: the last captures cut off, or everything
+  from some block on written again, hashes included. Only a signature or an
+  outside anchor of the last capture line could (OMNI-191). The trace is
+  staging, not the exam: a human reviews it on its way into ``specs/``
+  (OMNI-35).
 - **Never under ``specs/``.** Promotion into the exam is OMNI-35, through
   :mod:`sis.contract_author`. Nothing here writes there.
 
@@ -46,6 +53,8 @@ from __future__ import annotations
 
 import datetime
 import fcntl
+import hashlib
+import itertools
 import json
 import os
 import pathlib
@@ -145,6 +154,19 @@ def writable(path: pathlib.Path) -> pathlib.Path:
     return resolved
 
 
+def _encode(lines: Iterable[Mapping[str, Any]]) -> bytes:
+    """The lines as the file holds them, one JSON object each."""
+    return "".join(json.dumps(line, sort_keys=True, allow_nan=False) + "\n"
+                   for line in lines).encode("utf-8")
+
+
+def _object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """A JSON object whose keys are each there once: json keeps the last of two."""
+    if len(found := dict(pairs)) != len(pairs):
+        raise ValueError("a key is there twice")
+    return found
+
+
 def _decode(raw: bytes, where: pathlib.Path) -> list[dict[str, Any]]:
     try:
         text = raw.decode("utf-8")
@@ -156,9 +178,10 @@ def _decode(raw: bytes, where: pathlib.Path) -> list[dict[str, Any]]:
     lines: list[dict[str, Any]] = []
     for number, entry in enumerate(text.splitlines(), start=1):
         try:
-            line = json.loads(entry)
+            line = json.loads(entry, object_pairs_hook=_object)
         except ValueError:
-            raise TraceRefused(f"{where}: line {number} is not JSON") from None
+            raise TraceRefused(
+                f"{where}: line {number} is not JSON, or names a key twice") from None
         if not isinstance(line, dict) or line.get("kind") not in ("capture", "reading",
                                                                   "absent"):
             raise TraceRefused(f"{where}: line {number} is not a capture, reading or absence")
@@ -213,8 +236,7 @@ def append(path: pathlib.Path,
         writable(target)           # again, now that it is open
         new = compute(_decode(_read_all(fd), target))
         if new:
-            data = memoryview("".join(json.dumps(line, sort_keys=True, allow_nan=False) + "\n"
-                                      for line in new).encode("utf-8"))
+            data = memoryview(_encode(new))
             end = os.fstat(fd).st_size
             try:
                 while data:
@@ -291,17 +313,72 @@ def _check_blocks(lines: Sequence[Mapping[str, Any]]) -> None:
     block_is_whole()
 
 
+def _sha256(lines: Iterable[Mapping[str, Any]]) -> str:
+    try:
+        return hashlib.sha256(_encode(lines)).hexdigest()
+    except ValueError:             # NaN: json reads it, and no capture writes it
+        raise TraceRefused("a line of the trace holds a number that is not finite") from None
+
+
+def _link(prior: Sequence[Mapping[str, Any]], head: Mapping[str, Any],
+          values: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """The ``chain`` of the capture line *head*, adding *values* after *prior*. Pure (OMNI-192).
+
+    ``head`` seals the rest of its own line (where the values came from),
+    ``values`` the block's own lines and ``previous`` the capture line
+    before it, whose own chain seals its values in turn. The first chained
+    capture, the genesis, has no such line: its ``previous`` seals every line
+    before it, so history captured before chains existed is held too.
+    """
+    last = next((line for line in reversed(prior) if line["kind"] == "capture"), None)
+    genesis = last is None or "chain" not in last
+    return {"genesis": genesis, "values": _sha256(values),
+            "head": _sha256([{k: v for k, v in head.items() if k != "chain"}]),
+            "previous": _sha256(prior if genesis or last is None else [last])}
+
+
+def _check_chain(lines: Sequence[Mapping[str, Any]]) -> None:
+    """Every chained block is the one its hashes say, after the one they say (OMNI-192).
+
+    A trace from before chains has none and passes. Once a genesis is there,
+    every later capture must be chained to the one before it.
+    """
+    heads = [i for i, line in enumerate(lines) if line["kind"] == "capture"]
+    chained = False
+    for start, end in itertools.pairwise([*heads, len(lines)]):
+        head = lines[start]
+        if "chain" not in head:
+            if chained:
+                raise TraceRefused(f"capture {head.get('capture')!r} (line {start + 1}) is not "
+                                   "chained, and the one before it is")
+            continue
+        expected = _link(lines[:start], head, lines[start + 1:end])
+        chained = True
+        found = head["chain"] if isinstance(head["chain"], dict) else {}
+        if _sha256([found]) == _sha256([expected]):   # as text: 1 is not true
+            continue
+        what = ("its values are not the ones it was captured with"
+                if found.get("values") != expected["values"]
+                else "its capture line is not the one that was written"
+                if found.get("head") != expected["head"]
+                else "what comes before it is not what it was captured after")
+        raise TraceRefused(f"the trace's hash chain breaks at capture {head.get('capture')!r} "
+                           f"(line {start + 1}): {what}")
+
+
 def read_back(lines: Sequence[Mapping[str, Any]], rules: SourceRules) -> tuple[
         tuple[Reading, ...], tuple[Absent, ...]]:
     """A trace's readings and stated absences, each through the door again.
 
-    First the blocks are checked against their captures (:func:`_check_blocks`),
-    then every series goes through the door, readings and absences apart and in
-    batches the door accepts. Any refusal raises: the trace was written from
-    what the door accepted, so a refusal now means it was edited or cut short,
-    or the rules changed under it, and any of those needs a human.
+    First the blocks are checked against their captures (:func:`_check_blocks`)
+    and the hash chain (:func:`_check_chain`), then every series goes through
+    the door, readings and absences apart and in batches the door accepts. Any
+    refusal raises: the trace was written from what the door accepted, so a
+    refusal now means it was edited or cut short, or the rules changed under
+    it, and any of those needs a human.
     """
     _check_blocks(lines)
+    _check_chain(lines)
     by_series: dict[object, list[Mapping[str, Any]]] = defaultdict(list)
     for line in lines:
         if line["kind"] == "capture":
@@ -477,6 +554,7 @@ def capture_lines(
             "fetched_at": fetched_at.isoformat(), "provenance": dict(provenance),
             "counts": counts, "rejections": kept,
             "missing": sorted(set(rules.series) - set(counts))}
+    head["chain"] = _link(prior, head, values)
     return [head, *values]
 
 

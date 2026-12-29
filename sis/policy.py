@@ -61,6 +61,13 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     "sis/sandbox_worker.py",
     "sis/sandbox_worker_main.py",
     "sis/develop_platform.py",
+    # What those two judge with (OMNI-202, L74): the canary's verdict and its
+    # percentiles, and where the exam's files are. A judge is only as strong
+    # as the weakest module its verdict comes from.
+    "sis/canary.py",
+    "sis/metrics.py",
+    "sis/paths.py",
+    "sis/loadgen.py",         # the live traffic a Serve canary is judged on
     # The agent's own review of a finished feature (OMNI-131): a loop able to
     # edit its reviewer could approve itself, or drop the rules it applies.
     "sis/review.py",
@@ -92,6 +99,9 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # between a drafted exam and the exam the implementer is judged against,
     # so a loop able to edit it could approve its own contract.
     "sis/contract_author.py",
+    # Which signed re-draft of an approved fixture may enter specs/ without a
+    # human's review (OMNI-215): a loop able to edit it could write its own exam.
+    "sis/fixture_attestation.py",
     "sis/clock.py",           # event time: what a replayed gate believes "now" is
     # The Sensor port and the shape of a reading (OMNI-31): what the twin is
     # shown of the world. Real data is the evidence a promotion needs, so the
@@ -117,9 +127,16 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # that picks and stages it (OMNI-325).
     "sis/fixture_columns.py",
     "sis/adoption.py",
+    # The one way a candidate is judged on a staged column instead of specs/
+    # (OMNI-350): a loop able to edit it could stage an exam of its own.
+    "sis/staged_exam.py",
+    # When a cycle sits that staged exam, and which held model it brings (OMNI-367).
+    "sis/staged_cycle.py",
     # The training split's validation tail: what the proposer may not see,
     # and the screen before a holdout judgement (OMNI-325).
     "sis/pretest.py",
+    # What a candidate may remember of the exam, and which weeks count (OMNI-226).
+    "sis/memorised.py",
     # Which discovered data sources a human approved, and the check that a
     # source's licence still reads as approved (OMNI-323). A loop able to edit
     # it could approve its own inputs. The approved list itself is
@@ -132,6 +149,10 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # How a predictor is shown a replay and how its error is computed
     # (OMNI-36): a loop able to edit it could grade its own forecasts.
     "sis/prediction_error.py",
+    # Which actors of the world are modelled, their targets and their own
+    # thresholds (OMNI-356): they decide what LLM budget is spent on and when,
+    # so a loop able to edit them could start its own cycles, or stop them.
+    "sis/modelled_actors.py",
     "sis/cost.py",            # spend accounting that feeds the brakes
     # The brakes themselves (OMNI-87): which brake trips, how much a failed
     # cycle adds to the streak, whether an attempt fits the hard cap. A loop
@@ -139,9 +160,15 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # that holds the state (sis/roles.py) stays STRICT; the thresholds are
     # forbidden_ keys in config.yml, which only a human edits.
     "sis/brakes.py",
+    # How a parallel step divides its spend and when it stops judging
+    # (OMNI-353): a loop able to edit it could give itself more of both.
+    "sis/parallel.py",
     # The LLM boundary (OMNI-275, OMNI-278): fail-closed billing on lost calls,
     # API-key handling, outbound HTTP transport, and reviewer client wiring.
     "sis/llm.py",
+    # What is stripped from the record of every prompt and answer (OMNI-346):
+    # a loop able to edit it could write a credential into the uploaded log.
+    "sis/llm_log.py",
     # The door to the public landing page (OMNI-229): what of the engine's
     # records anyone on the web may read. A loop able to edit it could publish
     # its exam's numbers or a licensed value.
