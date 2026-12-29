@@ -140,6 +140,26 @@ def test_observing_twice_does_not_double_promote(handles, canary) -> None:  # ty
     assert again["promoted"] is False and again["reason"] == "already live"
 
 
+def test_the_loop_unwedges_a_stale_hold_on_an_already_live_pr(
+    handles, canary, tmp_path, monkeypatch,  # type: ignore[no-untyped-def]
+) -> None:
+    # OMNI-372 (H24): if a slot is re-held for a PR that is already live, the
+    # loop releases the hold without deadlocking and without duplicating events.
+    store = _durable(monkeypatch, tmp_path)
+    _mark_merged(handles, canary.id)
+    assert ray.get(handles["DevOps"].observe_merge.remote(canary.id))["promoted"] is True
+
+    # Simulate a stale hold re-attached to the already-live PR.
+    sm = handles["SelfModel"]
+    ray.get(sm.set_slot.remote("green", f"{canary.branch}@{canary.id}"))
+    ray.get(sm.set_pending_pr.remote(canary.id))
+
+    assert _consulted(handles), "loop stayed wedged on an already-live PR"
+    assert loop.pending_merge(_deployment(handles)) is None
+    assert loop.canary_in_flight(_deployment(handles)) is None
+    assert store.events() == []
+
+
 def test_the_merge_is_recorded_in_provenance(handles, canary) -> None:  # type: ignore[no-untyped-def]
     # spec → story → branch/PR → deploy → outcome must include the promotion,
     # or the graph stops at the canary and never says what became live.

@@ -231,10 +231,10 @@ def test_an_swe_that_dies_mid_step_is_charged_its_reservation(
 
 def test_a_live_ceo_settles_a_reservation_its_driver_left_behind(handles: dict[str, Any]) -> None:
     # A detached CEO outlives a driver killed mid-cycle; the next run reuses it.
-    ceo = CEO.remote(budget_usd=1.0)
-    ray.get(ceo.reserve.remote(0.5))                    # the killed driver's cycle
+    ceo = CEO.remote(budget_usd=1.0, slo_min_spend_usd=10.0)
+    assert ray.get(ceo.reserve.remote(0.5)) is True         # the killed driver's cycle
     assert ray.get(ceo.approve_budget.remote(0.6)) is False   # the reservation is spend
-    ray.get(ceo.reserve.remote(0.3))                    # the next run's cycle
+    assert ray.get(ceo.reserve.remote(0.3)) is True         # the next run's cycle
     state = ray.get(ceo.state_snapshot.remote())
     assert (state["spent_usd"], state["reserved_usd"]) == (pytest.approx(0.5), 0.3)
     assert state["consecutive_failures"] == 1
@@ -269,3 +269,62 @@ def test_a_ceo_that_could_not_read_its_state_saves_over_a_repaired_file(
     assert after["version"] < 57 and after["lineage"] != "before"
     assert store.save_state("ceo", after) is True
     assert store.load_state("ceo") == after
+
+
+# --- OMNI-373 (H25): settling an orphaned reservation on a live CEO ----------
+
+
+def test_settling_a_dead_reservation_that_trips_the_breaker_stops_the_next_cycle(
+    handles: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    store = _store(monkeypatch, tmp_path, saves=100)
+    ceo = CEO.remote(
+        budget_usd=10.0, breaker_threshold=3, max_cost_per_accepted_usd=100.0,
+        state={"spent_usd": 0.0, "consecutive_failures": 2, "accepted": 0, "tripped": False})
+    assert ray.get(ceo.reserve.remote(0.5)) is True  # orphaned by a killed driver
+    assert ray.get(ceo.breaker_open.remote()) is False
+
+    proposals = ray.get(handles["SWE"].__ray_call__.remote(_proposals_made))
+    alerts_before = len([e for e in ray.get(handles["Workspace"].events.remote())
+                         if e["event"] == "notify.sent"])
+    result = org.run_cycle({**handles, "CEO": ceo}, "speed it up", "make it fast",
+                           estimate_usd=0.2)
+
+    assert result["status"] == "circuit_breaker_open"
+    assert result["breaker_bug_id"]
+    assert ray.get(handles["SWE"].__ray_call__.remote(_proposals_made)) == proposals
+    state = ray.get(ceo.state_snapshot.remote())
+    assert state["tripped"] is True
+    assert (state["spent_usd"], state["reserved_usd"]) == (pytest.approx(0.5), 0.0)
+    assert state["consecutive_failures"] == 3
+    saved = store.load_state("ceo")
+    assert saved is not None and saved["tripped"] is True and saved["spent_usd"] == pytest.approx(0.5)
+    alerts_after = [e for e in ray.get(handles["Workspace"].events.remote())
+                    if e["event"] == "notify.sent"]
+    assert len(alerts_after) == alerts_before + 1
+    assert "circuit breaker open" in str(alerts_after[-1]["title"])
+
+
+def test_settling_a_dead_reservation_on_budget_denied_reports_settled_spend(
+    handles: dict[str, Any], monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
+) -> None:
+    store = _store(monkeypatch, tmp_path, saves=100)
+    ceo = CEO.remote(budget_usd=0.8, breaker_threshold=5, max_cost_per_accepted_usd=100.0,
+                     slo_min_spend_usd=10.0)
+    assert ray.get(ceo.reserve.remote(0.5)) is True  # orphaned by a killed driver
+
+    proposals = ray.get(handles["SWE"].__ray_call__.remote(_proposals_made))
+    result = org.run_cycle({**handles, "CEO": ceo}, "speed it up", "make it fast",
+                           estimate_usd=0.5)
+
+    assert result["status"] == "budget_denied"
+    assert ray.get(handles["SWE"].__ray_call__.remote(_proposals_made)) == proposals
+    state = ray.get(ceo.state_snapshot.remote())
+    assert (state["spent_usd"], state["reserved_usd"]) == (pytest.approx(0.5), 0.0)
+    assert state["consecutive_failures"] == 1
+    saved = store.load_state("ceo")
+    assert saved is not None and saved["spent_usd"] == pytest.approx(0.5)
+    assert ray.get(ceo.economics.remote())["spent_usd"] == pytest.approx(0.5)
+    alerts = [e for e in ray.get(handles["Workspace"].events.remote())
+              if e["event"] == "notify.sent" and "spend cap reached" in str(e["title"])]
+    assert alerts

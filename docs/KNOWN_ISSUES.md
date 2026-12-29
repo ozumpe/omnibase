@@ -163,6 +163,8 @@ None open.
 
 ## Resolved
 
+- [OMNI-373] **H25 — `CEO.reserve` on a surviving detached `CEO` did not stop when settling an orphaned reservation tripped the circuit breaker, letting a single-slot cycle spend LLM budget and open/merge a PR while suppressing the breaker alarm; `CEO.reserve` and `CEO.reserve_slots` now settle first and refuse when tripped or over budget, and `org.run_cycle` persists the settled state and fires `_breaker_alarm` before any spend**
+- [OMNI-372] **H24 — `DevOps.observe_merge`'s `"already live"` early return left `SelfModel`'s deploy slot held after `adopt_open_pr` saw a lagging PR list, deadlocking `loop.serve` and duplicating merge decisions; `"already live"` now releases only its own hold, `loop.serve` clears stale merged holds, and `org.decision_result` ignores repeat `"already live"` observations**
 - [OMNI-344] **H23 — the backtest gate passed its script to Python as one argument, which Linux caps at 128 KiB; `ca_price_wholesale_dist`'s (354 weeks, 32 seeds each) is 218 KB, so every candidate ended as a harness fault after its proposal was paid for; a harness script now goes in on standard input**
 - [OMNI-334] **H22 — the stochastic backtest sampled every episode with the run's same seeds, so a model drawing from its seed alone showed identical noise on every question and an exact model failed calibration on some runs; each episode now gets its own seeds (`backtest.episode_seeds`).**
 - [OMNI-335] **H21 — `scoring.calibration` now centers each central-interval check and its binomial band on `attainable_coverage(samples, level)` for finite discrete PIT rank grids (threaded from `backtest._stochastic_script` via `samples=len(seeds)`), and `check_stochastic` refuses both degenerate extremes (`attainable_coverage` 0 or 1)**
@@ -507,3 +509,5 @@ None open.
 [OMNI-369]: https://olafzumpe.atlassian.net/browse/OMNI-369
 [OMNI-370]: https://olafzumpe.atlassian.net/browse/OMNI-370
 [OMNI-371]: https://olafzumpe.atlassian.net/browse/OMNI-371
+[OMNI-372]: https://olafzumpe.atlassian.net/browse/OMNI-372
+[OMNI-373]: https://olafzumpe.atlassian.net/browse/OMNI-373

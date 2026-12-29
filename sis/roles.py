@@ -308,15 +308,20 @@ class CEO(Role):
                                      spent=self._spent, budget=self._budget))
         return True
 
-    def reserve(self, estimate_usd: float) -> None:
+    def reserve(self, estimate_usd: float) -> bool:
         """Reserve what an approved cycle may spend, before it spends anything
         (OMNI-157, H12). The driver persists the state with the reservation in
         it before the cycle goes on, so a restart that finds no outcome counts
         the reservation as spent rather than forgetting the cycle. One still
-        outstanding is a cycle that never reported: it is settled first."""
+        outstanding is a cycle that never reported: it is settled first. False
+        without reserving when the breaker is open (including from settling
+        that dead cycle) or when the estimate does not fit the cap (OMNI-373)."""
         self._settle_unknown_outcome()
+        if not self.approve_budget(estimate_usd):
+            return False
         self._held = {"cycle": float(estimate_usd)}
         self._version += 1
+        return True
 
     def reserve_slots(self, slots: Mapping[str, float]) -> bool:
         """Reserve every entry of *slots* for one step, or none of them (OMNI-351).
@@ -328,10 +333,8 @@ class CEO(Role):
         reported, or when the sum does not fit the cap.
         """
         total = math.fsum(slots.values())
-        if not self.approve_budget(total):
-            return False
         self._settle_unknown_outcome()
-        if self._tripped:
+        if not self.approve_budget(total):
             return False
         self._held = {name: float(usd) for name, usd in slots.items()}
         self._version += 1
@@ -1580,6 +1583,12 @@ class DevOps(Role):
         ray.get(self._sm.set_slot.remote("green", version, slot))
         ray.get(self._sm.set_pending_pr.remote(pr_id, slot))
 
+    def _release_if_held(self, slot: str, pr_id: str, version: str) -> None:
+        """Free *slot* only if it is currently held for *pr_id* or *version* (OMNI-372)."""
+        held = ray.get(self._sm.deployment.remote(slot))
+        if held["pending_pr"] == pr_id or held["slots"]["green"] == version:
+            self._hold(slot, None, None)
+
     def _merged_target_source(self, path: str) -> str:
         """*path* as merged on the base branch, ``""`` when nothing is."""
         return str(ray.get(self._ws.live_target_source.remote(path)))
@@ -1769,6 +1778,7 @@ class DevOps(Role):
             spec = self._contract_for_live_pr(pr_id)
             cloud = self._cloud_for(spec)
             if cloud.live_version() == version:
+                self._release_if_held(slot, pr_id, version)
                 return {"pr": pr_id, "version": version, "merged": True,
                         "promoted": False, "reason": "already live"}
             # What a human merged, not what was canaried, if the PR changed
@@ -1793,6 +1803,7 @@ class DevOps(Role):
                       file=sys.stderr, flush=True)
         else:
             if ray.get(self._ws.live_version.remote(slot)) == version:
+                self._release_if_held(slot, pr_id, version)
                 return {"pr": pr_id, "version": version, "merged": True,
                         "promoted": False, "reason": "already live",
                         **({"fallback": fallback} if fallback else {})}

@@ -13,6 +13,16 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-373 (H25): `CEO.reserve` and `CEO.reserve_slots` now settle an orphaned
+  reservation before checking the breaker and hard cap, and `CEO.reserve`
+  returns `bool` so a single-slot cycle on a surviving detached `CEO` halts,
+  persists the settled state, and files/pages the breaker alarm before any LLM
+  spend if settling the dead cycle tripped a brake.
+- OMNI-372 (H24): `DevOps.observe_merge` now frees its own deploy-slot hold on
+  its `"already live"` return path (without touching another PR's hold),
+  `loop.serve` clears stale holds on already-live PRs instead of deadlocking,
+  and `org.decision_result` ignores repeat `"already live"` observations so
+  lagging VCS PR listings never write duplicate merge rows.
 - OMNI-370 (L107): a failed model call no longer throws away the text flags already
   paid for. Each source's flags are written and its documents marked read before
   the next source, also when a call is lost or refused, or the run hits its time

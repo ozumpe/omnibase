@@ -287,12 +287,16 @@ def test_a_bug_that_cannot_be_filed_does_not_cost_the_cycle_its_verdict(
 
 def test_a_ceo_that_cannot_be_told_stops_the_loop(handles: dict[str, Any]) -> None:
     # The one error that is not turned into an outcome: without its brakes the
-    # loop must not go on.
-    real = handles["CEO"]
+    # loop must not go on. Uses a fresh CEO so its unsettled reservation does
+    # not leak into later tests on the module-scoped handles.
+    from sis.roles import CEO
+
+    fresh = CEO.remote(budget_usd=10.0, slo_min_spend_usd=10.0)
     deaf = SimpleNamespace(
-        pause_reason=real.pause_reason, breaker_open=real.breaker_open,
-        approve_budget=real.approve_budget, economics=real.economics,
-        state_snapshot=real.state_snapshot, record_neutral=real.record_neutral,
+        pause_reason=fresh.pause_reason, breaker_open=fresh.breaker_open,
+        approve_budget=fresh.approve_budget, reserve=fresh.reserve,
+        economics=fresh.economics, state_snapshot=fresh.state_snapshot,
+        record_neutral=fresh.record_neutral,
         report_outcome=_raises("the CEO actor died"))
     faked = {**handles, "CEO": deaf, "SWE": _swe(_raises("a 500"))}
     with pytest.raises(RuntimeError, match="the CEO actor died"):

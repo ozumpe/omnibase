@@ -948,16 +948,16 @@ def serve(
                 # cycle — rather than idling one whole interval after the release.
                 pending = pending_merge(deployment) if watch_merges else None
                 seen = ray.get(devops.observe_merge.remote(pending)) if pending else {}
-                if not (seen.get("promoted") or seen.get("released")):
+                if not (seen.get("promoted") or seen.get("released") or seen.get("merged")):
                     held_by = held_by or canary_in_flight(deployment)
                     continue
-                # A merge promotes; a close without merging releases (OMNI-57).
-                # Either way a human has decided, so the PR is no longer
+                # A merge promotes; a close without merging releases (OMNI-57);
+                # an already-live merge releases a stale hold without duplicating
+                # the episodic decision (OMNI-372). Either way the PR is no longer
                 # remembered for the next start (OMNI-126). Printed and logged,
-                # so a run's loop.log and episodic log say what the human
-                # decided (OMNI-57, OMNI-185).
+                # so a run's loop.log and episodic log say what happened (OMNI-185).
                 print(f"[sis] PR {pending} was merged: promoted; cycles build on it"
-                      if seen["promoted"] else
+                      if seen.get("promoted") else
                       f"[sis] PR {pending} was {seen.get('reason')}: hold released",
                       flush=True)
                 store = episodic.get_episodic_store()
