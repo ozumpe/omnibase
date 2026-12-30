@@ -150,11 +150,47 @@ def fuel_scenario_states() -> Any:
     scenario is a refutation input: it can find a law broken, never prove a
     forecast right (D4).
     """
+    return _fuel_states()
+
+
+def fuel_scenario_stock_states() -> Any:
+    """:func:`fuel_scenario_states` for a twin of the West Coast's stocks (OMNI-360).
+
+    The moment is when some week's stocks first became known, so the state
+    always holds the series such a twin forecasts.
+    """
+    return _fuel_states(_scenarios().STOCKS)
+
+
+def fuel_scenario_outside_california_states() -> Any:
+    """:func:`fuel_scenario_states` with a price outside California too (OMNI-364).
+
+    The generator has no such series, and a new one there would change what the
+    other contracts are shown. So each California record is repeated for it, 15%
+    cheaper: enough to find a law broken, which is all a scenario may do.
+    """
+    outside, california = "PET.EMM_EPMR_PTE_R5XCA_DPG.W", _scenarios().CALIFORNIA
+
+    def repeated(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [*records, *({**r, "series": outside,
+                             **({"value": round(0.85 * r["value"], 3)} if "value" in r else {})}
+                            for r in records if r["series"] == california)]
+
+    def add(args: tuple[Any, ...]) -> tuple[Any, ...]:
+        state = args[0]
+        return ({**state, "readings": repeated(state["readings"]),
+                 "absent": repeated(state["absent"])},)
+
+    return _fuel_states().map(add)
+
+
+def _fuel_states(series: str | None = None) -> Any:
     gen = _scenarios()
 
     def state(kind: str, seed: int, events: list[str], pick: int) -> tuple[Any, ...]:
         scenario = gen.generate(kind, seed=seed, data_events=events)
-        moments = gen.decision_times(scenario)
+        moments = gen.decision_times(scenario) if series is None \
+            else gen.decision_times(scenario, series)
         return (gen.state_at(scenario, moments[pick % len(moments)]),)
 
     return st.builds(

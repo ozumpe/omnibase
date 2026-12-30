@@ -22,8 +22,12 @@ its first stochastic contract, `ca_price_wholesale_dist` (OMNI-316).
   contract, `ca_price_wholesale_dist` (OMNI-316), forecasts California's price
   as a distribution; no candidate has passed it on the real held-out weeks
   yet. Sensor discovery has begun: `python -m sis.discovery worklist` lists
-  the weeks no known input explains (OMNI-322). E3–E5 and
-  Phase G are not built.
+  the weeks no known input explains (OMNI-322).
+- **Phase D has begun:** E4 is built, and two more actors are declared: West
+  Coast gasoline stocks four weeks ahead (`specs/wc_gasoline_stocks/`, OMNI-360)
+  and the pump price outside California (`specs/wc_price_ex_ca/`, OMNI-364).
+  Each runs once a human promotes its held-out weeks. E3, E5 and Phase G are not
+  built.
 
 Read [`CLASS2_CONTRACT.md`](CLASS2_CONTRACT.md) first: this is its
 continuation. [`SERVE_CANARY.md`](SERVE_CANARY.md) is the online half of the

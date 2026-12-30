@@ -80,6 +80,8 @@ PROBLEMS: Mapping[str, str] = {
     "ca_price_wholesale": "California gas price, next week",
     "ca_price_wholesale_dist": "California gas price, with its uncertainty",
     "ca_price_persistence": "California gas price, next week",
+    "wc_gasoline_stocks": "West Coast gasoline stocks, four weeks ahead",
+    "wc_price_ex_ca": "West Coast gas price outside California, next week",
     "sort": "Practice: make a sort faster",
     "sum_of_divisors": "Practice: make a number routine faster",
     "roman": "Practice: write a Roman numeral converter",
@@ -858,6 +860,7 @@ class Feed:
 
 _WEEKLY_REPORT = "Weekly Petroleum Status Report"
 _WEST_COAST_GASOLINE = "PET.WGTSTP51.W"          # in both traces; the exams read EIA's own
+_OUTSIDE_CALIFORNIA = "PET.EMM_EPMR_PTE_R5XCA_DPG.W"   # on the map too; counted once, here
 _BALANCE_NAMES: Mapping[str, str] = {
     "field_production": "Field production", "imports": "Imports", "biofuels": "Biofuel plants",
     "refinery_output": "Refinery output", "refinery_input": "Refinery input",
@@ -877,6 +880,7 @@ FEEDS: tuple[Feed, ...] = (
     Feed("retail", "Gasoline at the pump", "Gasoline and Diesel Fuel Update", "weekly", EXAMS, {
         "PET.EMM_EPMRR_PTE_NUS_DPG.W": ("United States", "national"),
         "PET.EMM_EPMRR_PTE_SCA_DPG.W": ("California", "state"),
+        _OUTSIDE_CALIFORNIA: ("West Coast except California", "subregion"),
         "PET.EMM_EPMRR_PTE_Y05LA_DPG.W": ("Los Angeles", "city"),
         "PET.EMM_EPMRR_PTE_Y05SF_DPG.W": ("San Francisco", "city")}),
     Feed("spot", "Wholesale gasoline, spot", "Spot Prices", "daily", EXAMS, {
@@ -894,7 +898,7 @@ FEEDS: tuple[Feed, ...] = (
         **{series: (_BALANCE_NAMES[item.key], "national") for series, item in BALANCE.items()}}),
     Feed("map", "Prices on the map", "Gasoline and Diesel Fuel Update", "weekly", PAGE, {
         series: (MAP_AREAS[code].name, MAP_AREAS[code].kind)
-        for series, code in MAP_SERIES.items()}),
+        for series, code in MAP_SERIES.items() if series != _OUTSIDE_CALIFORNIA}),
 )
 # Every series a trace keeps, as its adapter declares it.
 KEPT_SERIES: Mapping[str, EIASeries] = {**EIA_SUPPLY_SERIES, **EIA_STOCK_SERIES, **EIA_SERIES}

@@ -125,10 +125,11 @@ def test_a_feed_carries_its_lag_and_its_rules() -> None:
 
 def test_levels_count_every_series_once() -> None:
     levels = {level["name"]: (level["kept"], level["page"]) for level in _view()["levels"]}
-    assert levels == {"Nation": (13, 1), "Region": (28, 5), "Subregion": (3, 4),
+    assert levels == {"Nation": (13, 1), "Region": (28, 5), "Subregion": (4, 3),
                       "State": (1, 9), "City or hub": (4, 10)}
     assert sum(kept for kept, _ in levels.values()) == len(KEPT_SERIES)
-    assert sum(page for _, page in levels.values()) == len(MAP_SERIES)
+    # One of the map's series is kept in the exams' trace too, and counts there (OMNI-364).
+    assert sum(page for _, page in levels.values()) == len(set(MAP_SERIES) - set(KEPT_SERIES))
 
 
 def test_a_series_two_traces_hold_counts_from_the_exams_trace() -> None:

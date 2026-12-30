@@ -18,7 +18,7 @@ pytest.importorskip("ray")
 from sis import loop, roles  # noqa: E402
 from sis.adapters_real import RealCloud  # noqa: E402
 from sis.contract import REGISTERED_CONTRACTS  # noqa: E402
-from sis.modelled_actors import ModelledActor  # noqa: E402
+from sis.modelled_actors import MODELLED_ACTORS, ModelledActor  # noqa: E402
 from sis.self_model import SelfModel, deployment_lines  # noqa: E402
 from sis.workspace import Workspace  # noqa: E402
 
@@ -246,5 +246,7 @@ def test_admin_status_reads_the_remembered_prs_when_no_loop_runs(tmp_path: Any) 
         "status": "verified_awaiting_human_merge", "pr_id": "11",
         "contract": "ca_price_wholesale", "canary": {"version": "feature/x@11"}}, repo="o/r")
     lines = admin.saved_deployment_lines(store)
-    assert len(lines) == 1
     assert lines[0].startswith("ca_price: ca_price_wholesale") and "PR 11 waits" in lines[0]
+    # One line per declared actor (OMNI-360 declared a second); only California's has a PR.
+    assert [line.split(":")[0] for line in lines] == [a.name for a in MODELLED_ACTORS]
+    assert all("no PR waiting" in line for line in lines[1:])

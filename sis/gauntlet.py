@@ -1124,7 +1124,8 @@ def _gate_pretest(ctx: _GateContext) -> Result | None:
         shown = pretest.screened_series(spec)
         if shown is None:
             return None
-        tail = pretest.episodes(spec.training, series=shown, ask_after=spec.ask_after)
+        tail = pretest.episodes(spec.training, series=shown, ask_after=spec.ask_after,
+                                 horizon_weeks=spec.horizon_weeks)
     except ValueError as exc:
         return _harness(f"harness: the pretest gate cannot read the training split — {exc}")
     # Like the held-out episodes, the tail is written on the host and copied
@@ -1147,11 +1148,12 @@ def _gate_pretest(ctx: _GateContext) -> Result | None:
         # above zero refuses it.
         margin = _PRETEST_TIE if ctx.incumbent_code is None else 0.0
         # The means decide: eight weeks are too few for an interval to confirm
-        # anything, or for a share of them to be a tail (OMNI-216).
+        # anything, or for a share of them to be a tail (OMNI-216). With no
+        # interval there is nothing the contract's horizon would widen (OMNI-360).
         easy = (None if spec.skill.tail is None
                 else dataclasses.replace(spec.skill.tail, share=1.0))
         screen = dataclasses.replace(spec, backtests=tuple(backtests), training=None,
-                                     shocks=None,
+                                     shocks=None, horizon_weeks=1,
                                      skill=dataclasses.replace(spec.skill, margin=margin,
                                                                confidence=None, tail=easy))
         result = _gate_backtest(dataclasses.replace(ctx, contract=screen), judged=False)
@@ -1277,13 +1279,15 @@ def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
                     if stochastic or interval else None)
     seen: dict[str, Any] = {"seed": ctx.seed} if stochastic else {}
     weighting = getattr(spec, "shocks", None) if stochastic and judged else None
+    # How many weeks ahead it forecasts (OMNI-360): neighbouring questions then overlap.
+    horizon = spec.horizon_weeks if isinstance(spec, FeatureContract) else 1
     shocks: dict[str, Any] | None = None
     training = getattr(spec, "training", None)
     if weighting is not None:
         try:
             if training is None:
                 raise ValueError("it declares none")
-            threshold = scoring.shock_threshold(target_changes(training),
+            threshold = scoring.shock_threshold(target_changes(training, horizon),
                                                 weighting.quantile)
         except ValueError as exc:
             return _harness(f"harness: the contract's shock threshold cannot be fitted on "
@@ -1308,6 +1312,7 @@ def _gate_backtest(ctx: _GateContext, *, judged: bool = True) -> Result | None:
                       "min_questions": spec.calibration.min_questions}
                      if stochastic and judged else None),
         shocks=shocks,
+        horizon=horizon,
     )
     result = _run_harness(ctx, ["-c", script], worker,
                           timeout=_timeout_seconds() * (2 if incumbent is not None else 1))

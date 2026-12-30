@@ -83,10 +83,14 @@ Ask = Callable[[Sequence[Question]], list[Any]]
 
 def forecaster(name: str | None = None) -> FeatureContract:
     """The forecasting contract *name*, else ``contracts.default`` if it forecasts, else
-    the first one."""
-    from sis import error_series
+    the first one. The viewer draws California's price, so only its contracts."""
+    from sis import error_series, modelled_actors
 
-    held = error_series.forecasters()
+    every = error_series.forecasters()
+    held = tuple(c for c in every
+                 if modelled_actors.of_contract(c.name).target == CALIFORNIA)
+    if name is not None and name in {c.name for c in every} - {c.name for c in held}:
+        raise ValueError(f"the viewer draws California's price, which {name} does not forecast")
     wanted = name if name is not None else str(config.get("contracts.default") or "")
     found = next((c for c in held if c.name == wanted), None)
     if found is None and name is not None:

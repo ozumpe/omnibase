@@ -89,7 +89,8 @@ _PER_REQUEST = 12       # ALFRED draws at most 12 lines in one graph, so 12 per 
 # events (OMNI-227); without it a rebuild that shows it is refused (OMNI-248).
 STOCKS = ("PET.WGTSTP51.W", "PET.W_NA_YUP_R50_PER.W")
 RETAIL = ("PET.EMM_EPMRR_PTE_SCA_DPG.W", "PET.EMM_EPMRR_PTE_Y05LA_DPG.W",
-          "PET.EMM_EPMRR_PTE_Y05SF_DPG.W", "PET.EMM_EPMRR_PTE_NUS_DPG.W")
+          "PET.EMM_EPMRR_PTE_Y05SF_DPG.W", "PET.EMM_EPMRR_PTE_NUS_DPG.W",
+          "PET.EMM_EPMR_PTE_R5XCA_DPG.W")
 SPOT = ("PET.EER_EPMRR_PF4_Y05LA_DPG.D",)
 
 _WPSR_ROW = re.compile(

@@ -280,13 +280,15 @@ class ShockWeighting:
             raise ValueError(f"shock quantile must be in [0.5, 1), got {self.quantile!r}")
 
 
-def target_changes(training: TrainingSplit) -> list[float]:
-    """The training split's absolute week-on-week moves of its target series. Pure.
+def target_changes(training: TrainingSplit, horizon: int = 1) -> list[float]:
+    """The training split's absolute moves of its target series over *horizon* periods. Pure.
 
     What a shock threshold is fitted on: the training split only, so no held-out
     answer can move it (OMNI-320). Records are deduplicated by event time
     (latest ``known_at`` wins), ordered by event time, and non-finite values or
     multi-period gaps (more than 1.5x the series's typical step) are skipped.
+    With a *horizon* above 1 (OMNI-360) a move is from one period to the
+    *horizon*-th after it, half a step of slack like the one-period rule.
     """
     by_time: dict[datetime, tuple[datetime | None, float]] = {}
     for r in training.state["readings"]:
@@ -312,9 +314,9 @@ def target_changes(training: TrainingSplit) -> list[float]:
         return []
     gaps = [t2 - t1 for (t1, _), (t2, _) in zip(points, points[1:], strict=False)]
     typical = sorted(gaps)[(len(gaps) - 1) // 2]
-    max_gap = typical * 1.5
+    max_gap = typical * (horizon + 0.5)
     changes: list[float] = []
-    for (t1, a), (t2, b) in zip(points, points[1:], strict=False):
+    for (t1, a), (t2, b) in zip(points, points[horizon:], strict=False):
         if t2 - t1 > max_gap:
             continue
         diff = abs(b - a)
@@ -408,6 +410,28 @@ def private_backtests(
             fixture_sha256=episode["fixture_sha256"],
             expect_sha256=episode["expect_sha256"]))
     return tuple(out)
+
+
+def public_backtests(
+    directory: str, *, compare: str = DEFAULT_COMPARATOR, tolerance: float = DEFAULT_TOLERANCE,
+) -> tuple[Backtest, ...]:
+    """The held-out backtests committed under ``<directory>/backtests``, in week order.
+
+    For a fixture that shows public data only (OMNI-360): its episodes are in
+    git, so no index lists them. *directory* is relative to the repository
+    root. () when nothing is promoted yet; an episode with no recorded answer,
+    or an answer with no question, is refused.
+    """
+    root = PROJECT_ROOT / directory / "backtests"
+    asked = {p.name.removesuffix("_fixture.json") for p in root.glob("*_fixture.json")}
+    answered = {p.name.removesuffix("_expect.json") for p in root.glob("*_expect.json")}
+    if asked != answered:
+        raise ValueError(f"{directory}: {', '.join(sorted(asked ^ answered)[:3])} has a question "
+                         "without its answer, or the reverse")
+    base = f"{Path(directory).as_posix()}/backtests"
+    return tuple(Backtest(name=name, fixture=f"{base}/{name}_fixture.json",
+                          expect=f"{base}/{name}_expect.json", split=Split.HOLDOUT,
+                          compare=compare, tolerance=tolerance) for name in sorted(asked))
 
 
 @dataclass(frozen=True)
@@ -663,6 +687,7 @@ def build_script(
     scoring_path: str | None = None,
     calibration: Mapping[str, Any] | None = None,
     shocks: Mapping[str, Any] | None = None,
+    horizon: int = 1,
 ) -> str:
     """Build the backtest script, which the gate runs in its harness process.
 
@@ -713,7 +738,12 @@ def build_script(
     (``levels``, ``z``, ``min_questions``, a :class:`sis.scoring.CalibrationCheck`
     as plain values) and *shocks* (``context``, ``weight``, ``threshold``,
     OMNI-320) are used only then.
+
+    *horizon* is the contract's, in weeks (OMNI-360): above 1 the interval and
+    the calibration band allow for questions that overlap, and the held-out
+    episodes of *plan* are in time order. At 1 the script's text is as before.
     """
+    overlap = f", horizon={horizon}" if horizon > 1 else ""
     if seeds is not None:
         if scoring_path is None:
             raise ValueError("a stochastic backtest scores with sis.scoring; "
@@ -723,7 +753,7 @@ def build_script(
             scoring_path=scoring_path, oracle_path=oracle_path, entry=entry, plan=plan,
             nonce=nonce, skill=skill, incumbent=incumbent, seeds=list(seeds),
             calibration=dict(calibration) if calibration is not None else None,
-            shocks=dict(shocks) if shocks is not None else None)
+            shocks=dict(shocks) if shocks is not None else None, horizon=horizon)
     if skill is not None and skill.confidence is not None and scoring_path is None:
         raise ValueError("a skill check with an interval scores with sis.scoring; "
                          "give scoring_path, its copy in the exam")
@@ -963,7 +993,7 @@ def build_script(
         elif scored:
             stats = _load({scoring_path!r}, "_sis_scoring")
             versus = stats.paired_comparison(cand_errors, base_errors, margin=skill["margin"],
-                                             confidence=skill["confidence"])
+                                             confidence=skill["confidence"]{overlap})
             if versus.verdict is stats.ComparisonVerdict.UNMEASURABLE:
                 print("NOBASELINE", skill["baseline"],
                       "cannot be compared (unmeasurable: too few episodes or no error at all)")
@@ -985,7 +1015,7 @@ def build_script(
             else:
                 # Confirmed like the baseline's margin (OMNI-216).
                 gain = stats.paired_comparison(cand_errors, inc_errors, margin=0.0,
-                                               confidence=skill["confidence"])
+                                               confidence=skill["confidence"]{overlap})
                 if gain.verdict is stats.ComparisonVerdict.INCONCLUSIVE:
                     gain_unsure = True
                 elif gain.verdict is not stats.ComparisonVerdict.ACCEPT:
@@ -1026,6 +1056,7 @@ def _stochastic_script(
     seeds: list[int],
     calibration: dict[str, Any] | None = None,
     shocks: dict[str, Any] | None = None,
+    horizon: int = 1,
 ) -> str:
     """The backtest script for a stochastic contract (OMNI-313, Phase C 2).
 
@@ -1048,6 +1079,7 @@ def _stochastic_script(
     asked judges nothing, as in :func:`build_script`. A rejection says
     neither score, and nothing the candidate wrote on a held-out input.
     """
+    overlap = f", horizon={horizon}" if horizon > 1 else ""
     plan = [{**bt, "seeds": episode_seeds(seeds, bt["name"], bt["split"])} for bt in plan]
     verdict = f"OK {nonce}" if nonce else "OK"
     skill_plan = _skill_plan(skill)
@@ -1298,7 +1330,7 @@ def _stochastic_script(
             judged = scoring.calibration(pits, scoring.CalibrationCheck(
                 levels=tuple(calibration["levels"]), z=calibration["z"],
                 min_questions=calibration["min_questions"]),
-                samples=len(seeds))
+                samples=len(seeds){overlap})
             if judged.verdict is scoring.CalibrationVerdict.TOO_FEW:
                 print("TOOFEWTOCALIBRATE", json.dumps({{"episodes": judged.questions}}))
                 sys.exit({EXIT_TOO_FEW_TO_CALIBRATE})
@@ -1312,7 +1344,7 @@ def _stochastic_script(
             # Neither score is said: both are measured on held-out answers (M31).
             level = skill["confidence"] or scoring.DEFAULT_CONFIDENCE
             versus = scoring.paired_comparison(cand_scores, base_scores, confidence=level,
-                                               margin=skill["margin"], weights=weights)
+                                               margin=skill["margin"], weights=weights{overlap})
             if versus.verdict is scoring.ComparisonVerdict.UNMEASURABLE:
                 print("NOBASELINE", skill["baseline"],
                       "cannot be compared (unmeasurable: too few episodes or zero baseline error)")
@@ -1322,7 +1354,7 @@ def _stochastic_script(
                 if inc:
                     inc.close()
                 gain = scoring.paired_comparison(cand_scores, inc_scores, margin=0.0,
-                                                 confidence=level, weights=weights)
+                                                 confidence=level, weights=weights{overlap})
             accept = scoring.ComparisonVerdict.ACCEPT
             unsure = scoring.ComparisonVerdict.INCONCLUSIVE
 

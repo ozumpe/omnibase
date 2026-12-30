@@ -393,7 +393,7 @@ def test_a_predictor_file_is_asked_when_its_contract_asks(
 
     waits = datetime.timedelta(days=1)
     monkeypatch.setattr(error_series, "forecast_contract", lambda name: SimpleNamespace(
-        name="ca_price_wholesale", entry="predict", ask_after=waits,
+        name="ca_price_wholesale", entry="predict", ask_after=waits, horizon_weeks=1,
         determinism=Determinism.DETERMINISTIC, sampled_runs=0))
     path = tmp_path / "predictor.py"
     path.write_text("def predict(state):\n    return 0.0\n", encoding="utf-8")
@@ -402,7 +402,7 @@ def test_a_predictor_file_is_asked_when_its_contract_asks(
     assert given.origin == str(path) and given.samples == 0
 
     monkeypatch.setattr(error_series, "forecast_contract", lambda name: SimpleNamespace(
-        name="ca_price_wholesale_dist", entry="predict_next_week", ask_after=waits,
+        name="ca_price_wholesale_dist", entry="predict_next_week", ask_after=waits, horizon_weeks=1,
         determinism=Determinism.STOCHASTIC, sampled_runs=32))
     dist_given = _module("score_capture")._given(path, "ca_price_wholesale_dist")
     assert dist_given.samples == 32 and dist_given.contract == "ca_price_wholesale_dist"

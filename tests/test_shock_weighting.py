@@ -127,10 +127,11 @@ def test_target_changes_are_the_targets_weekly_moves_in_time_order() -> None:
 
 
 def test_the_threshold_reads_only_the_training_split() -> None:
-    # The gate fits it from target_changes(contract.training) alone; the
+    # The gate fits it from target_changes(contract.training) alone, over the
+    # weeks the contract forecasts (OMNI-360); the
     # held-out fixtures are not an argument, so no answer can move it.
     import inspect
-    assert list(inspect.signature(target_changes).parameters) == ["training"]
+    assert list(inspect.signature(target_changes).parameters) == ["training", "horizon"]
 
 
 # --- the contract field ---------------------------------------------------

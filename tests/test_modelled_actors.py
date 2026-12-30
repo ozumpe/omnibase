@@ -19,6 +19,8 @@ from sis.contract import (
     CA_PRICE_PERSISTENCE,
     CA_PRICE_WHOLESALE,
     CA_PRICE_WHOLESALE_DIST,
+    WC_GASOLINE_STOCKS,
+    WC_PRICE_EX_CA,
     FeatureContract,
 )
 from sis.episodic import JsonlEpisodicStore, ScoredWeek
@@ -52,8 +54,9 @@ def _live(contract: str) -> error_series.Predictor:
 
 # -- the declarations -----------------------------------------------------------------
 
-def test_california_is_the_only_actor_and_keeps_the_configured_thresholds() -> None:
-    assert modelled_actors.MODELLED_ACTORS == (CA_PRICE,)
+def test_california_comes_first_and_keeps_the_configured_thresholds() -> None:
+    # First: what a run that names no forecaster watches.
+    assert modelled_actors.MODELLED_ACTORS[0] == CA_PRICE
     assert (CA_PRICE.mae_budget, CA_PRICE.skill_floor, CA_PRICE.breach_weeks) == (None,) * 3
     assert CA_PRICE.live == "ca_price_wholesale"
     assert CA_PRICE.unit == EIA_RULES.series[CA_PRICE.target].unit
@@ -61,7 +64,8 @@ def test_california_is_the_only_actor_and_keeps_the_configured_thresholds() -> N
 
 
 def test_every_forecaster_belongs_to_the_actor_whose_target_it_forecasts() -> None:
-    declared = [c for c in (CA_PRICE_PERSISTENCE, CA_PRICE_WHOLESALE, CA_PRICE_WHOLESALE_DIST)
+    declared = [c for c in (CA_PRICE_PERSISTENCE, CA_PRICE_WHOLESALE, CA_PRICE_WHOLESALE_DIST,
+                            WC_GASOLINE_STOCKS, WC_PRICE_EX_CA)
                 if c is not None]
     assert list(error_series.forecasters()) == declared
     for contract in declared:
@@ -282,6 +286,7 @@ MAY_NAME_IT = {
     "scripts/export_site_data.py": "the landing page",
     "sis/site_export.py": "the landing page's list of every captured series, not a target",
     "sis/adapters_real.py": "the sensor's allowlist: what EIA publishes, not what is forecast",
+    "scripts/build_fixture.py": "an input the stocks fixture shows, not its target",
     "scripts/draft_release_calendar.py": "which EIA release each captured series is in",
 }
 

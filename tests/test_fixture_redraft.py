@@ -55,6 +55,7 @@ D = datetime.date.fromisoformat
 NAME = "ca_price_wholesale"
 RUN = "20261029T200000Z"
 LA, SF = "PET.EMM_EPMRR_PTE_Y05LA_DPG.W", "PET.EMM_EPMRR_PTE_Y05SF_DPG.W"
+OUTSIDE_CALIFORNIA = "PET.EMM_EPMR_PTE_R5XCA_DPG.W"
 KEY = ec.generate_private_key(ec.SECP256R1())
 FIRST_TRAINING = D("2022-01-03")
 
@@ -100,6 +101,8 @@ def _values(**changed: dict[str, float]) -> list[Fetched]:
         Fetched(LA, gallon, _series(MONDAYS, {}, 4.70)),
         Fetched(SF, gallon, _series(MONDAYS, {}, 4.80)),
         Fetched(US, gallon, _series(MONDAYS, US_PRICES, 3.90)),
+        # In EIA's file and the trace, and in no wholesale fixture (OMNI-364).
+        Fetched(OUTSIDE_CALIFORNIA, gallon, _series(MONDAYS, {}, 4.20)),
         Fetched(SPOT, gallon, _series(WEEKDAYS, spot, 3.25))]
 
 

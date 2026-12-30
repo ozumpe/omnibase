@@ -10,7 +10,8 @@ question, its inputs in a ``_fixture.json`` and the recorded answer apart in an
 known, given everything known then, what is its value for week *w* + 1? The
 inputs are the as-of view at that moment (:func:`sis.replay.as_of`): every
 series, latest vintage per period, nothing not yet known, back to a lookback.
-The answer is the value for *w* + 1, as the trace holds it now: a week whose
+A longer horizon (``Question.horizon``, OMNI-360) asks for *w* + *h* instead, still
+once a week. The answer is the value for *w* + 1, as the trace holds it now: a week whose
 value the publisher has since withdrawn has no answer and is skipped. A question may
 wait (``ask_after``) for an input published later in the week: the wholesale
 price comes out the day after the retail one (OMNI-163).
@@ -134,7 +135,8 @@ class Question:
     first: datetime.date          # the first week predicted
     last: datetime.date           # the last week predicted, included
     lookback: datetime.timedelta = datetime.timedelta(weeks=52)
-    horizon: datetime.timedelta = datetime.timedelta(weeks=1)
+    horizon: datetime.timedelta = datetime.timedelta(weeks=1)  # the contract's horizon_weeks
+    step: datetime.timedelta = datetime.timedelta(weeks=1)     # from one question to the next
     # The series an episode shows, the target always among them. A fixture
     # committed under specs/ is public, so it names only series that may be
     # redistributed (OMNI-163), and build() refuses one that shows a series
@@ -201,13 +203,14 @@ def _absent_record(item: Absent) -> dict[str, Any]:
 
 def build(lines: Sequence[Mapping[str, Any]], rules: SourceRules, calendar: ReleaseCalendar,
           question: Question, *, name: str, spec_ref: str,
-          private: bool = False) -> ContractDraft:
+          private: bool = False, readme: str = "README.md") -> ContractDraft:
     """The fixture *question* asks of the trace *lines*, as a draft to stage.
 
     The trace is read back through the door first (:func:`sis.sensor_trace.read_back`),
     so a trace that was edited or cut short refuses here, not in a gate. With
     *private*, the episodes go under ``private/`` and ``private.json`` indexes
-    them by digest (module docstring).
+    them by digest (module docstring). *readme* names the fixture's own account
+    of itself, for a contract whose directory already has a hand-written README.
     """
     if is_simulated(rules.source):
         # D4: a fixture is acceptance evidence, a scenario only refutes (OMNI-34).
@@ -268,14 +271,14 @@ def build(lines: Sequence[Mapping[str, Any]], rules: SourceRules, calendar: Rele
         answer = vintages[week][-1]
         if vintages[week][0].known_at <= at:
             skipped.append(week.isoformat())
-            week += question.horizon
+            week += question.step
             continue
         if isinstance(answer, Absent):
             # The publisher withdrew the value after it was captured: the trace
             # holds no answer now, so the week is no episode (OMNI-270), as the
             # prediction-error report scores no withdrawn week.
             withdrawn.append(week.isoformat())
-            week += question.horizon
+            week += question.step
             continue
         view = as_of([r for r in adjusted if isinstance(r, Reading)],
                      [a for a in adjusted if isinstance(a, Absent)], at)
@@ -293,7 +296,7 @@ def build(lines: Sequence[Mapping[str, Any]], rules: SourceRules, calendar: Rele
             {"schema": FIXTURE_SCHEMA, "event_time": at.isoformat(), "args": [state]})
         files[f"{stem}_expect.json"] = _dump({"schema": FIXTURE_SCHEMA, "value": answer.value})
         episodes.append(week.isoformat())
-        week += question.horizon
+        week += question.step
     if not episodes:
         raise FixtureRefused(f"{question.target}: every week from {question.first} to "
                              f"{question.last} was known before the question about it "
@@ -308,7 +311,7 @@ def build(lines: Sequence[Mapping[str, Any]], rules: SourceRules, calendar: Rele
                           "expect_sha256": _digest(files[expect])})
         files[PRIVATE_INDEX] = _dump({"schema": PRIVATE_INDEX_SCHEMA, "episodes": index})
     files[CALENDAR_FILE] = calendar.raw
-    files["README.md"] = _readme(lines, calendar, question, name=name, spec_ref=spec_ref,
+    files[readme] = _readme(lines, calendar, question, name=name, spec_ref=spec_ref,
                                  episodes=episodes, skipped=skipped, withdrawn=withdrawn,
                                  private=private)
     return ContractDraft(name=name, spec_ref=spec_ref, files=files)
@@ -444,7 +447,7 @@ def _readme(lines: Sequence[Mapping[str, Any]], calendar: ReleaseCalendar, quest
         "every series" if question.inputs is None
         else ", ".join(f"`{series}`" for series in sorted(question.inputs | {question.target})),
         f"; latest vintage per period, back {question.lookback.days} days), what is "
-        f"`{question.target}`'s value for the next week? Each "
+        f"`{question.target}`'s value for {_which_week(question)}? Each "
         f"`{PRIVATE_DIR + '/' if private else ''}backtests/<week>_fixture.json` holds that "
         "as-of view in `args[0]`; each `<week>_expect.json` holds the answer, the value "
         "for `<week>`.\n\n",
@@ -471,13 +474,23 @@ def _readme(lines: Sequence[Mapping[str, Any]], calendar: ReleaseCalendar, quest
         "".join(f"- {week}\n" for week in episodes),
         *(["\n## Skipped\n\n",
            "Each week's value was already known when the question about it would be "
-           "asked (released with, or before, the week before it), so there is no "
+           f"asked (released with, or before, {_asked_week(question)}), so there is no "
            "honest question and it is not an episode. A week marked withdrawn had its "
            "value withdrawn by the publisher since, so there is no answer.\n\n",
            "".join(f"- {week}\n" for week in skipped),
            "".join(f"- {week} (withdrawn by the publisher)\n" for week in withdrawn)]
           if skipped or withdrawn else []),
     ])
+
+
+def _which_week(question: Question) -> str:
+    weeks = question.horizon // datetime.timedelta(weeks=1)
+    return "the next week" if weeks == 1 else f"the week {weeks} weeks later"
+
+
+def _asked_week(question: Question) -> str:
+    weeks = question.horizon // datetime.timedelta(weeks=1)
+    return "the week before it" if weeks == 1 else f"the week {weeks} weeks before it"
 
 
 def _when(question: Question) -> str:

@@ -477,10 +477,21 @@ def _backtest_bar(spec: FeatureContract) -> str:
             f"{skill.margin:.0%} below that of the baseline `{skill.baseline}` defined in "
             f"the module above{confirmed}. Matching the baseline is a rejection: the module must "
             "carry information the baseline ignores.")
+    lines += _horizon_bar(spec)
     lines.append(_TABLE_BAR.format(limit=memorised.configured_limit()))
     lines.append("A rejection names the rule that failed, never which held-out episode, a "
                  "recorded value or by how much it was missed.")
     return "\n".join(lines) + "\n"
+
+
+def _horizon_bar(spec: FeatureContract) -> list[str]:
+    """How far ahead the answer lies, for a contract that asks beyond next week (OMNI-360)."""
+    if spec.horizon_weeks == 1:
+        return []
+    return [f"- the answer is the value {spec.horizon_weeks} weeks after the latest one the state "
+            "shows, asked every week, so neighbouring episodes overlap and count for less: "
+            f"the gain must hold over the years, not in one stretch. Fit on changes over "
+            f"{spec.horizon_weeks} weeks, not over one."]
 
 
 def _sampled_bar(spec: FeatureContract) -> str:
@@ -527,6 +538,7 @@ def _sampled_bar(spec: FeatureContract) -> str:
         )
         lines.append(f"- the scenario bounds defined in the module above must hold for "
                      f"your samples: {rules}.")
+    lines += _horizon_bar(spec)
     lines.append(_TABLE_BAR.format(limit=memorised.configured_limit()))
     lines.append("A rejection names the rule that failed, never a recorded value or by "
                  "how much it was missed.")

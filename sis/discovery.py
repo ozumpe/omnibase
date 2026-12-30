@@ -99,9 +99,11 @@ class Entry:
                      sources=tuple(map(str, data["sources"])))
 
 
-def threshold(training: TrainingSplit, q: float = DEFAULT_SHOCK_QUANTILE) -> float:
-    """The target's shock threshold: the *q* quantile of its training-split moves. Pure."""
-    return shock_threshold(target_changes(training), q)
+def threshold(training: TrainingSplit, q: float = DEFAULT_SHOCK_QUANTILE,
+              horizon: int = 1) -> float:
+    """The target's shock threshold: the *q* quantile of its training-split moves over
+    *horizon* periods. Pure."""
+    return shock_threshold(target_changes(training, horizon), q)
 
 
 def contract_threshold(contract: FeatureContract) -> float:
@@ -113,7 +115,7 @@ def contract_threshold(contract: FeatureContract) -> float:
     if contract.training is None:
         raise ValueError(f"{contract.name} has no training split to fit a threshold on")
     q = contract.shocks.quantile if contract.shocks is not None else DEFAULT_SHOCK_QUANTILE
-    return threshold(contract.training, q)
+    return threshold(contract.training, q, contract.horizon_weeks)
 
 
 def explaining_inputs(contract: str, training: TrainingSplit, *,
@@ -129,7 +131,7 @@ def explaining_inputs(contract: str, training: TrainingSplit, *,
 
 
 def input_thresholds(training: TrainingSplit, inputs: Iterable[str],
-                     q: float = DEFAULT_SHOCK_QUANTILE) -> dict[str, float]:
+                     q: float = DEFAULT_SHOCK_QUANTILE, horizon: int = 1) -> dict[str, float]:
     """Each input's own shock threshold from the training split. Pure.
 
     An input with too little history there (or that never moves) gets none,
@@ -139,7 +141,7 @@ def input_thresholds(training: TrainingSplit, inputs: Iterable[str],
     for series in inputs:
         try:
             out[series] = shock_threshold(
-                target_changes(dataclasses.replace(training, target=series)), q)
+                target_changes(dataclasses.replace(training, target=series), horizon), q)
         except ValueError:
             continue
     return out
@@ -193,7 +195,7 @@ def worklist(rows: Iterable[ScoredWeek], events: Iterable[EpisodicEvent], *, con
              training: TrainingSplit, inputs: Sequence[str], values: Values,
              flags: Mapping[datetime.datetime, float],
              licensed: frozenset[str] = frozenset(),
-             q: float = DEFAULT_SHOCK_QUANTILE) -> list[Entry]:
+             q: float = DEFAULT_SHOCK_QUANTILE, horizon: int = 1) -> list[Entry]:
     """The weeks of *contract* that need explaining, largest miss first. Pure.
 
     *rows* is the scored error series; *events* the episodic records (this
@@ -201,9 +203,9 @@ def worklist(rows: Iterable[ScoredWeek], events: Iterable[EpisodicEvent], *, con
     *flags* the refinery-outage flags by week.
     """
     rows = list(rows)
-    bar = threshold(training, q)
+    bar = threshold(training, q, horizon)
     allowed = [s for s in inputs if s not in licensed]
-    bars = input_thresholds(training, allowed, q)
+    bars = input_thresholds(training, allowed, q, horizon)
     scored = futility.worst_weeks(rows, training.target, k=max(len(rows), 1),
                                   contract=contract)
     sources: dict[str, list[str]] = {}
@@ -311,7 +313,8 @@ class Summary:
 def run(contract: str, training: TrainingSplit, *, store: EpisodicStore,
         history_dir: pathlib.Path | None = None, eia_trace: pathlib.Path | None = None,
         events_trace: pathlib.Path = EVENTS_TRACE, path: pathlib.Path = WORKLIST,
-        inputs: Sequence[str] | None = None, q: float = DEFAULT_SHOCK_QUANTILE) -> Summary:
+        inputs: Sequence[str] | None = None, q: float = DEFAULT_SHOCK_QUANTILE,
+        horizon: int = 1) -> Summary:
     """Read the store, the earlier runs' logs and the traces; append the new weeks."""
     from sis.adapters_real import EIA_RULES, EIA_TRACE  # lazy: declarations, no network
     from sis.holdout import recorded_events
@@ -323,7 +326,7 @@ def run(contract: str, training: TrainingSplit, *, store: EpisodicStore,
     flags = _trace_values(events_trace, EVENT_RULES).get(REFINERY_OUTAGE, {})
     entries = worklist(store.scored(), recorded_events(store, history_dir), contract=contract,
                        training=training, inputs=chosen, values=values, flags=flags,
-                       licensed=licensed, q=q)
+                       licensed=licensed, q=q, horizon=horizon)
     public = training.target not in licensed
     new = write(path, entries, licensed=licensed) if public else 0
     return Summary(contract, tuple(entries), new, public=public)
@@ -360,7 +363,8 @@ def main(argv: Sequence[str] | None = None) -> int:
               "(the threshold is fitted on it)", file=sys.stderr)
         return 2
     q = contract.shocks.quantile if contract.shocks is not None else DEFAULT_SHOCK_QUANTILE
-    print(describe(run(contract.name, contract.training, store=get_episodic_store(), q=q)))
+    print(describe(run(contract.name, contract.training, store=get_episodic_store(), q=q,
+                       horizon=contract.horizon_weeks)))
     return 0
 
 

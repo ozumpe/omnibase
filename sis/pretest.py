@@ -11,8 +11,8 @@ prompt and in its workbench, so it never sees a tail week's answer. The
 gauntlet's ``pretest`` gate asks the tail's questions (:func:`episodes`) the
 way the held-out fixture asks its own: the as-of view at the moment each
 week's value first became known plus the contract's ``ask_after``
-(:func:`sis.prediction_error.questions`), and the next week's value as the
-answer.
+(:func:`sis.prediction_error.questions`), and the value the contract's horizon
+later (OMNI-360) as the answer.
 
 With about a year of training weeks it is a screen, not a verdict: only the
 held-out judgement promotes. A rejection here is recorded under the gate
@@ -70,24 +70,26 @@ def _readings(training: TrainingSplit) -> tuple[list[Reading], list[Absent]]:
 
 
 def tail(training: TrainingSplit, *, ask_after: datetime.timedelta = datetime.timedelta(0),
-         lookback: datetime.timedelta = DEFAULT_LOOKBACK) -> list[Question]:
+         lookback: datetime.timedelta = DEFAULT_LOOKBACK,
+         horizon_weeks: int = 1) -> list[Question]:
     """The validation tail's questions, oldest first, or [] if the split is too short. Pure."""
     readings, absent = _readings(training)
     scored = [q for q in questions(readings, absent, target=training.target,
-                                   lookback=lookback, ask_after=ask_after)
+                                   lookback=lookback, ask_after=ask_after,
+                                   horizon_weeks=horizon_weeks)
               if q.actual is not None and not q.skip]
     if len(scored) < TAIL_WEEKS + MIN_FIT_WEEKS:
         return []
     return scored[-TAIL_WEEKS:]
 
 
-def visible(training: TrainingSplit, *, ask_after: datetime.timedelta = datetime.timedelta(0)
-            ) -> TrainingSplit:
+def visible(training: TrainingSplit, *, ask_after: datetime.timedelta = datetime.timedelta(0),
+            horizon_weeks: int = 1) -> TrainingSplit:
     """The split as the proposer may see it: known before the tail's first question. Pure.
 
     The same split when it is too short for a tail.
     """
-    asked = tail(training, ask_after=ask_after)
+    asked = tail(training, ask_after=ask_after, horizon_weeks=horizon_weeks)
     if not asked:
         return training
     readings, absent = _readings(training)
@@ -104,7 +106,7 @@ def visible(training: TrainingSplit, *, ask_after: datetime.timedelta = datetime
 
 
 def episodes(training: TrainingSplit, *, series: AbstractSet[str],
-             ask_after: datetime.timedelta = datetime.timedelta(0)
+             ask_after: datetime.timedelta = datetime.timedelta(0), horizon_weeks: int = 1
              ) -> list[tuple[str, str, str]]:
     """The tail as (name, fixture text, expect text), in the backtest schema. Pure.
 
@@ -112,7 +114,7 @@ def episodes(training: TrainingSplit, *, series: AbstractSet[str],
     split's own context (the outage flag, OMNI-227) reaches no gate.
     """
     out = []
-    for q in tail(training, ask_after=ask_after):
+    for q in tail(training, ask_after=ask_after, horizon_weeks=horizon_weeks):
         name = f"tail-{q.week.date().isoformat()}"
         fixture = {"schema": FIXTURE_SCHEMA, "event_time": q.at.isoformat(),
                    "args": [{**q.state, **{
@@ -153,7 +155,8 @@ def screened_series(spec: FeatureContract, *, root: pathlib.Path = PROJECT_ROOT
     training = spec.training
     if spec.determinism is Determinism.STOCHASTIC:
         return None  # eight weeks cannot separate two sets of samples
-    if training is None or spec.skill is None or not tail(training, ask_after=spec.ask_after):
+    if training is None or spec.skill is None or not tail(
+            training, ask_after=spec.ask_after, horizon_weeks=spec.horizon_weeks):
         return None
     # An episode that cannot be read is no screen: the backtest gate reports it.
     held = held_out_series(spec.backtests, root=root)
@@ -164,13 +167,15 @@ def shown(spec: FeatureContract) -> TrainingSplit | None:
     """The training split the proposer is shown: less the tail when it screens."""
     if spec.training is None or not screens(spec):
         return spec.training
-    return visible(spec.training, ask_after=spec.ask_after)
+    return visible(spec.training, ask_after=spec.ask_after, horizon_weeks=spec.horizon_weeks)
 
 
 def hidden_weeks(training: TrainingSplit, *,
-                 ask_after: datetime.timedelta = datetime.timedelta(0)) -> Sequence[str]:
+                 ask_after: datetime.timedelta = datetime.timedelta(0),
+                 horizon_weeks: int = 1) -> Sequence[str]:
     """The tail's answer weeks, for a log line. Pure."""
-    return [q.next_week.date().isoformat() for q in tail(training, ask_after=ask_after)
+    return [q.next_week.date().isoformat() for q in tail(training, ask_after=ask_after,
+                                                       horizon_weeks=horizon_weeks)
             if q.next_week is not None]
 
 
