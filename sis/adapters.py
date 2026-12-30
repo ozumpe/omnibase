@@ -194,6 +194,7 @@ class InMemoryVersionControl:
         self._ids = itertools.count(1)
         self._tel = telemetry
         self._default_base = default_base
+        self._merged: list[str] = []  # PR ids, in the order they were merged
 
     def create_branch(self, name: str, *, base: str = "main") -> Branch:
         require_writable_branch(name, base=self._default_base)
@@ -212,7 +213,8 @@ class InMemoryVersionControl:
         self, branch: str, title: str, *, artifact: str = "", path: str, body: str = ""
     ) -> PullRequest:
         pr_id = f"PR-{next(self._ids)}"
-        pr = PullRequest(id=pr_id, branch=branch, title=title, artifact=artifact, path=path)
+        pr = PullRequest(id=pr_id, branch=branch, title=title, artifact=artifact, path=path,
+                         body=body)
         self._prs[pr_id] = pr
         self._tel.emit("pr.opened", pr_id=pr_id, branch=branch, title=title, path=path)
         return pr
@@ -243,6 +245,17 @@ class InMemoryVersionControl:
         # Insertion order is creation order. Status only, like get_pr(path=None).
         return [dataclasses.replace(pr, artifact="", path="")
                 for pr in self._prs.values() if not pr.closed]
+
+    def landed_prs(self) -> list[PullRequest]:
+        return [dataclasses.replace(self._prs[pr_id], artifact="", path="")
+                for pr_id in reversed(self._merged)]
+
+    def _merge(self, pr: PullRequest) -> None:
+        """*pr* is merged: closed, and its file readable at its merge from now on."""
+        pr.merged = pr.closed = True
+        pr.merge_sha = f"merge-{pr.id}"
+        self._files[(pr.merge_sha, pr.path)] = self._files.get((pr.branch, pr.path), pr.artifact)
+        self._merged.append(pr.id)
 
     def close_pr(self, pr_id: str, *, comment: str) -> PullRequest:
         if (pr := self._prs.get(pr_id)) is None:
@@ -281,8 +294,7 @@ class InMemoryVersionControl:
             path=path, sha256=sha256, changed=sorted(
                 {p for (b, p) in self._files if b == pr.branch} | ({pr.path} if pr.path
                                                                    else set())))
-        pr.merged = True
-        pr.closed = True
+        self._merge(pr)
         self._tel.emit("pr.merged", pr_id=pr_id, by="ai")
         return dataclasses.replace(pr, artifact="", path="")
 
@@ -302,8 +314,7 @@ class InMemoryVersionControl:
         promotion gate rests on the agent being unable to set this flag.
         """
         pr = self._prs[pr_id]
-        pr.merged = True
-        pr.closed = True  # a merged PR is closed on GitHub too
+        self._merge(pr)  # closed too, as on GitHub
         self._tel.emit("pr.merged", pr_id=pr_id, by="human")
         return pr
 

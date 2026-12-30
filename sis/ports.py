@@ -83,6 +83,10 @@ class PullRequest:
     # says which. Without it a declined PR looked exactly like one still
     # under review, and held the canary forever (OMNI-57).
     closed: bool = False
+    # Where a merged PR's result is on the base branch, for reading the file as
+    # it was then; and the PR's text, which carries a rollback's record (OMNI-359).
+    merge_sha: str = ""
+    body: str = ""
 
 
 @dataclass
@@ -207,6 +211,16 @@ class VersionControl(Protocol):
         """
         ...
 
+    def landed_prs(self) -> list[PullRequest]:
+        """Every PR merged into the base branch, latest merge first; status only.
+
+        The merged versions of a file are read through them: ``read_file`` at
+        each one's ``merge_sha`` (OMNI-359). The branch's commits would also
+        list a feature's steps, which were never merged by themselves. A
+        failure to list raises.
+        """
+        ...
+
     def close_pr(self, pr_id: str, *, comment: str) -> PullRequest:
         """Close one of the loop's own PRs without merging it; *comment* says why.
 
@@ -237,7 +251,7 @@ class VersionControl(Protocol):
         ...
 
     def read_file(self, ref: str, path: str) -> str:
-        """*path* at *ref* (a branch), or "" if it is not there."""
+        """*path* at *ref* (a branch or a ``merge_sha``), or "" if it is not there."""
         ...
 
     def live_target_source(self, path: str) -> str:

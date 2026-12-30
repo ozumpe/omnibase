@@ -20,7 +20,7 @@ import pathlib
 import sys
 import uuid
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any, Literal
 
 import ray
@@ -36,6 +36,7 @@ from sis import (
     policy,
     promotion,
     proposer,
+    rollback,
 )
 from sis import feature as feature_mod
 from sis import review as review_mod
@@ -812,6 +813,7 @@ class SWE(Role):
         retrain: bool = False,
         proposal: proposer.Proposal | None = None,
         rivals: Sequence[Any] = (),
+        spend_usd: float | None = None,
     ) -> dict[str, Any]:
         """One step of the story: propose, judge, commit, and open the PR when due.
 
@@ -821,6 +823,8 @@ class SWE(Role):
 
         *output_limit* overrides ``proposer.output_limit`` for this step's
         proposal: the driver's one retry of a cut-off proposal (OMNI-219).
+        *spend_usd* lowers ``proposer.workbench_spend_usd`` for it: what a
+        modelled actor's budget share leaves (OMNI-358).
         *earlier* is what earlier runs' logs say was rejected
         (:func:`sis.feature.earlier_rejections`): a new box remembers it as if
         it had judged it itself (OMNI-189).
@@ -840,7 +844,7 @@ class SWE(Role):
         paid: dict[str, Any] = {}
         try:
             result = self._implement(story_id, contract_name, paid, output_limit, earlier,
-                                     retrain, proposal, rivals)
+                                     retrain, proposal, rivals, spend_usd)
         except Exception as exc:  # noqa: BLE001 - reported with its cost, never lost
             if not paid:
                 raise
@@ -1020,6 +1024,13 @@ class SWE(Role):
                 earlier, spec.name, baseline_sha)
             if feature is not None or seeded["rejected"]:
                 feature = seeded
+        # A version a person took back is refused whatever it is judged against,
+        # on a feature's later steps and in a revision too (OMNI-359).
+        told = feature_mod.with_taken_back(
+            feature or feature_mod.new_feature(feature_mod.feature_branch(story_id), story_id),
+            earlier, spec.name)
+        if feature is not None or told["rejected"]:
+            feature = told
         # sandboxed, not in-process
         baseline = (gauntlet.measure_baseline(judged_against, contract=spec)
                     if isinstance(spec, contract.OptimizationContract) else 0.0)
@@ -1033,7 +1044,7 @@ class SWE(Role):
         self, story_id: str, contract_name: str | None, paid: dict[str, Any],
         output_limit: int | None = None, earlier: Sequence[Mapping[str, Any]] = (),
         retrain: bool = False, proposal: proposer.Proposal | None = None,
-        rivals: Sequence[Any] = (),
+        rivals: Sequence[Any] = (), spend_usd: float | None = None,
     ) -> dict[str, Any]:
         # What this target is judged by — reference, inputs, margin. Resolved
         # FIRST, before any artifact is touched: a bad contract name is a
@@ -1052,7 +1063,8 @@ class SWE(Role):
         paid["contract"] = spec.name
         paid["retrain"] = start.retrain
         if proposal is None:
-            proposal = proposer.attempt(**start.question, output_limit=output_limit)
+            proposal = proposer.attempt(**start.question, output_limit=output_limit,
+                                        spend_usd=spend_usd)
         paid.update(cost=proposal.cost_usd, model=proposal.model, usage=proposal.usage,
                     proposed=proposal.answered)
         if proposal.candidate is None:
@@ -1855,12 +1867,44 @@ class DevOps(Role):
         # release's does (OMNI-185).
         merged: contract.OptimizationContract | None = ray.get(
             self._sm.contract_for_pr.remote(pr_id))
+        if (rolled := self._rolled_back(pr)) is not None:
+            self._drop_unfinished(rolled.contract)
         return {"pr": pr_id, "version": version, "merged": True, "promoted": True,
                 "slot": record.slot, "live": record.live,
                 "contract": merged.name if merged else None,
+                **({"rollback": asdict(rolled)} if rolled else {}),
                 **({"fallback": fallback} if fallback else {}),
                 **({"not_canaried": not_canaried} if not_canaried else {}),
                 **({"unverified": unverified} if unverified else {})}
+
+    def rolled_back(self, pr_id: str) -> dict[str, Any] | None:
+        """The merged rollback *pr_id* is, or None (OMNI-359)."""
+        pr = ray.get(self._ws.get_pr.remote(pr_id, None))
+        found = self._rolled_back(pr) if pr.merged else None
+        return asdict(found) if found else None
+
+    def _rolled_back(self, pr: PullRequest) -> rollback.Rollback | None:
+        """What the merged *pr* put back, its version read from the merge itself."""
+        if (found := rollback.read(pr)) is None:
+            return None
+        spec: contract.Contract | None = ray.get(
+            self._sm.contract_by_name.remote(found.contract))
+        if spec is None:
+            return None
+        if pr.merge_sha and (now := ray.get(
+                self._ws.read_file.remote(pr.merge_sha, spec.target_path))):
+            found = replace(found, restored=rollback.sha_of(now))
+        return found
+
+    def _drop_unfinished(self, contract_name: str) -> None:
+        """Drop the contract's unfinished feature: it started from the version
+        now taken back, and the next one starts from the restored."""
+        if (unfinished := ray.get(self._sm.feature.remote(contract_name))) is None:
+            return
+        if unfinished["steps"]:
+            ray.get(self._sm.give_up_branch.remote(unfinished["branch"]))
+        ray.get(self._sm.set_feature.remote(contract_name, None))
+        ray.get(self._sm.set_plan.remote(contract_name, None))
 
     def _release(self, pr_id: str, version: str | None, why: str) -> dict[str, Any]:
         """A human declined *pr_id* (or it is gone): retire its canary, free green.

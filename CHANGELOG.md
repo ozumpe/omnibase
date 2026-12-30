@@ -13,6 +13,24 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-359: `sis.admin rollback --contract <name> --reason "..."` opens a PR
+  that puts the previous merged version of that contract's one file back
+  (`sis/rollback.py`, FORBIDDEN). A human merges it. The engine then shows the
+  restored version as live, scores it and compares the next retrain with it,
+  records who asked, why and both versions (`human_rollback`), and refuses the
+  version taken back before any gate runs. It costs nothing, uses no held-out
+  judgement and touches no other actor. A rollback merged while nothing ran is
+  found in version control at the next start.
+- OMNI-358: one loop works for several modelled actors (`loop.ActorTurns`).
+  Every declared actor's trigger is asked, a breached error budget before a
+  decayed skill. Convergence, a spent holdout budget and the futility stop end
+  that actor's turn, not the loop; the spend cap, the cost per accepted
+  improvement and the breaker stay global. While two actors have work, each may
+  reserve no more than its budget share (`sis/budget_share.py`, FORBIDDEN,
+  equal by default); an unused share goes to whoever has work. `sis.admin
+  actors` shows spend, verdicts and judgements per actor. With one actor
+  declared, as today, nothing changes.
+
 ## v0.13.0 — 2026-12-29
 
 Second Phase C release, cut before the 2026-12-31 AWS run, the first weekly one

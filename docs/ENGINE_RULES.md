@@ -93,7 +93,7 @@ touch the code a rule is about. History (what changed when) belongs in
   `sis/modelled_actors.py` (OMNI-356, D9, POLICY-FORBIDDEN): its contracts and
   which one is live, the series it forecasts, the unit, and any of
   `mae_budget`, `skill_floor` and `breach_weeks` of its own; one it leaves out
-  is the config's. Scoring, the trigger, the futility stop and the worst-weeks
+  is the config's. Its budget `share` is there too (OMNI-358). Scoring, the trigger, the futility stop and the worst-weeks
   list take the target from there, and no other module names it (a test holds
   the exceptions: the price viewers, the landing page, the sensor's lists). A
   target in another unit than declared is refused, since the budget is in that
@@ -766,7 +766,8 @@ touch the code a rule is about. History (what changed when) belongs in
     `sis/pretest.py`, OMNI-325), the judgement of a candidate on a staged
     column (`sis/staged_exam.py`, OMNI-350) and when a cycle does it
     (`sis/staged_cycle.py`, OMNI-367), how a step with several candidates divides its
-    spend (`sis/parallel.py`, OMNI-353), what a candidate may remember of its exam and
+    spend (`sis/parallel.py`, OMNI-353), what each modelled actor may spend while
+    another has work and whose cycle runs next (`sis/budget_share.py`, OMNI-358), which merged version a rollback restores and bars (`sis/rollback.py`, OMNI-359), what a candidate may remember of its exam and
     which weeks count then (`sis/memorised.py`, OMNI-226), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
     error is computed (`sis/prediction_error.py`, OMNI-36), which actors are
@@ -966,6 +967,37 @@ touch the code a rule is about. History (what changed when) belongs in
     the spend each had, which fewer candidates or a larger budget raises.
   - Each candidate has its own episodic row, with the step's `step_id` and its
     `slot`; the `[cycle]` line lists every candidate's status and cost.
+
+  **One loop works for several modelled actors** (OMNI-358; `loop.serve(actors=...)`,
+  `loop.ActorTurns`, `sis/budget_share.py`). `main.py --loop --loop-trigger
+  model-error` with no `--contract` watches every declared actor, each by its
+  live contract; a named contract is a run of that one alone. With one actor
+  declared nothing changes.
+  - Every tick asks each actor's trigger. A breached error budget goes before a
+    decayed skill, and among equals the actor with fewer cycles in this run.
+    Work that has to wait is kept: its trigger is not asked twice.
+  - One actor's step runs at a time, and it may work on several candidates as
+    above, in slots named for its contract. Two actors' proposals are not in
+    flight together.
+  - **Stops are per actor**: convergence, a spent holdout budget, a refused
+    cycle and the futility stop end that actor's turn. The loop ends when every
+    turn is over, or with `loop.stop_when_idle` when none has work.
+  - **Budget share** (D11). Each actor has a `share` in `sis/modelled_actors.py`,
+    equal unless a human sets it, of what the cap had left when the run started.
+    While a sibling also has work, a cycle reserves at most what is left of its
+    actor's share, its retry included. Alone with work, an actor may use all
+    that is left. A workbench proposal is given less to spend to fit, down to
+    half of `proposer.workbench_spend_usd`; a one-shot proposal needs its full
+    estimate. If every actor with work has too little share left for a cycle,
+    the run ends and says so, even if the cap has money left. Spend is counted
+    per run, from what the CEO's ledger lost during the actor's cycles.
+  - **Brakes stay global**: the spend cap, the cost per accepted improvement and
+    the circuit breaker cover all actors together. Known limit: the breaker
+    counts failures in a row over all actors, so one actor's bad streak can
+    still end the run for the others.
+  - Whether one actor's open PR pauses the others is `loop.hold_per_contract`.
+  - `python -m sis.admin actors` reads the episodic log per actor: spend,
+    verdicts and held-out judgements used (`sis/actor_log.py`).
 
   **An exception inside a cycle is an outcome, and its spend is charged**
   (OMNI-55, M16). The cost of a proposal used to reach the
@@ -1257,7 +1289,7 @@ in `CHANGELOG.md`):
   strict). On, a PR holds only runs of its own contract (`feature.holds`),
   read from its title; one whose title names no registered contract still
   holds every run. A process runs one contract (`contracts.default`, or
-  `main.py`'s contract), and the episodic state remembers one pending PR per
+  `main.py`'s contract) or every modelled actor's (OMNI-358), and the episodic state remembers one pending PR per
   contract (OMNI-282): a run of B neither adopts nor restores A's PR, and A's
   record, merged or closed meanwhile, is still there for A's next run. Off,
   every open `feature/` PR holds every run, as above.
@@ -1269,6 +1301,22 @@ in `CHANGELOG.md`):
   run (`loop.holding_deployments`). A PR whose contract cannot be told has a
   slot of its own, which holds every run. `sis.admin status` and the operator
   console show one line per modelled actor.
+- **A person can roll one contract back** (OMNI-359, `sis/rollback.py`,
+  `sis.admin rollback`). The command opens a PR from
+  `feature/rollback-<contract>-<version taken back>` that restores the previous
+  merged version of the contract's target; a human merges it, and
+  `DevOps.observe_merge` applies it like any merge. Rules:
+  - Merged versions are read at each merged loop PR's merge commit
+    (`VersionControl.landed_prs`), never from branch commits: a feature's steps
+    were not merged by themselves.
+  - The PR is the record. `org.settle_rollbacks` runs at start and before each
+    cycle, and records any merged rollback the log does not hold, so one merged
+    while nothing ran, or asked for on another box, is not lost.
+  - The version taken back is refused against every baseline (gate
+    `taken_back`), before the gauntlet runs: no held-out judgement. It is known
+    by its exact hash.
+  - The restored version is not judged again. An unfinished feature of that
+    contract is dropped, because it started from the version taken back.
 - **It closes a PR it did not verify** (OMNI-70): a cycle that ends
   `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
   PR with a comment giving the outcome (`org.close_unverified_pr`,

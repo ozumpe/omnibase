@@ -39,10 +39,11 @@ class Slots:
     width: int
     proposal_usd: float   # the most one proposal may spend
     review_usd: float     # the most the step's review may cost
+    contract: str = ""    # whose step it is: slots are keyed by (contract, number)
 
     def name(self, number: int) -> str:
         """The ledger entry of proposal *number*, counted from 1."""
-        return f"candidate-{number}"
+        return f"{self.contract}/candidate-{number}" if self.contract else f"candidate-{number}"
 
     def reservations(self) -> dict[str, float]:
         return {**{self.name(n): self.proposal_usd for n in range(1, self.width + 1)},
