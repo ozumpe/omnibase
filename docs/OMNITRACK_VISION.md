@@ -62,7 +62,7 @@ scalar for hundreds of components and nothing converges against it.
 | **Know the model is wrong** | ✅ prediction error and skill against climatology, the scored error series, `--loop-trigger model-error` (Phase B) | per-actor thresholds stay case by case (D9) |
 | **Model non-deterministic reaction** | ❌ | every gate compares values, not distributions |
 | **Hold live state across a swap** | ❌ | canary works *because* the target is stateless |
-| **Many targets in parallel** | ❌ | one contract per cycle and one loop per box; each contract has its own deploy slot (OMNI-357) |
+| **Many targets in parallel** | ⚠️ one loop per box works for every modelled actor, with a deploy slot and a budget share each (OMNI-357, 358) | one actor's cycle at a time |
 | **Catch emergent misbehaviour** | ❌ | every actor can pass locally while the system oscillates |
 
 Six gaps, five new components — the sixth ("know the model is wrong") is wiring, not a
@@ -213,8 +213,9 @@ built twice.
 
 ### E4 — Per-actor slots
 Registry entries, a deploy slot per modelled actor, an episodic partition per actor, and a
-budget share. The registry (OMNI-356, `sis/modelled_actors.py`) and the slots (OMNI-357, one
-per contract) are built. Mechanically the smallest of the five. **The CEO brake stays
+budget share. All four are built: the registry (OMNI-356, `sis/modelled_actors.py`), the
+slots (OMNI-357, one per contract), and one loop over every actor with a budget share each and
+the episodic log read per actor (OMNI-358, `sis/budget_share.py`, `sis/actor_log.py`). One actor can be rolled back to its previous merged version while the others carry on (OMNI-359, `sis/rollback.py`). Mechanically the smallest of the five. **The CEO brake stays
 global** — N loops each honouring their own cap is N times the budget.
 
 ### E5 — Emergence gate
@@ -660,6 +661,10 @@ the hard ceiling stays global.
 Recommendation sounds correct:
 - The total amount of money to be spent on the system must be capped globally.
 - The money spent on each actor should be allocated based on their contribution, impact and error rate.
+
+→ *First version built (OMNI-358, `sis/budget_share.py`): shares are equal unless a human
+declares others, and bind only while a sibling also has work. Shares that follow
+contribution, impact and error rate wait for history from two actors.*
 
 **D12 — Who writes real traces into the exam?**
 The held-out splits and scenario library live in POLICY-FORBIDDEN `specs/` (§5, rule 1),

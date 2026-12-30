@@ -17,13 +17,14 @@ and every handoff is recorded in the SelfModel provenance graph.
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import logging
 import math
 import pathlib
 import sys
 import traceback
-from collections.abc import Callable, Collection, Mapping
+from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
 import ray
@@ -39,6 +40,7 @@ from sis import (
     parallel,
     promotion,
     review,
+    rollback,
     sensor_sources,
     staged_cycle,
     staged_exam,
@@ -48,7 +50,7 @@ from sis import (
 from sis import feature as feature_mod
 from sis.brakes import ceo_config_from_env, ensure_brake_persistence, unreadable_brake_state
 from sis.contract import REGISTERED_CONTRACTS, FeatureContract, default_contract
-from sis.ports import Severity
+from sis.ports import PullRequest, Severity, VersionControl
 from sis.proposer import Proposal
 from sis.roles import (
     CEO,
@@ -208,6 +210,31 @@ def reserved_usd(spec: Any, estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float
         float(config.get("proposer.workbench_spend_usd")), reviewer))
 
 
+def least_usd(spec: Any, estimate_usd: float = DEFAULT_ESTIMATE_USD) -> float:
+    """The least a cycle on *spec* can be run with (OMNI-358). Reads the configuration.
+
+    A workbench proposal can do with half of ``proposer.workbench_spend_usd``,
+    as in a step with several candidates; any other cycle's worst case is
+    fixed, so it needs its whole reservation (:func:`reserved_usd`).
+    """
+    full = reserved_usd(spec, estimate_usd)
+    review_usd = _bench_review_usd(spec)
+    if review_usd is None:
+        return full
+    return min(full, float(config.get("proposer.workbench_spend_usd")) / 2 + review_usd)
+
+
+def _bench_review_usd(spec: Any) -> float | None:
+    """The review's part of a workbench cycle's reservation; None for a cycle with none."""
+    if not workbench.applies(spec, str(config.get("proposer.backend")),
+                             int(config.get("proposer.workbench_runs"))):
+        return None
+    try:
+        return workbench_estimate_usd(0.0, llm.configured_model(role="reviewer"))
+    except (cost.UnpricedModel, ValueError):
+        return None  # run_cycle refuses it before any spend (L25)
+
+
 def parallel_slots(spec: Any, wanted: int, *, available_usd: float,
                    judgements_left: int | None,
                    estimate_usd: float = DEFAULT_ESTIMATE_USD) -> parallel.Slots | None:
@@ -229,11 +256,12 @@ def parallel_slots(spec: Any, wanted: int, *, available_usd: float,
     backend, runs = str(config.get("proposer.backend")), int(config.get("proposer.workbench_runs"))
     if workbench.applies(spec, backend, runs):
         proposal_usd = float(config.get("proposer.workbench_spend_usd"))
-        least_usd = proposal_usd / 2
+        least = proposal_usd / 2
     else:
-        proposal_usd = least_usd = proposal_estimate_usd(estimate_usd) - review_usd
-    return parallel.plan(wanted, available_usd=available_usd, judgements_left=judgements_left,
-                         proposal_usd=proposal_usd, least_usd=least_usd, review_usd=review_usd)
+        proposal_usd = least = proposal_estimate_usd(estimate_usd) - review_usd
+    planned = parallel.plan(wanted, available_usd=available_usd, judgements_left=judgements_left,
+                            proposal_usd=proposal_usd, least_usd=least, review_usd=review_usd)
+    return None if planned is None else dataclasses.replace(planned, contract=spec.name)
 
 
 def held_model_usd(full_usd: float) -> float:
@@ -250,16 +278,17 @@ def held_model_usd(full_usd: float) -> float:
 
 def planned_estimate_usd(handles: dict[str, Any], contract_name: str | None = None,
                          estimate_usd: float = DEFAULT_ESTIMATE_USD,
-                         available_usd: float | None = None) -> float:
+                         available_usd: float | None = None, *, least: bool = False) -> float:
     """What :func:`run_cycle` will reserve for a cycle on *contract_name* (OMNI-240).
 
     None means the configured default contract, as for ``run_cycle``. Only when
     an ordinary cycle does not fit *available_usd* is it asked whether the next
-    one brings a held model, which costs less (OMNI-367).
+    one brings a held model, which costs less (OMNI-367). *least* asks for the
+    smallest amount the cycle can be run with (:func:`least_usd`) instead.
     """
     named = contract_name or config.get("contracts.default")
     spec = ray.get(handles["SelfModel"].contract_by_name.remote(named)) if named else None
-    full = reserved_usd(spec, estimate_usd)
+    full = least_usd(spec, estimate_usd) if least else reserved_usd(spec, estimate_usd)
     if available_usd is None or full <= available_usd:
         return full
     turn = next_turn(handles, episodic.get_episodic_store(), spec)
@@ -388,7 +417,8 @@ def _earlier_rejections(store: episodic.EpisodicStore) -> list[dict[str, Any]]:
     leaves it empty, as a fresh box had it before; the cycle goes on.
     """
     try:
-        return feature_mod.earlier_rejections(holdout.recorded_events(store))
+        events = holdout.recorded_events(store)
+        return [*feature_mod.earlier_rejections(events), *rollback.taken_back(events)]
     except Exception as exc:  # noqa: BLE001 - the cycle does not depend on it
         print(f"[sis] WARNING: earlier rejections not read ({type(exc).__name__}: {exc})",
               file=sys.stderr)
@@ -596,6 +626,12 @@ def decision_result(
     # was first promoted; ignore it so lagging PR lists never duplicate rows (OMNI-372).
     if not (seen.get("merged") and seen.get("promoted")):
         return None
+    if isinstance(undone := seen.get("rollback"), Mapping):
+        # No "reason" key, as for a release: an operator's note is no rejection.
+        return {"status": rollback.OUTCOME, "pr_id": seen.get("pr"),
+                "contract": undone["contract"], "candidate_sha": undone["restored"] or None,
+                "baseline_sha": undone["taken_back"], "operator": undone["operator"],
+                "operator_reason": undone["reason"]}
     status = AGENT_MERGED if merged_by == "agent" else HUMAN_MERGED
     return {"status": status, "pr_id": seen.get("pr"), "contract": seen.get("contract")}
 
@@ -830,6 +866,81 @@ def restore_pending_pr(
     return "\n".join(lines) if lines else None
 
 
+def request_rollback(vcs: VersionControl, store: episodic.EpisodicStore, spec: Any, *,
+                     operator: str, reason: str, base: str, repo: str | None
+                     ) -> tuple[PullRequest, rollback.Rollback]:
+    """Open the PR that puts *spec*'s previous merged version back (OMNI-359).
+
+    Raises :class:`sis.rollback.Refused` when there is none, or when a PR that
+    may be *spec*'s is still open: two open changes of one file would each be
+    decided without the other. Merges nothing.
+    """
+    names = [c.name for c in REGISTERED_CONTRACTS]
+    waiting = feature_mod.holding(feature_mod.awaiting_decision(vcs.open_prs()), spec.name,
+                                  names, per_contract=True)
+    if waiting:
+        raise rollback.Refused(
+            f"PR {waiting[0].id} ({waiting[0].title}) is still open; merge or close it first")
+    merged = vcs.landed_prs()
+    own = [pr for pr in merged if pr.merge_sha
+           and feature_mod.contract_from_title(pr.title, names) == spec.name]
+    path = spec.target_path
+    live = vcs.live_target_source(path)
+    undone = [found.taken_back for _, found in rollback.merged_rollbacks(merged)
+              if found.contract == spec.name]
+    back = rollback.previous(live, (
+        rollback.Version(pr.id, vcs.read_file(pr.merge_sha, path)) for pr in own), undone)
+    asked = rollback.Rollback(contract=spec.name, restored=back.sha,
+                              taken_back=rollback.sha_of(live), operator=operator, reason=reason)
+    branch = vcs.create_branch(rollback.branch(asked), base=base).name
+    pr = vcs.open_pr(branch, rollback.title(asked), artifact=back.source, path=path,
+                     body=rollback.body(asked, path, back.pr_id))
+    # Remembered like a cycle's own, so a restart on this box resolves it too.
+    remember_pending_pr(store, {
+        "status": "verified_awaiting_human_merge", "pr_id": pr.id, "contract": spec.name,
+        "canary": {"version": f"{branch}@{pr.id}"}}, repo=repo)
+    return pr, asked
+
+
+def settle_rollbacks(handles: Mapping[str, Any], store: episodic.EpisodicStore) -> str | None:
+    """Record every merged rollback the log does not hold yet (OMNI-359). Never raises.
+
+    A loop that waits on the PR observes its merge like any other. This finds
+    one merged while no loop watched, or asked for from another box: version
+    control holds it either way. The contract's latest merge also becomes its
+    live version. Returns the console lines, or None.
+    """
+    try:
+        merged = ray.get(handles["Workspace"].landed_prs.remote())
+        if not (found := rollback.merged_rollbacks(merged)):
+            return None
+        held = {(e.pr_id, e.baseline_sha) for e in holdout.recorded_events(store)
+                if e.outcome == rollback.OUTCOME}
+        names = {c.name for c in REGISTERED_CONTRACTS}
+        lines = [_settle_rollback(handles, store, pr, undone, merged)
+                 for pr, undone in reversed(found)
+                 if undone.contract in names and (pr.id, undone.taken_back) not in held]
+    except Exception as exc:  # noqa: BLE001 - the log's own memory still stands
+        return f"[sis] WARNING: merged rollbacks not read ({type(exc).__name__}: {exc})"
+    return "\n".join(lines) or None
+
+
+def _settle_rollback(handles: Mapping[str, Any], store: episodic.EpisodicStore,
+                     pr: PullRequest, undone: rollback.Rollback,
+                     merged: Sequence[PullRequest]) -> str:
+    devops, names = handles["DevOps"], [c.name for c in REGISTERED_CONTRACTS]
+    latest = next(p.id for p in merged if p.id == pr.id or
+                  feature_mod.contract_from_title(p.title, names) == undone.contract)
+    if latest == pr.id:
+        ray.get(devops.adopt_pending.remote(pr.id, f"{pr.branch}@{pr.id}", undone.contract))
+    seen = ray.get(devops.rolled_back.remote(pr.id)) or dataclasses.asdict(undone)
+    record_decision(store, {"pr": pr.id, "merged": True, "promoted": True, "rollback": seen})
+    forget_pending_pr(store, pr.id)
+    return (f"[sis] PR {pr.id} rolled {undone.contract} back from {undone.taken_back} to "
+            f"{seen['restored'] or 'its previous version'}; the version taken back is refused "
+            "from now on")
+
+
 def _restore_one(handles: Mapping[str, Any], store: episodic.EpisodicStore,
                  record: Mapping[str, Any], *, repo: str) -> str:
     pr_id, contract = str(record["pr_id"]), record.get("contract")
@@ -1003,6 +1114,8 @@ def bootstrap() -> dict[str, Any]:
     # A PR the last run left for a human is still pending until a human says
     # otherwise (OMNI-126): restored before any cycle can propose it again.
     if (line := restore_pending_pr(handles, store, repo=durable_vcs())) is not None:
+        print(line, file=sys.stderr)
+    if (line := settle_rollbacks(handles, store)) is not None:
         print(line, file=sys.stderr)
 
     if held_open:
@@ -1264,6 +1377,7 @@ def run_cycle(
     contract_name: str | None = None,
     canary_backend: str | None = None,
     retrain: bool = False,
+    allowance_usd: float | None = None,
 ) -> dict[str, Any]:
     """Run one full intake→spec→epic→story→implement→review→canary cycle.
 
@@ -1285,6 +1399,12 @@ def run_cycle(
     skipped and the SWE proposes from the merged module. The result's
     ``proposed`` says whether a proposal came back (OMNI-254), which is what
     the futility stop counts.
+
+    *allowance_usd* is the most this cycle may spend, below what the spend cap
+    has left: a modelled actor's budget share while another has work too
+    (:mod:`sis.budget_share`, OMNI-358). A workbench proposal is given less to
+    spend to stay within it; a retry that would pass it is not made. None, one
+    actor's run, changes nothing.
 
     **An exception inside a cycle is an outcome, not a crash** (OMNI-55, M16).
     Whatever raises once the cycle has started (a 403 from the VCS, a 500 from
@@ -1338,6 +1458,18 @@ def run_cycle(
         print(f"[sis] {standing}", file=sys.stderr)
     uses_workbench = workbench.applies(named_spec, backend, runs)
     asked_usd, estimate_usd = estimate_usd, reserved_usd(named_spec, estimate_usd)
+    full_usd, needed_usd = estimate_usd, 0.0
+    if allowance_usd is not None:
+        needed_usd = least_usd(named_spec, asked_usd)
+        estimate_usd = min(full_usd, allowance_usd)
+    bench_review_usd = _bench_review_usd(named_spec)
+
+    def _spend_limit(reserved: float) -> dict[str, float]:
+        """What a proposal may spend of *reserved*, where that is less than usual."""
+        if bench_review_usd is None or reserved >= full_usd:
+            return {}
+        return {"spend_usd": max(0.0, reserved - bench_review_usd)}
+
     ceo, pm, cto, designer, swe, qa, devops = (
         handles["CEO"], handles["PM"], handles["CTO"],
         handles["Designer"], handles["SWE"], handles["QA"], handles["DevOps"],
@@ -1572,6 +1704,10 @@ def run_cycle(
                      f"holdout budget spent: {budget.contract}", holdout.refusal(budget))
                 return _record({"status": holdout.HOLDOUT_SPENT,
                                 "holdout": budget.as_dict()})
+        # A rollback merged since the last cycle: this one starts from the
+        # restored version and refuses the one taken back (OMNI-359).
+        if (line := settle_rollbacks(handles, store)) is not None:
+            print(line, file=sys.stderr)
         # A staged sensor column to judge, or its held model to bring (OMNI-367).
         turn = next_turn(handles, store, named_spec)
         if turn is not None and turn.refused:
@@ -1587,10 +1723,12 @@ def run_cycle(
                 and isinstance(named_spec, FeatureContract)
                 and not (ray.get(sm.feature.remote(named_spec.name)) or {}).get("steps")):
             state = ray.get(ceo.state_snapshot.remote())
+            available = (float(ray.get(ceo.economics.remote())["budget_usd"])
+                         - float(state["spent_usd"]) - float(state["reserved_usd"]))
             slots = parallel_slots(
                 named_spec, wanted, estimate_usd=asked_usd,
-                available_usd=(float(ray.get(ceo.economics.remote())["budget_usd"])
-                               - float(state["spent_usd"]) - float(state["reserved_usd"])),
+                available_usd=(available if allowance_usd is None
+                               else min(available, allowance_usd)),
                 judgements_left=budget.remaining if budget is not None else None)
             if slots is None or slots.width < wanted:
                 print(f"[sis] {wanted} candidates at once asked for, "
@@ -1604,7 +1742,10 @@ def run_cycle(
         if slots is not None:
             approved = ray.get(ceo.reserve_slots.remote(slots.reservations()))
         else:
-            approved = ray.get(ceo.reserve.remote(float(seen["reserved"])))
+            # Below what the cycle needs, a share is refused as the cap would be.
+            bringing = turn is not None and turn.kind == staged_cycle.BRING
+            approved = (bringing or estimate_usd >= needed_usd) and ray.get(
+                ceo.reserve.remote(float(seen["reserved"])))
         if not approved:
             settled = int(ray.get(ceo.state_snapshot.remote())["version"]) != before_version
             if settled and (unsaved := _persist_brakes()) is not None:
@@ -1698,7 +1839,8 @@ def run_cycle(
             # replaces all of it. Only a held model's review was reserved, and
             # this step may ask for a proposal.
             elif turn is not None and float(seen["reserved"]) < estimate_usd:
-                if not ray.get(ceo.reserve_retry.remote(0.0, estimate_usd)):
+                if estimate_usd < needed_usd or not ray.get(
+                        ceo.reserve_retry.remote(0.0, estimate_usd)):
                     trip = _neutral()
                     return _record({"status": "budget_denied", "spec_id": spec_id,
                                     "story_id": story_id,
@@ -1709,7 +1851,8 @@ def run_cycle(
                     return _record({"status": "circuit_breaker_open", "breaker_bug_id": bug_id,
                                     "brakes_unpersisted": str(unsaved)})
         pending = swe.implement.remote(story_id, contract_name, earlier=earlier,
-                                      retrain=improving, **brought)
+                                      retrain=improving, **brought,
+                                      **_spend_limit(estimate_usd))
         # From here the SWE may pay for a proposal. Its step reports the cost
         # even when it fails (OMNI-55), unless its process dies: then the
         # cost is unknown, and _failed charges the reservation (OMNI-157).
@@ -1720,7 +1863,8 @@ def run_cycle(
 
         def _again(limit: int) -> dict[str, Any]:
             pending = swe.implement.remote(story_id, contract_name, limit,
-                                           earlier=earlier, retrain=improving)
+                                           earlier=earlier, retrain=improving,
+                                           **_spend_limit(float(seen["reserved"])))
             seen["implementing"] = True
             again: dict[str, Any] = ray.get(pending)
             seen["implementing"] = False
@@ -1748,7 +1892,8 @@ def run_cycle(
                 made: Proposal = ray.get(worker.propose.remote(
                     {"current_source": merged, "baseline_latency": 0.0,
                      "contract": exam.contract, "history": turn.notes, "findings": (),
-                     "task": turn.task, "output_limit": limit}, number=1, spend_usd=None))
+                     "task": turn.task, "output_limit": limit}, number=1,
+                    spend_usd=_spend_limit(float(seen["reserved"])).get("spend_usd")))
         except ray.exceptions.RayError as exc:
             # Its process ended: what it spent is unknown, so all of it is charged.
             made = Proposal(None, float(seen["reserved"]), failure="error",
@@ -1823,11 +1968,17 @@ def run_cycle(
                     f"proposer.workbench_spend_usd (${wb_spend:g}) cannot cover "
                     f"{retry_limit} output tokens (${wb_min:.2f})")
             else:
+                share_left = (math.inf if allowance_usd is None else allowance_usd - cost_usd)
                 retry_estimate = (
-                    estimate_usd if uses_workbench
+                    min(estimate_usd, max(share_left, needed_usd)) if uses_workbench
                     else _cross_model_retry_estimate_usd(
                         retry_limit, impl.get("model"), seen_input_tokens=seen_input))
-                if not ray.get(ceo.reserve_retry.remote(cost_usd, retry_estimate)):
+                if retry_estimate > share_left:
+                    impl["reason"] = (f"{impl['reason']}; not retried at {retry_limit}: the "
+                                      f"retry's ${retry_estimate:.2f} would pass the "
+                                      f"${share_left + cost_usd:.2f} this actor may spend on "
+                                      "the cycle")
+                elif not ray.get(ceo.reserve_retry.remote(cost_usd, retry_estimate)):
                     impl["reason"] = (f"{impl['reason']}; not retried at {retry_limit}: the "
                                       f"retry's ${retry_estimate:.2f} would breach the spend cap")
                 else:

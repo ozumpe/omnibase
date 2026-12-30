@@ -113,6 +113,7 @@ _GATE_SENTENCES: Mapping[str, str] = {
     "slo_error": "It failed while its service level was measured.",
     "tampering": "It tried to change its own exam.",
     "policy": "It changed code it is not allowed to change.",
+    "taken_back": "A human had already taken this version back.",
     "review": "Its own review did not approve it.",
     "review_requested": "Its own review asked for changes.",
     "proposer": "The model gave no finished answer, so there was nothing to judge.",
@@ -127,6 +128,7 @@ _OUTCOMES: Mapping[str, tuple[str, str]] = {
     "feature_step": ("step passed", "pass"),
     "human_merged": ("merged by a human", "merge"),
     "agent_merged": ("merged by the agent", "merge"),
+    "human_rollback": ("rolled back by a human", "merge"),
     "promoted": ("promoted", "merge"),
     "human_declined": ("closed by a human", "close"),
     "rolled_back": ("rejected", "reject"),
@@ -145,6 +147,7 @@ _OUTCOME_SENTENCES: Mapping[str, str] = {
     "human_merged": "A human read the pull request and merged it.",
     "agent_merged": ("Its own review approved it and every gate passed, so the agent "
                      "merged it into develop."),
+    "human_rollback": "A human put the previous merged version back.",
     "human_declined": "A human read the pull request and closed it without merging.",
     "not_judged": ("Several candidates were written at the same time, and the step ended "
                    "before this one's turn."),
@@ -252,7 +255,8 @@ def merged_at(records: Iterable[Mapping[str, Any]], contract: str) -> str | None
     """When *contract*'s latest merge was seen, as the records say. Pure."""
     seen = [str(record.get("ts") or "") for record in records
             if record.get("contract") == contract
-            and record.get("outcome") in ("human_merged", "agent_merged", "promoted")]
+            and record.get("outcome") in ("human_merged", "agent_merged", "promoted",
+                                          "human_rollback")]
     return max(seen, default=None)
 
 

@@ -6,6 +6,8 @@
     python -m sis.admin reset-breaker --reason "state file repaired; spend checked"
     python -m sis.admin holdout       # each contract's holdout budget; no loop needed
     python -m sis.admin futility      # where each contract's retrain stop stands (OMNI-228)
+    python -m sis.admin actors        # each modelled actor's spend, verdicts, judgements
+    python -m sis.admin rollback --contract ca_price_wholesale --reason "worse on live weeks"
     python -m sis.admin reset-futility --contract ca_price_wholesale --reason "new input added"
 
 Before this, ``CEO.reset_breaker()`` had no caller outside the tests (KNOWN_ISSUES
@@ -51,10 +53,11 @@ from sis.operator import (
 )
 
 if TYPE_CHECKING:
-    from sis.episodic import EpisodicStore
+    from sis.episodic import EpisodicEvent, EpisodicStore
+    from sis.holdout import Budget
 
 ACTIONS = ("status", "pause", "resume", "reset-breaker", "holdout", "futility",
-           "reset-futility")
+           "actors", "reset-futility", "rollback")
 
 
 @dataclass(frozen=True)
@@ -89,6 +92,9 @@ def plan(action: str, snapshot: Mapping[str, Any], reason: str) -> Plan:
                     refused=True)
     if action == "reset-futility":
         return Plan(None, "reset-futility writes the episodic records (reset_futility); "
+                          "it changes nothing in the CEO")
+    if action == "rollback":
+        return Plan(None, "rollback opens a PR (request_rollback); "
                           "it changes nothing in the CEO")
     paused = snapshot.get("paused")
     if action == "pause":
@@ -153,20 +159,39 @@ def holdout_lines() -> list[str]:
     raising a budget is a human's edit of the contract or of
     ``brakes.holdout_budget``, never an action here.
     """
-    from sis import config, episodic, holdout
-    from sis.contract import REGISTERED_CONTRACTS
+    from sis import episodic, holdout
 
     events = holdout.recorded_events(episodic.get_episodic_store())
+    return [b.describe() + (" (SPENT: no cycle on it runs)" if b.exhausted else "")
+            for b in _holdout_budgets(events)] or [
+                "no registered contract has held-out backtests"]
+
+
+def _holdout_budgets(events: list[EpisodicEvent]) -> list[Budget]:
+    """The holdout budget of each registered contract that has held-out backtests."""
+    from sis import config, holdout
+    from sis.contract import REGISTERED_CONTRACTS
+
     default = int(config.get("brakes.holdout_budget"))
-    lines = []
+    held = []
     for spec in REGISTERED_CONTRACTS:
         repeats = holdout.counts_repeats(
             spec.holdout_count_repeats, bool(config.get("brakes.holdout_count_repeats")))
         b = holdout.budget(spec.name, spec.backtests, spec.holdout_budget, default, events,
                            count_repeats=repeats)
         if b is not None:
-            lines.append(b.describe() + (" (SPENT: no cycle on it runs)" if b.exhausted else ""))
-    return lines or ["no registered contract has held-out backtests"]
+            held.append(b)
+    return held
+
+
+def actor_lines() -> list[str]:
+    """What the episodic log holds for each modelled actor (OMNI-358). Read-only."""
+    from sis import actor_log, episodic, holdout, modelled_actors
+
+    events = holdout.recorded_events(episodic.get_episodic_store())
+    used = {b.contract: b.used for b in _holdout_budgets(events)}
+    return [a.describe() for a in actor_log.accounts(
+        events, modelled_actors.MODELLED_ACTORS, used)]
 
 
 def saved_deployment_lines(store: EpisodicStore) -> list[str]:
@@ -232,6 +257,49 @@ def reset_futility(contract: str, reason: str) -> tuple[int, str]:
     return 0, f"futility reset for {contract}: its retrains count from zero. {after}"
 
 
+def request_rollback(contract: str, reason: str) -> tuple[int, str]:
+    """Open the PR that puts *contract*'s previous merged version back (OMNI-359).
+
+    No running loop is needed: a loop anywhere finds the PR in version
+    control. Refused without a contract, a written reason, or a repository.
+    """
+    from sis import episodic, org, rollback
+    from sis.adapters import InMemoryTelemetry
+    from sis.adapters_real import GitHubVersionControl
+    from sis.contract import REGISTERED_CONTRACTS
+    from sis.settings import cached_settings, version_control_base
+
+    known = {spec.name: spec for spec in REGISTERED_CONTRACTS}
+    if contract not in known:
+        return 1, (f"rollback needs --contract, one of {', '.join(sorted(known))}; "
+                   f"got {contract!r}")
+    if len(reason.strip()) < MIN_JUSTIFICATION_CHARS:
+        return 1, (f"rollback needs --reason of at least {MIN_JUSTIFICATION_CHARS} "
+                   "characters: the PR and the log will say it is why")
+    repo = org.durable_vcs()
+    settings = cached_settings()
+    if repo is None or settings.github is None:
+        return 1, ("rollback needs the real GitHub adapter (SIS_ADAPTERS=real and a token): "
+                   "an in-memory PR would end with this command")
+    operator = local_operator()
+    try:
+        pr, asked = org.request_rollback(
+            GitHubVersionControl(settings.github, InMemoryTelemetry()),
+            episodic.get_episodic_store(), known[contract], operator=operator, reason=reason,
+            base=version_control_base(settings), repo=repo)
+    except rollback.Refused as exc:
+        return 1, f"{contract} is not rolled back: {exc}"
+    append_audit([AuditEntry(
+        at=datetime.datetime.now(datetime.UTC).isoformat(),
+        path=f"rollback.{contract}", tier="admin",
+        before={"version": asked.taken_back}, after={"version": asked.restored, "pr": pr.id},
+        justification=reason, note="sis.admin", operator=operator,
+    )], OPERATOR_AUDIT_JSONL)
+    return 0, (f"PR {pr.id} on {repo} puts {contract} back from {asked.taken_back} to "
+               f"{asked.restored}. Nothing changes until a human merges it; closing it "
+               "leaves everything as it is.")
+
+
 def _audit(action: str, before: Mapping[str, Any], after: Mapping[str, Any],
            reason: str, note: str = "sis.admin") -> None:
     append_audit([AuditEntry(
@@ -247,7 +315,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=ACTIONS)
     parser.add_argument("--reason", default="", help="why — recorded in the audit log")
-    parser.add_argument("--contract", default="", help="the contract reset-futility resets")
+    parser.add_argument("--contract", default="",
+                        help="the contract that reset-futility or rollback is for")
     args = parser.parse_args(argv)
     if args.action == "holdout":
         print("\n".join(holdout_lines()))
@@ -255,8 +324,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.action == "futility":
         print("\n".join(futility_lines()))
         return 0
+    if args.action == "actors":
+        print("\n".join(actor_lines()))
+        return 0
     if args.action == "reset-futility":
         code, message = reset_futility(args.contract, args.reason)
+        print(message, file=sys.stderr if code else sys.stdout)
+        return code
+    if args.action == "rollback":
+        code, message = request_rollback(args.contract, args.reason)
         print(message, file=sys.stderr if code else sys.stdout)
         return code
 

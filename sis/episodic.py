@@ -93,6 +93,8 @@ class EpisodicEvent:
     cycle_id: str
     ts: str
     # outcome: verified_awaiting_human_merge | human_merged | agent_merged |
+    #          human_rollback (sis.rollback: candidate_sha is the version put
+    #          back, baseline_sha the one taken back) |
     #          rolled_back | qa_rejected |
     #          not_judged (a parallel step's, NOT_JUDGED) |
     #          passed_on_staged (STAGED_PASS) |
@@ -117,6 +119,7 @@ class EpisodicEvent:
     #                         by nothing, still recognised for old rows)
     #            | harness   ("harness" = the gate could not run, not a verdict
     #                         on the candidate)
+    #            | taken_back (a person rolled this exact version back, OMNI-359)
     #            | error     (an exception inside the cycle, OMNI-55: no gate's
     #                         verdict at all)
     #            | canary_evidence | canary_invariant | canary_disagreement
@@ -199,6 +202,9 @@ class EpisodicEvent:
     # lineage, so the weeks are what the holdout budget counts it by. None for
     # every judgement on specs/ and on older rows.
     staged_weeks: str | None = None
+    # Who asked for a rollback, and why (OMNI-359). None for every other record.
+    operator: str | None = None
+    operator_reason: str | None = None
 
     @staticmethod
     def new_cycle_id() -> str:
@@ -481,6 +487,7 @@ _DUCK_TYPES: dict[str, str] = {
     "gauntlet_seed": "BIGINT", "worst_miss": "DOUBLE",
     "turns": "BIGINT", "last_output_tokens": "BIGINT", "last_output_limit": "BIGINT",
     "step_id": "VARCHAR", "slot": "BIGINT", "staged_weeks": "VARCHAR",
+    "operator": "VARCHAR", "operator_reason": "VARCHAR",
 }
 assert tuple(_DUCK_TYPES) == _FIELD_NAMES, "DuckDB schema drifted from EpisodicEvent"
 
@@ -761,6 +768,8 @@ def event_from_cycle_result(
         step_id=_opt_str(result.get("step_id")),
         slot=_opt_count(result.get("slot")),
         staged_weeks=_opt_str(result.get("staged_weeks")),
+        operator=_opt_str(result.get("operator")),
+        operator_reason=_opt_str(result.get("operator_reason")),
     )
 
 

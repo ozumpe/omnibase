@@ -541,6 +541,8 @@ SCHEMA: tuple[Key, ...] = (
         "What starts a cycle in --loop mode: 'repeat' runs the contract's canned "
         "proposal every interval; 'model-error' runs one only when the predictor's "
         "scored error series is in sustained breach of model_error.* (OMNI-197). "
+        "With no contract chosen it watches every declared modelled actor in one "
+        "loop, a budget share each (OMNI-358). "
         "The brakes, spend cap and breaker apply either way.",
         choices=("repeat", "model-error")),
 

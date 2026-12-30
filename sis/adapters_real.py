@@ -619,6 +619,8 @@ class GitHubVersionControl:
             merged=bool(data.get("merged", False)),
             path=path or "",
             closed=data.get("state") == "closed",  # merged or declined (OMNI-57)
+            merge_sha=str(data.get("merge_commit_sha") or "") if data.get("merged") else "",
+            body=str(data.get("body") or ""),
         )
 
     def open_prs(self) -> list[PullRequest]:
@@ -633,6 +635,27 @@ class GitHubVersionControl:
         return [PullRequest(id=str(p["number"]), branch=str(p["head"]["ref"]),
                             title=str(p.get("title", "")))
                 for p in cast("list[dict[str, Any]]", listing.json())]
+
+    def landed_prs(self) -> list[PullRequest]:
+        # GitHub cannot sort by merge time, so every page is read, then sorted.
+        merged: list[dict[str, Any]] = []
+        for page in range(1, self._MAX_PR_PAGES + 1):
+            listing = self._http.get(self._api("/pulls"), params={
+                "state": "closed", "base": self._s.default_base,
+                "per_page": 100, "page": page})
+            listing.raise_for_status()
+            prs = cast("list[dict[str, Any]]", listing.json())
+            merged += [p for p in prs if p.get("merged_at")]
+            if len(prs) < 100:
+                break
+        else:
+            raise RuntimeError(f"more than {self._MAX_PR_PAGES * 100} closed PRs; "
+                               "cannot tell which were merged last")
+        merged.sort(key=lambda p: str(p["merged_at"]), reverse=True)
+        return [PullRequest(id=str(p["number"]), branch=str(p["head"]["ref"]),
+                            title=str(p.get("title") or ""), merged=True, closed=True,
+                            merge_sha=str(p.get("merge_commit_sha") or ""),
+                            body=str(p.get("body") or "")) for p in merged]
 
     def close_pr(self, pr_id: str, *, comment: str) -> PullRequest:
         current = self.get_pr(pr_id, path=None)
