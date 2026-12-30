@@ -166,6 +166,10 @@ GUARDRAIL_PATHS: tuple[str, ...] = (
     # What each modelled actor may spend while another has work, and whose cycle
     # runs next (OMNI-358): a loop able to edit it could starve one of them.
     "sis/budget_share.py",
+    # Which merged version a rollback puts back, and which one is refused from
+    # then on (OMNI-359): a loop able to edit it could bring a model back that a
+    # person took out.
+    "sis/rollback.py",
     # The LLM boundary (OMNI-275, OMNI-278): fail-closed billing on lost calls,
     # API-key handling, outbound HTTP transport, and reviewer client wiring.
     "sis/llm.py",

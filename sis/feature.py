@@ -71,17 +71,20 @@ def awaiting_decision(prs: Iterable[PullRequest]) -> list[PullRequest]:
     return [pr for pr in prs if pr.branch.startswith(BRANCH_PREFIX)]
 
 
-_TITLE = re.compile(r"(?:Optimise|Build) (?P<contract>[\w-]+): \d+ steps? \(")
+_TITLE = re.compile(r"(?:Optimise|Build) (?P<contract>[\w-]+): \d+ steps? \("
+                    r"|Roll back (?P<rolled>[\w-]+): ")
 
 
 def contract_from_title(title: str, known: Iterable[str]) -> str | None:
     """The contract a feature PR's title names (see :func:`pr_title`), if *known*.
 
+    A rollback's title (:func:`sis.rollback.title`) names one too.
+
     Only a registered name comes back: a title is text a human can edit, and
     an unknown name would only be a lookup that finds nothing later.
     """
     match = _TITLE.match(title)
-    name = match.group("contract") if match else None
+    name = (match["contract"] or match["rolled"]) if match else None
     return name if name in set(known) else None
 
 
@@ -241,7 +244,32 @@ def with_rejection(feature: dict[str, Any], candidate_sha: str, baseline_sha: st
         return noted
     entry = {"candidate": candidate_sha, "baseline": baseline_sha, "reason": judged.detail,
              verdict.KEY: judged.to_dict()}
-    return {**noted, "rejected": [*feature.get("rejected", []), entry][-MAX_REJECTED:]}
+    return {**noted, "rejected": _remember(feature, entry)}
+
+
+def _remember(feature: Mapping[str, Any], entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """The last :data:`MAX_REJECTED` rejections, and every version a person took back."""
+    kept = [*feature.get("rejected", []), entry]
+    judged = [e for e in kept if not e.get(verdict.TAKEN_BACK)]
+    return [e for e in kept if e.get(verdict.TAKEN_BACK)] + judged[-MAX_REJECTED:]
+
+
+def with_taken_back(feature: dict[str, Any], earlier: Iterable[Mapping[str, Any]],
+                    contract: str) -> dict[str, Any]:
+    """*feature* knowing which merged versions of *contract* a person took back. Pure.
+
+    From the entries :func:`sis.rollback.taken_back` made of the log. Unlike a
+    gate's rejection, one holds against every baseline (OMNI-359).
+    """
+    known = {e["candidate"] for e in feature.get("rejected", []) if e.get(verdict.TAKEN_BACK)}
+    for entry in earlier:
+        if (not entry.get(verdict.TAKEN_BACK) or entry["contract"] != contract
+                or entry["candidate"] in known):
+            continue
+        known.add(entry["candidate"])
+        feature = {**with_note(feature, str(entry["reason"])),
+                   "rejected": _remember(feature, dict(entry))}
+    return feature
 
 
 def rejected_before(feature: Mapping[str, Any] | None, candidate_sha: str,
@@ -255,7 +283,8 @@ def rejected_before(feature: Mapping[str, Any] | None, candidate_sha: str,
     OMNI-208 has no typed verdict, and its reason is read as a record.
     """
     for entry in reversed((feature or {}).get("rejected", [])):
-        if entry["candidate"] == candidate_sha and entry["baseline"] == baseline_sha:
+        if entry["candidate"] == candidate_sha and (
+                entry["baseline"] == baseline_sha or entry.get(verdict.TAKEN_BACK)):
             return verdict.read(entry) or Verdict.of("unknown", str(entry["reason"]))
     return None
 
@@ -285,7 +314,8 @@ def earlier_rejections(events: Iterable[episodic.EpisodicEvent]) -> list[dict[st
             continue
         # A record: its gate as the log wrote it, or as its reason reads.
         gate = event.reject_gate or verdict.legacy_gate(reason)
-        if _RESUBMITTED in reason or gate in _NOT_THE_CANDIDATES:
+        if (_RESUBMITTED in reason or gate in _NOT_THE_CANDIDATES
+                or gate == verdict.TAKEN_BACK):
             continue
         entry: dict[str, Any] = {"contract": event.contract, "candidate": event.candidate_sha,
                                  "baseline": event.baseline_sha, "reason": reason}
@@ -315,8 +345,7 @@ def with_earlier_runs(feature: dict[str, Any], earlier: Iterable[Mapping[str, An
         remembered = {"candidate": key[0], "baseline": key[1], "reason": entry["reason"]}
         if verdict.KEY in entry:
             remembered[verdict.KEY] = entry[verdict.KEY]
-        feature = {**noted,
-                   "rejected": [*feature.get("rejected", []), remembered][-MAX_REJECTED:]}
+        feature = {**noted, "rejected": _remember(feature, remembered)}
     return feature
 
 
@@ -325,8 +354,11 @@ def resubmitted(judged: Verdict) -> Verdict:
 
     The same gate and kind, its sentence marked as a repeat: a converged
     target that keeps proposing the same module must still stop politely
-    (OMNI-138), not trip the breaker on duplicates.
+    (OMNI-138), not trip the breaker on duplicates. A version a person took
+    back was not rejected by a gate, so its own sentence stands.
     """
+    if judged.gate == verdict.TAKEN_BACK:
+        return judged
     return Verdict.of(judged.gate, f"{judged.detail} {_RESUBMITTED} identical to a candidate "
                                    "already rejected against this baseline, not judged again]")
 

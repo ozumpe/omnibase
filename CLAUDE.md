@@ -60,7 +60,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 - **A broken sandbox is never blamed on the candidate** (`gauntlet.probe_sandbox`, `harness:` verdicts).
 - **No feature PR opens without the agent's own approving review** (`sis/review.py`).
 - **Policy (`sis/policy.py`):**
-  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, canary, metrics, load generator and paths, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace, approved sources, event signal, replay, fixture builder, columns, adoption, staged exam/cycle, pretest, memorised, scenarios, prediction error, modelled actors, scoring, holdout budget, futility stop, brakes, parallel plan, budget share, workbench, contract author, fixture attestation, site export, `specs/`, cost, LLM boundary and log, config, settings, adapters, Serve replica code, `Dockerfile.gauntlet` and its pins, the policy.
+  - FORBIDDEN (never, no override): gauntlet and verdicts, canonicaliser, canary, metrics, load generator and paths, sandbox worker, review, AI promotion, contract layer, ports, sensor door, trace, approved sources, event signal, replay, fixture builder, columns, adoption, staged exam/cycle, pretest, memorised, scenarios, prediction error, modelled actors, scoring, holdout budget, futility stop, brakes, parallel plan, budget share, rollback, workbench, contract author, fixture attestation, site export, `specs/`, cost, LLM boundary and log, config, settings, adapters, Serve replica code, `Dockerfile.gauntlet` and its pins, the policy.
   - STRICT: other engine code; needs an opt-in plus human approval.
   - SOFT: the `runtime/` targets.
   - The guardrail classification always wins.
@@ -112,6 +112,6 @@ Latest release: **v0.13.0** (2026-12-29); the AWS box runs the latest tag, not
 `develop`. Next work is in Jira; defects in `docs/KNOWN_ISSUES.md`.
 - omnitrack Phases A and B are done; Phase C is under way with `ca_price_wholesale_dist` (OMNI-316), the first stochastic contract.
 
-Two traps worth knowing before writing similar code:
+Two traps worth knowing:
 - Anti-gaming is only as strong as the input distribution.
 - Env vars don't reach the role actors after `bootstrap()`. Pass per-cycle settings as arguments.

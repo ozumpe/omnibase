@@ -49,6 +49,11 @@ NEUTRAL_OUTCOMES: dict[str, str] = {
 }
 
 
+# A person took this exact version back after it was merged (OMNI-359): it is
+# refused before any gate runs, whatever it would be judged against.
+TAKEN_BACK = "taken_back"
+
+
 def kind_of(gate: str) -> Kind:
     """The kind a gate's refusal always has. Pure.
 

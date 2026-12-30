@@ -767,7 +767,7 @@ touch the code a rule is about. History (what changed when) belongs in
     column (`sis/staged_exam.py`, OMNI-350) and when a cycle does it
     (`sis/staged_cycle.py`, OMNI-367), how a step with several candidates divides its
     spend (`sis/parallel.py`, OMNI-353), what each modelled actor may spend while
-    another has work and whose cycle runs next (`sis/budget_share.py`, OMNI-358), what a candidate may remember of its exam and
+    another has work and whose cycle runs next (`sis/budget_share.py`, OMNI-358), which merged version a rollback restores and bars (`sis/rollback.py`, OMNI-359), what a candidate may remember of its exam and
     which weeks count then (`sis/memorised.py`, OMNI-226), which scenario generator drives a twin (`sis/scenarios.py`,
     OMNI-34; the generator itself is `specs/scenarios.py`), how a predictor's
     error is computed (`sis/prediction_error.py`, OMNI-36), which actors are
@@ -1301,6 +1301,22 @@ in `CHANGELOG.md`):
   run (`loop.holding_deployments`). A PR whose contract cannot be told has a
   slot of its own, which holds every run. `sis.admin status` and the operator
   console show one line per modelled actor.
+- **A person can roll one contract back** (OMNI-359, `sis/rollback.py`,
+  `sis.admin rollback`). The command opens a PR from
+  `feature/rollback-<contract>-<version taken back>` that restores the previous
+  merged version of the contract's target; a human merges it, and
+  `DevOps.observe_merge` applies it like any merge. Rules:
+  - Merged versions are read at each merged loop PR's merge commit
+    (`VersionControl.landed_prs`), never from branch commits: a feature's steps
+    were not merged by themselves.
+  - The PR is the record. `org.settle_rollbacks` runs at start and before each
+    cycle, and records any merged rollback the log does not hold, so one merged
+    while nothing ran, or asked for on another box, is not lost.
+  - The version taken back is refused against every baseline (gate
+    `taken_back`), before the gauntlet runs: no held-out judgement. It is known
+    by its exact hash.
+  - The restored version is not judged again. An unfinished feature of that
+    contract is dropped, because it started from the version taken back.
 - **It closes a PR it did not verify** (OMNI-70): a cycle that ends
   `qa_rejected`, `canary_rejected` or neutral after its PR opened closes that
   PR with a comment giving the outcome (`org.close_unverified_pr`,

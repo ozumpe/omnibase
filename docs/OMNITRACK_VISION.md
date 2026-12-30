@@ -215,7 +215,7 @@ built twice.
 Registry entries, a deploy slot per modelled actor, an episodic partition per actor, and a
 budget share. All four are built: the registry (OMNI-356, `sis/modelled_actors.py`), the
 slots (OMNI-357, one per contract), and one loop over every actor with a budget share each and
-the episodic log read per actor (OMNI-358, `sis/budget_share.py`, `sis/actor_log.py`). Mechanically the smallest of the five. **The CEO brake stays
+the episodic log read per actor (OMNI-358, `sis/budget_share.py`, `sis/actor_log.py`). One actor can be rolled back to its previous merged version while the others carry on (OMNI-359, `sis/rollback.py`). Mechanically the smallest of the five. **The CEO brake stays
 global** — N loops each honouring their own cap is N times the budget.
 
 ### E5 — Emergence gate

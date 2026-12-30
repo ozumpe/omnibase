@@ -418,6 +418,40 @@ With no loop running (no cluster to reach and `runtime/loop.lock` free), the
 same commands act on the saved CEO state instead, as the CEO would have, and
 say so (OMNI-248). A loop that holds the lock but cannot be reached is refused.
 
+### Roll one modelled actor back
+
+When a merged model turns out worse on live weeks (OMNI-359):
+
+```bash
+poetry run python -m sis.admin rollback --contract ca_price_wholesale \
+  --reason "worse than the version before it since the 11-23 week"
+```
+
+Run it anywhere with the real GitHub adapter configured; no loop is needed.
+
+1. It opens a PR that puts the previous merged version of that contract's one
+   file back, and prints the PR and both versions. The PR shows your reason and
+   your account name, so keep private values out of the reason. Nothing has
+   changed yet.
+2. **Merge the PR** to roll back, or close it to leave everything as it is.
+   While it is open it holds cycles like any other PR of the loop's.
+3. The loop sees the merge by itself, at the latest when it next starts or
+   begins a cycle, on any box. `sis.admin status` then shows the rollback's
+   branch as that actor's live version, and the log has a `human_rollback`
+   record: who asked, why, the version put back (`candidate_sha`) and the one
+   taken back (`baseline_sha`).
+
+From then on the restored version is the one scored at each capture, and the
+next retrain must beat it. The version taken back is refused if it is proposed
+again, before any gate runs. A rollback costs nothing and uses no held-out
+judgement. Other actors are not touched.
+
+It is refused while a PR for the contract is open (merge or close that first)
+and when there is no earlier merged version. "Merged version" means one merged
+through a PR titled by the loop: a file changed by a hand-made PR is not
+offered. A second rollback goes one version further back, never forward to a
+version already taken back.
+
 ---
 
 ## Level 3 — kernel-enforced sandbox (required for a real proposer)
