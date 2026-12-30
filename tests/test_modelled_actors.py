@@ -20,6 +20,7 @@ from sis.contract import (
     CA_PRICE_WHOLESALE,
     CA_PRICE_WHOLESALE_DIST,
     WC_GASOLINE_STOCKS,
+    WC_PRICE_EX_CA,
     FeatureContract,
 )
 from sis.episodic import JsonlEpisodicStore, ScoredWeek
@@ -64,7 +65,7 @@ def test_california_comes_first_and_keeps_the_configured_thresholds() -> None:
 
 def test_every_forecaster_belongs_to_the_actor_whose_target_it_forecasts() -> None:
     declared = [c for c in (CA_PRICE_PERSISTENCE, CA_PRICE_WHOLESALE, CA_PRICE_WHOLESALE_DIST,
-                            WC_GASOLINE_STOCKS)
+                            WC_GASOLINE_STOCKS, WC_PRICE_EX_CA)
                 if c is not None]
     assert list(error_series.forecasters()) == declared
     for contract in declared:

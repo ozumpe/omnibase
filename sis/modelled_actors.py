@@ -96,6 +96,22 @@ WC_GASOLINE_STOCKS = ModelledActor(
 )
 
 
+# Regular gasoline, all formulations, retail, on the West Coast (PADD 5) but California.
+OUTSIDE_CALIFORNIA = "PET.EMM_EPMR_PTE_R5XCA_DPG.W"
+
+WC_PRICE_EX_CA = ModelledActor(
+    name="wc_price_ex_ca",
+    target=OUTSIDE_CALIFORNIA,
+    unit="Dollars per Gallon",
+    contracts=("wc_price_ex_ca",),
+    live="wc_price_ex_ca",
+    # California's budget (model_error.mae_budget, $0.10), less by as much as
+    # this price moved less in a week on average from 2011 to 2019 ($0.035
+    # against $0.051). The breach length and the skill floor are the config's.
+    mae_budget=0.07,
+)
+
+
 def declared(*actors: ModelledActor) -> tuple[ModelledActor, ...]:
     """*actors* as a registry. Raises ``ValueError`` if two share a name, target or contract."""
     for what, values in (("name", [a.name for a in actors]),
@@ -109,7 +125,7 @@ def declared(*actors: ModelledActor) -> tuple[ModelledActor, ...]:
 
 
 # In order: the first one is what a run that names no forecaster watches.
-MODELLED_ACTORS: tuple[ModelledActor, ...] = declared(CA_PRICE, WC_GASOLINE_STOCKS)
+MODELLED_ACTORS: tuple[ModelledActor, ...] = declared(CA_PRICE, WC_GASOLINE_STOCKS, WC_PRICE_EX_CA)
 
 
 def of_contract(contract: str,
@@ -129,5 +145,6 @@ def parts_of(target: str, actors: Sequence[ModelledActor] | None = None) -> froz
     return next((a.parts for a in held if a.target == target), frozenset())
 
 
-__all__ = ["CALIFORNIA", "CA_PRICE", "MODELLED_ACTORS", "WC_GASOLINE_STOCKS",
-           "WEST_COAST_STOCKS", "ModelledActor", "declared", "of_contract", "parts_of"]
+__all__ = ["CALIFORNIA", "CA_PRICE", "MODELLED_ACTORS", "OUTSIDE_CALIFORNIA",
+           "WC_GASOLINE_STOCKS", "WC_PRICE_EX_CA", "WEST_COAST_STOCKS", "ModelledActor",
+           "declared", "of_contract", "parts_of"]

@@ -457,9 +457,17 @@ def test_a_series_the_question_does_not_show_is_left_out_and_needs_no_release_ev
 
 
 def test_the_shipped_build_shows_only_series_that_may_be_redistributed() -> None:
+    from sis import contract_author
+
     module = _script()
     public = module.FIXTURES["ca_price_next_week"]
-    assert public.question.inputs == EIA_PUBLIC_SERIES and not public.private
+    assert public.question.inputs <= EIA_PUBLIC_SERIES and not public.private
+    # Its inputs are named, not "every public series" (OMNI-364): those the
+    # approved fixture shows, so a series declared later cannot join a rebuild.
+    approved = pathlib.Path(contract_author.SPECS_DIR) / "ca_price_next_week" / "backtests"
+    shown = {r["series"] for path in approved.glob("*_fixture.json")
+             for r in json.loads(path.read_text(encoding="utf-8"))["args"][0]["readings"]}
+    assert public.question.inputs == shown
     assert SPOT not in EIA_PUBLIC_SERIES and {CA, US, STOCKS} <= EIA_PUBLIC_SERIES
     # The one that shows the spot price is private (OMNI-163).
     wholesale = module.FIXTURES["ca_price_wholesale"]

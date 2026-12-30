@@ -815,6 +815,7 @@ touch the code a rule is about. History (what changed when) belongs in
     until built), `runtime/ca_price_wholesale.py` (OMNI-163's, likewise),
     `runtime/ca_price_wholesale_dist.py` (OMNI-316's, likewise),
     `runtime/wc_gasoline_stocks.py` (OMNI-360's, likewise),
+    `runtime/wc_price_ex_ca.py` (OMNI-364's, likewise),
     extendable via
     `policy.target_paths` / `SIS_TARGET_PATHS`. **Guardrail classification always
     wins** — and that ordering is now load-bearing rather than tidy, because the

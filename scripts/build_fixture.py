@@ -117,6 +117,7 @@ DATA = pathlib.Path(__file__).resolve().parent / "data"
 PERSISTENCE_TARGET = of_contract("ca_price_persistence").target
 WHOLESALE_TARGET = of_contract("ca_price_wholesale").target
 STOCKS_TARGET = of_contract("wc_gasoline_stocks").target
+OUTSIDE_TARGET = of_contract("wc_price_ex_ca").target
 
 
 @dataclass(frozen=True)
@@ -159,8 +160,11 @@ WHOLESALE_INPUTS = frozenset({
     "PET.EMM_EPMRR_PTE_Y05LA_DPG.W", "PET.EMM_EPMRR_PTE_Y05SF_DPG.W", "PET.WGTSTP51.W",
     WHOLESALE_TARGET})
 
+# The same for the public one: every public series there was when it was approved.
+PERSISTENCE_INPUTS = WHOLESALE_INPUTS & EIA_PUBLIC_SERIES
 STOCKS_INPUTS = frozenset({
     STOCKS_TARGET, "PET.W_NA_YUP_R50_PER.W", CALIFORNIA})
+OUTSIDE_INPUTS = STOCKS_INPUTS | {OUTSIDE_TARGET, "PET.EMM_EPMRR_PTE_NUS_DPG.W"}
 
 FIXTURES = {
     # Committed under specs/, so it shows only what may be redistributed:
@@ -168,7 +172,7 @@ FIXTURES = {
     # refuses one in a public fixture in any case (OMNI-187).
     "ca_price_next_week": Fixture(
         PERSISTENCE_TARGET, datetime.date(2022, 8, 8), DATA / "eia_release_calendar_2021_2022.json",
-        "OMNI-35", inputs=EIA_PUBLIC_SERIES, last=datetime.date(2022, 11, 28)),
+        "OMNI-35", inputs=PERSISTENCE_INPUTS, last=datetime.date(2022, 11, 28)),
     # The spot price for Monday comes out on Wednesday and is taken as known on
     # Thursday at 17:00 ET (sis.adapters_real.eia_published), a day after the
     # retail price: the question waits for it.
@@ -182,6 +186,11 @@ FIXTURES = {
         STOCKS_TARGET, datetime.date(2020, 1, 3), DATA / "eia_release_calendar_2018_2026.json",
         "OMNI-360", inputs=STOCKS_INPUTS, horizon=datetime.timedelta(weeks=4),
         readme="FIXTURE.md"),
+    # All its prices come out together; the stocks and utilisation it shows are
+    # the report's of the week before.
+    "wc_price_ex_ca": Fixture(
+        OUTSIDE_TARGET, datetime.date(2020, 1, 6), DATA / "eia_release_calendar_2018_2026.json",
+        "OMNI-364", inputs=OUTSIDE_INPUTS, readme="FIXTURE.md"),
 }
 
 
@@ -189,7 +198,8 @@ FIXTURES = {
 # calendar covers, since every reading shown is checked against it. Extend the
 # calendar back (draft_release_calendar.py) for a longer split, then pass --first.
 TRAINING_FIRST = {"ca_price_wholesale": datetime.date(2018, 12, 3),
-                  "wc_gasoline_stocks": datetime.date(2018, 12, 3)}
+                  "wc_gasoline_stocks": datetime.date(2018, 12, 3),
+                  "wc_price_ex_ca": datetime.date(2018, 12, 3)}
 
 
 # Where promoted fixtures are: a private one's held-out weeks are read from

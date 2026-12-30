@@ -1007,12 +1007,60 @@ def _promoted_stocks() -> tuple[FeatureContract | None, str | None]:
 
 WC_GASOLINE_STOCKS, _STOCKS_PROBLEM = _promoted_stocks()
 
+# The third modelled actor to be built (OMNI-364, Phase D): next week's retail
+# price on the West Coast outside California, in the style of
+# ca_price_wholesale_dist, on public series only, so its episodes are in git.
+# Its baseline is the latest price plus the weekly changes of the year shown.
+# Shock weeks a known input explains weigh 3, over a threshold fitted on its
+# training split: so it is available once that split is promoted too.
+WC_PRICE_EX_CA_DIR = "specs/wc_price_ex_ca"
+
+
+def wc_price_ex_ca(directory: str = WC_PRICE_EX_CA_DIR) -> FeatureContract:
+    """The ``wc_price_ex_ca`` contract, judged on the episodes in *directory*."""
+    return FeatureContract(
+        name="wc_price_ex_ca",
+        spec_ref="OMNI-364",
+        entry="predict_next_week",
+        entry_module="runtime/wc_price_ex_ca.py",
+        acceptance_tests="specs/wc_price_ex_ca/tests.py",
+        public_api=("predict_next_week",),
+        oracle_path="specs/wc_price_ex_ca/oracle.py",
+        stub_candidate_path="runtime/candidates/wc_price_ex_ca.py",
+        invariants=(Invariant(name="plausible_prices",
+                              strategy="fuel_scenario_outside_california_states",
+                              check="plausible_prices"),),
+        backtests=public_backtests(directory),
+        skill=BacktestSkill(baseline="persistence_samples", margin=0.10),
+        training=_training(f"{directory}/{TRAINING_FILE}"),
+        shocks=ShockWeighting(context="shock_context", weight=3.0, quantile=0.9),
+        holdout_budget=25,
+        determinism=Determinism.STOCHASTIC,
+        sampled_runs=32,
+        calibration=CalibrationCheck(levels=(0.5, 0.9), z=3.0),
+    )
+
+
+def _promoted_price_ex_ca() -> tuple[FeatureContract | None, str | None]:
+    """The contract once its held-out weeks and training split are promoted, else why not."""
+    if not (PROJECT_ROOT / WC_PRICE_EX_CA_DIR / "backtests").exists():
+        return None, None
+    try:
+        return wc_price_ex_ca(), None
+    except ValueError as exc:
+        print(f"[sis] contract 'wc_price_ex_ca' is unavailable: {exc}", file=sys.stderr)
+        return None, str(exc)
+
+
+WC_PRICE_EX_CA, _PRICE_EX_CA_PROBLEM = _promoted_price_ex_ca()
+
 # Contracts that are declared but cannot be judged now, with the reason: named
 # in the refusal when one is chosen, so it never reads as a typo.
 UNAVAILABLE: dict[str, str] = {
     name: problem for name, problem in (("ca_price_wholesale", _WHOLESALE_PROBLEM),
                                         ("ca_price_wholesale_dist", _DIST_PROBLEM),
-                                        ("wc_gasoline_stocks", _STOCKS_PROBLEM))
+                                        ("wc_gasoline_stocks", _STOCKS_PROBLEM),
+                                        ("wc_price_ex_ca", _PRICE_EX_CA_PROBLEM))
     if problem}
 
 # Kept apart from DEFAULT_CONTRACTS, which are the served (Class-1) targets:
@@ -1021,7 +1069,8 @@ UNAVAILABLE: dict[str, str] = {
 FEATURE_CONTRACTS: tuple[FeatureContract, ...] = (
     ROMAN, CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()),
     *((CA_PRICE_WHOLESALE_DIST,) if CA_PRICE_WHOLESALE_DIST else ()),
-    *((WC_GASOLINE_STOCKS,) if WC_GASOLINE_STOCKS else ()))
+    *((WC_GASOLINE_STOCKS,) if WC_GASOLINE_STOCKS else ()),
+    *((WC_PRICE_EX_CA,) if WC_PRICE_EX_CA else ()))
 
 # Every contract the loop can run (OMNI-147): what ``bootstrap`` registers and
 # ``--contract`` selects from. The SWE builds a feature where it optimises a

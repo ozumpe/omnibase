@@ -183,8 +183,9 @@ poetry run python -m sis.contract_author promote ca_price_next_week --digest <di
 
 Commit the new `specs/` directory through a pull request.
 
-### Public: `wc_gasoline_stocks` (OMNI-360)
+### Public: `wc_gasoline_stocks` (OMNI-360) and `wc_price_ex_ca` (OMNI-364)
 
+The commands are for the first; put the other name in for the second.
 The held-out weeks first, then the training split: each build replaces the
 staged draft before it.
 
@@ -201,7 +202,9 @@ poetry run python -m sis.contract_author promote wc_gasoline_stocks --digest <di
   episodes before compression).
 - The build's own description is `FIXTURE.md`; the hand-written `README.md` stays.
 - From then on each capture scores this actor too, and a loop started without
-  `--contract` watches both actors.
+  `--contract` watches every actor.
+- `wc_price_ex_ca` needs a trace that holds its series, so capture once first.
+  It is unavailable, and says so, until its training split is promoted too.
 
 ### Private: `ca_price_wholesale`
 

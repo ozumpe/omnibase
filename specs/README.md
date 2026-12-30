@@ -71,6 +71,9 @@ promoted.
 `specs/wc_gasoline_stocks/` (OMNI-360) is the first that asks more than one week
 ahead (`horizon_weeks=4`): West Coast gasoline stocks, as samples, on public
 data. It is registered once its `backtests/` are promoted.
+`specs/wc_price_ex_ca/` (OMNI-364) asks for next week's pump price on the West
+Coast outside California, also as samples on public data. It is registered once
+its `backtests/` and its `training.json` are promoted.
 
 Keep spec modules self-contained and independent of `sis/`. The acceptance,
 invariant and backtest harnesses run trusted code on the host, calling a proxy

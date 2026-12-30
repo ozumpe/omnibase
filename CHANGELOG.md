@@ -13,6 +13,13 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-364: a modelled actor for the retail price on the West Coast outside
+  California, one week ahead (`specs/wc_price_ex_ca/`), on public EIA data, with
+  its own holdout budget and an error budget of $0.07 a gallon. The sensor
+  captures its series (`PET.EMM_EPMR_PTE_R5XCA_DPG.W`), which no other fixture
+  shows: `ca_price_next_week` now names its inputs instead of taking every
+  public series. The contract is registered once a human promotes its held-out
+  weeks and its training split. On drafted ones its stub passes every gate.
 - OMNI-360: a forecasting contract says how many weeks ahead it asks
   (`FeatureContract.horizon_weeks`, default 1, set by a human). The question
   and fixture builders, scoring, climatology and the pretest tail follow it.

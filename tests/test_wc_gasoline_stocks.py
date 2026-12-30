@@ -128,7 +128,7 @@ def test_a_broken_promotion_makes_only_this_contract_unavailable(
 
 
 def test_its_actor_has_its_own_target_and_thresholds() -> None:
-    assert MODELLED_ACTORS == (CA_PRICE, WC_GASOLINE_STOCKS)
+    assert MODELLED_ACTORS[:2] == (CA_PRICE, WC_GASOLINE_STOCKS)
     actor = of_contract("wc_gasoline_stocks")
     assert actor.target == STOCKS and actor.unit == "Thousand Barrels"
     assert actor.mae_budget == pytest.approx(1500.0) and actor.breach_weeks == 12

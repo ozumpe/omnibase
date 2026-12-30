@@ -162,6 +162,28 @@ def fuel_scenario_stock_states() -> Any:
     return _fuel_states(_scenarios().STOCKS)
 
 
+def fuel_scenario_outside_california_states() -> Any:
+    """:func:`fuel_scenario_states` with a price outside California too (OMNI-364).
+
+    The generator has no such series, and a new one there would change what the
+    other contracts are shown. So each California record is repeated for it, 15%
+    cheaper: enough to find a law broken, which is all a scenario may do.
+    """
+    outside, california = "PET.EMM_EPMR_PTE_R5XCA_DPG.W", _scenarios().CALIFORNIA
+
+    def repeated(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [*records, *({**r, "series": outside,
+                             **({"value": round(0.85 * r["value"], 3)} if "value" in r else {})}
+                            for r in records if r["series"] == california)]
+
+    def add(args: tuple[Any, ...]) -> tuple[Any, ...]:
+        state = args[0]
+        return ({**state, "readings": repeated(state["readings"]),
+                 "absent": repeated(state["absent"])},)
+
+    return _fuel_states().map(add)
+
+
 def _fuel_states(series: str | None = None) -> Any:
     gen = _scenarios()
 

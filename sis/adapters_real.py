@@ -1163,6 +1163,10 @@ EIA_SERIES: Mapping[str, EIASeries] = {
     "PET.EMM_EPMRR_PTE_Y05LA_DPG.W": _weekly_retail(),  # Los Angeles
     "PET.EMM_EPMRR_PTE_Y05SF_DPG.W": _weekly_retail(),  # San Francisco
     "PET.EMM_EPMRR_PTE_NUS_DPG.W": _weekly_retail(),    # United States
+    # West Coast except California, regular, all formulations (OMNI-364): EIA
+    # has no reformulated price there. Each fixture names the series it shows
+    # (scripts/build_fixture.py), so no other exam changes with it.
+    "PET.EMM_EPMR_PTE_R5XCA_DPG.W": _weekly_retail(),
     "PET.EER_EPMRR_PF4_Y05LA_DPG.D": _daily_spot(),     # Los Angeles RBOB, spot (licensed)
 }
 # The series a public fixture may show: every one EIA may let us redistribute.
