@@ -102,7 +102,7 @@ def test_no_order_passes_the_cap_nor_a_share_a_sibling_waits_for(
         turns = loop.ActorTurns([loop.ActorIntake(n, lambda n=n: ask(n), share=shares[n])
                                  for n in names], pool_usd=pool, converged_after=10**6)
         part = budget_share.portions(shares)
-        asking: set[str] = set()
+        waiting: set[str] = set()   # work found and not yet run, affordable or not
         for _ in range(data.draw(st.integers(1, 12), label="ticks")):
             for name in data.draw(st.sets(st.sampled_from(names)), label="new work"):
                 work[name] = loop.Work("t", "b", trigger=data.draw(
@@ -110,7 +110,8 @@ def test_no_order_passes_the_cap_nor_a_share_a_sibling_waits_for(
             left = budget - ceo.state_snapshot()["spent_usd"]
             needs = {n: usd for n in names
                      if (usd := data.draw(st.floats(0.01, 1.0), label="least")) <= left}
-            asking = {n for n in needs if n in asking or n in work}
+            asking = {n for n in needs if n in waiting or n in work}
+            waiting |= asking
             turn = turns.next(needs, left_usd=left)
             if turn is None:
                 assert not asking or set(turns.out_of_share) == asking
@@ -123,7 +124,7 @@ def test_no_order_passes_the_cap_nor_a_share_a_sibling_waits_for(
             cost = most * data.draw(st.floats(0.0, 1.0), label="cost")
             ceo.report_outcome(success=data.draw(st.booleans()), cost_usd=cost)
             turns.took(turn, {"status": "rolled_back"}, cost)
-            asking.discard(name)
+            waiting.discard(name)
             state = ceo.state_snapshot()
             assert state["spent_usd"] <= budget + 1e-9
 
