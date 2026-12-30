@@ -78,6 +78,24 @@ CA_PRICE = ModelledActor(
 )
 
 
+# Total gasoline stocks on the West Coast (PADD 5), at the end of the week.
+WEST_COAST_STOCKS = "PET.WGTSTP51.W"
+
+WC_GASOLINE_STOCKS = ModelledActor(
+    name="wc_gasoline_stocks",
+    target=WEST_COAST_STOCKS,
+    unit="Thousand Barrels",
+    contracts=("wc_gasoline_stocks",),
+    live="wc_gasoline_stocks",
+    # What "no change" missed by on average four weeks ahead, 2011 to 2019: a
+    # model that is wrong by more is of no use.
+    mae_budget=1500.0,
+    # Three windows of four weeks. One jump in the stocks is in four forecasts
+    # in a row, so a single window in breach can be one event.
+    breach_weeks=12,
+)
+
+
 def declared(*actors: ModelledActor) -> tuple[ModelledActor, ...]:
     """*actors* as a registry. Raises ``ValueError`` if two share a name, target or contract."""
     for what, values in (("name", [a.name for a in actors]),
@@ -91,7 +109,7 @@ def declared(*actors: ModelledActor) -> tuple[ModelledActor, ...]:
 
 
 # In order: the first one is what a run that names no forecaster watches.
-MODELLED_ACTORS: tuple[ModelledActor, ...] = declared(CA_PRICE)
+MODELLED_ACTORS: tuple[ModelledActor, ...] = declared(CA_PRICE, WC_GASOLINE_STOCKS)
 
 
 def of_contract(contract: str,
@@ -111,5 +129,5 @@ def parts_of(target: str, actors: Sequence[ModelledActor] | None = None) -> froz
     return next((a.parts for a in held if a.target == target), frozenset())
 
 
-__all__ = ["CALIFORNIA", "CA_PRICE", "MODELLED_ACTORS", "ModelledActor", "declared",
-           "of_contract", "parts_of"]
+__all__ = ["CALIFORNIA", "CA_PRICE", "MODELLED_ACTORS", "WC_GASOLINE_STOCKS",
+           "WEST_COAST_STOCKS", "ModelledActor", "declared", "of_contract", "parts_of"]

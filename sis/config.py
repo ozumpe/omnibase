@@ -208,6 +208,8 @@ DEFAULT_TARGET_PATHS: tuple[str, ...] = (
     "runtime/ca_price_wholesale.py",
     # Its probabilistic sibling (OMNI-316, Phase C), likewise.
     "runtime/ca_price_wholesale_dist.py",
+    # West Coast gasoline stocks four weeks ahead (OMNI-360), likewise.
+    "runtime/wc_gasoline_stocks.py",
 )
 
 SCHEMA: tuple[Key, ...] = (

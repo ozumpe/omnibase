@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Protocol
 
+from sis import scoring
 from sis.backtest import (
     DEFAULT_SAMPLED_RUNS,
     TRAINING_FILE,
@@ -47,6 +48,7 @@ from sis.backtest import (
     holdout,
     load_training,
     private_backtests,
+    public_backtests,
 )
 from sis.invariant import DEFAULT_INVARIANT_EXAMPLES, Invariant, ScenarioBound
 from sis.paths import PROJECT_ROOT
@@ -117,6 +119,45 @@ def check_holdout_budget(limit: int | None, *, contract: str) -> None:
     if limit is not None and (type(limit) is not int or limit < 1):
         raise ValueError(f"contract {contract!r}: holdout_budget must be a whole number of "
                          f"at least 1, or None for brakes.holdout_budget; got {limit!r}")
+
+
+def check_horizon(spec: FeatureContract, *, contract: str) -> None:
+    """Refuse a forecast horizon the held-out episodes cannot judge, at declaration (OMNI-360).
+
+    Above one week neighbouring questions overlap. So a skill check then needs
+    an interval (the means alone cannot say how much the overlap is worth),
+    enough held-out episodes for it, and episodes in time order, each named for
+    the week it asks about. At one week nothing is asked.
+    """
+    try:
+        scoring.check_horizon(spec.horizon_weeks)
+    except ValueError as exc:
+        raise ValueError(f"contract {contract!r}: {exc}") from None
+    if spec.horizon_weeks == 1 or spec.skill is None:
+        return
+    if spec.determinism is not Determinism.STOCHASTIC and spec.skill.confidence is None:
+        raise ValueError(f"contract {contract!r}: its questions overlap ({spec.horizon_weeks} "
+                         "weeks ahead, asked every week), so its skill check needs a "
+                         "confidence")
+    held = holdout(spec.backtests)
+    need = scoring.min_questions(spec.horizon_weeks)
+    if len(held) < need:
+        raise ValueError(f"contract {contract!r}: a forecast {spec.horizon_weeks} weeks ahead "
+                         f"needs at least {need} held-out episodes, got {len(held)}")
+    inflation = scoring.coverage_inflation(spec.horizon_weeks)
+    if spec.determinism is Determinism.STOCHASTIC \
+            and len(held) / inflation < spec.calibration.min_questions:
+        raise ValueError(f"contract {contract!r}: {len(held)} overlapping held-out episodes count "
+                         f"as {len(held) / inflation:.0f}, and calibration needs at least "
+                         f"{spec.calibration.min_questions}")
+    try:
+        weeks = [datetime.date.fromisoformat(b.name) for b in held]
+    except ValueError:
+        raise ValueError(f"contract {contract!r}: held-out episodes that overlap are named "
+                         "for their week, so their order can be checked") from None
+    if any(b <= a for a, b in zip(weeks, weeks[1:], strict=False)):
+        raise ValueError(f"contract {contract!r}: held-out episodes that overlap must be "
+                         "declared in time order")
 
 
 def check_shocks(shocks: ShockWeighting | None, spec: FeatureContract, *,
@@ -602,6 +643,11 @@ class FeatureContract:
     # The live error series asks the same moment (OMNI-239), or it scores the
     # model without an input its exam showed.
     ask_after: datetime.timedelta = datetime.timedelta(0)
+    # For a forecast: how many weeks after the last value shown its answer
+    # lies (OMNI-360). Its fixture, the live error series, climatology and the
+    # intervals all read it. Human-set; a changed one is a new exam, with a new
+    # fixture and so a new holdout budget.
+    horizon_weeks: int = 1
     # How many candidates the held-out backtests may judge before the loop
     # stops on this contract (OMNI-207, D5); None takes brakes.holdout_budget.
     # Raised by a human's edit here, never by the loop. See sis.holdout.
@@ -653,6 +699,7 @@ class FeatureContract:
                          if self.determinism is Determinism.STOCHASTIC else 1),
             stochastic=self.determinism is Determinism.STOCHASTIC,
         )
+        check_horizon(self, contract=self.name)
         check_training(self.training, self.backtests, contract=self.name)
         check_shocks(self.shocks, self, contract=self.name)
         check_holdout_budget(self.holdout_budget, contract=self.name)
@@ -912,11 +959,60 @@ def _promoted_dist() -> tuple[FeatureContract | None, str | None]:
 
 CA_PRICE_WHOLESALE_DIST, _DIST_PROBLEM = _promoted_dist()
 
+# The second modelled actor (OMNI-360, Phase D): total gasoline stocks on the
+# West Coast four weeks ahead, as seeded samples scored by CRPS. The first
+# contract with a horizon, so its held-out questions overlap and its interval
+# and calibration band are over blocks of them (sis.scoring). Its baseline is
+# the latest stocks plus the four-week changes of the year shown. It shows
+# public series only, so its episodes are in git. Three standard errors, like
+# ca_price_wholesale_dist: weeks near each other move together beyond the
+# overlap the band allows for. No shock weighting yet.
+WC_GASOLINE_STOCKS_DIR = "specs/wc_gasoline_stocks"
+
+
+def wc_gasoline_stocks(directory: str = WC_GASOLINE_STOCKS_DIR) -> FeatureContract:
+    """The ``wc_gasoline_stocks`` contract, judged on the episodes in *directory*."""
+    return FeatureContract(
+        name="wc_gasoline_stocks",
+        spec_ref="OMNI-360",
+        entry="forecast",
+        entry_module="runtime/wc_gasoline_stocks.py",
+        acceptance_tests="specs/wc_gasoline_stocks/tests.py",
+        public_api=("forecast",),
+        oracle_path="specs/wc_gasoline_stocks/oracle.py",
+        stub_candidate_path="runtime/candidates/wc_gasoline_stocks.py",
+        invariants=(Invariant(name="plausible_stocks", strategy="fuel_scenario_stock_states",
+                              check="plausible_stocks"),),
+        backtests=public_backtests(directory),
+        skill=BacktestSkill(baseline="persistence_samples", margin=0.10),
+        training=_training(f"{directory}/{TRAINING_FILE}"),
+        horizon_weeks=4,
+        holdout_budget=25,
+        determinism=Determinism.STOCHASTIC,
+        sampled_runs=32,
+        calibration=CalibrationCheck(levels=(0.5, 0.9), z=3.0),
+    )
+
+
+def _promoted_stocks() -> tuple[FeatureContract | None, str | None]:
+    """The stocks contract once its held-out weeks are promoted and sound, else why not."""
+    if not (PROJECT_ROOT / WC_GASOLINE_STOCKS_DIR / "backtests").exists():
+        return None, None
+    try:
+        return wc_gasoline_stocks(), None
+    except ValueError as exc:
+        print(f"[sis] contract 'wc_gasoline_stocks' is unavailable: {exc}", file=sys.stderr)
+        return None, str(exc)
+
+
+WC_GASOLINE_STOCKS, _STOCKS_PROBLEM = _promoted_stocks()
+
 # Contracts that are declared but cannot be judged now, with the reason: named
 # in the refusal when one is chosen, so it never reads as a typo.
 UNAVAILABLE: dict[str, str] = {
     name: problem for name, problem in (("ca_price_wholesale", _WHOLESALE_PROBLEM),
-                                        ("ca_price_wholesale_dist", _DIST_PROBLEM))
+                                        ("ca_price_wholesale_dist", _DIST_PROBLEM),
+                                        ("wc_gasoline_stocks", _STOCKS_PROBLEM))
     if problem}
 
 # Kept apart from DEFAULT_CONTRACTS, which are the served (Class-1) targets:
@@ -924,7 +1020,8 @@ UNAVAILABLE: dict[str, str] = {
 # oracle and a benchmark, and a feature has neither.
 FEATURE_CONTRACTS: tuple[FeatureContract, ...] = (
     ROMAN, CA_PRICE_PERSISTENCE, *((CA_PRICE_WHOLESALE,) if CA_PRICE_WHOLESALE else ()),
-    *((CA_PRICE_WHOLESALE_DIST,) if CA_PRICE_WHOLESALE_DIST else ()))
+    *((CA_PRICE_WHOLESALE_DIST,) if CA_PRICE_WHOLESALE_DIST else ()),
+    *((WC_GASOLINE_STOCKS,) if WC_GASOLINE_STOCKS else ()))
 
 # Every contract the loop can run (OMNI-147): what ``bootstrap`` registers and
 # ``--contract`` selects from. The SWE builds a feature where it optimises a

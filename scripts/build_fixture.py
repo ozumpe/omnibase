@@ -7,7 +7,7 @@
 Reads the trace through the sanitising door, checks every reconstructed
 ``known_at`` a fixture shows against the release calendar (which must be
 checked: ``checked_by``, ``checked_on``), and builds one held-out episode
-per week. Two fixtures:
+per week. Three fixtures:
 
 - ``ca_price_next_week`` (OMNI-35, the default): 8 August to 28 November 2022.
   Given everything known when California's price for a week became known, its
@@ -19,6 +19,9 @@ per week. Two fixtures:
   licensed (may be modelled, never redistributed), so the episodes are
   private: under ``private/``, gitignored, with ``private.json`` listing their
   digests for git (``docs/SENSOR_RUNBOOK.md``).
+- ``wc_gasoline_stocks`` (OMNI-360): West Coast gasoline stocks four weeks
+  ahead, every week from January 2020, asked when a week's stocks became known.
+  Public series only, committed under ``specs/``.
 
 ``--training`` builds the fixture's training split instead (OMNI-205): the
 public series known just before its first held-out question, from the first
@@ -100,7 +103,7 @@ from sis.fixture_builder import (  # noqa: E402
     build_training,
 )
 from sis.fixture_columns import LINEAGE_FILE, read_lineage, series_shown  # noqa: E402
-from sis.modelled_actors import of_contract  # noqa: E402
+from sis.modelled_actors import CALIFORNIA, of_contract  # noqa: E402
 from sis.paths import SPECS_DIR  # noqa: E402
 from sis.sensor_input import SourceRules  # noqa: E402
 
@@ -113,6 +116,7 @@ DATA = pathlib.Path(__file__).resolve().parent / "data"
 # What each fixture asks: the target of the modelled actor its contract forecasts.
 PERSISTENCE_TARGET = of_contract("ca_price_persistence").target
 WHOLESALE_TARGET = of_contract("ca_price_wholesale").target
+STOCKS_TARGET = of_contract("wc_gasoline_stocks").target
 
 
 @dataclass(frozen=True)
@@ -129,11 +133,16 @@ class Fixture:
     # None: the last week the trace answers that the release calendar covers,
     # found by the build (OMNI-178, L63).
     last: datetime.date | None = None
+    # How far ahead it asks: its contract's horizon_weeks (OMNI-360).
+    horizon: datetime.timedelta = datetime.timedelta(weeks=1)
+    # Where the fixture describes itself: not README.md for a contract whose
+    # directory has a hand-written one, which a promotion would replace.
+    readme: str = "README.md"
 
     def ask(self, last: datetime.date) -> Question:
         """The question from :attr:`first` to *last*."""
         return Question(target=self.target, first=self.first, last=last, inputs=self.inputs,
-                        ask_after=self.ask_after)
+                        ask_after=self.ask_after, horizon=self.horizon)
 
     @property
     def question(self) -> Question:
@@ -150,6 +159,9 @@ WHOLESALE_INPUTS = frozenset({
     "PET.EMM_EPMRR_PTE_Y05LA_DPG.W", "PET.EMM_EPMRR_PTE_Y05SF_DPG.W", "PET.WGTSTP51.W",
     WHOLESALE_TARGET})
 
+STOCKS_INPUTS = frozenset({
+    STOCKS_TARGET, "PET.W_NA_YUP_R50_PER.W", CALIFORNIA})
+
 FIXTURES = {
     # Committed under specs/, so it shows only what may be redistributed:
     # never a licensed series such as the LA spot price (OMNI-163). The build
@@ -164,13 +176,20 @@ FIXTURES = {
         WHOLESALE_TARGET, datetime.date(2020, 1, 6), DATA / "eia_release_calendar_2018_2026.json",
         "OMNI-163", inputs=WHOLESALE_INPUTS, ask_after=datetime.timedelta(days=1),
         private=True),
+    # The first exam with a horizon above a week. Refinery utilisation comes out
+    # in the same report; California's price of the Monday before is known too.
+    "wc_gasoline_stocks": Fixture(
+        STOCKS_TARGET, datetime.date(2020, 1, 3), DATA / "eia_release_calendar_2018_2026.json",
+        "OMNI-360", inputs=STOCKS_INPUTS, horizon=datetime.timedelta(weeks=4),
+        readme="FIXTURE.md"),
 }
 
 
 # Where each training split begins (OMNI-205): the first week the release
 # calendar covers, since every reading shown is checked against it. Extend the
 # calendar back (draft_release_calendar.py) for a longer split, then pass --first.
-TRAINING_FIRST = {"ca_price_wholesale": datetime.date(2018, 12, 3)}
+TRAINING_FIRST = {"ca_price_wholesale": datetime.date(2018, 12, 3),
+                  "wc_gasoline_stocks": datetime.date(2018, 12, 3)}
 
 
 # Where promoted fixtures are: a private one's held-out weeks are read from
@@ -377,7 +396,8 @@ def main(argv: list[str] | None = None) -> int:
                         "Extend the calendar (draft_release_calendar.py) to build further.")
         question = fixture.ask(last)
         draft = build(lines, EIA_RULES, calendar, question, name=args.fixture,
-                      spec_ref=fixture.spec_ref, private=fixture.private)
+                      spec_ref=fixture.spec_ref, private=fixture.private,
+                      readme=fixture.readme)
         refuse_lost_series(args.fixture, draft.files, args.drop_series)
     except (FixtureRefused, sensor_trace.TraceRefused) as exc:
         print(f"refused: {exc}", file=sys.stderr)
@@ -387,8 +407,8 @@ def main(argv: list[str] | None = None) -> int:
     staged = stage(draft)
     built = {name.rsplit("/", 1)[-1].removesuffix("_fixture.json")
              for name in staged.files if name.endswith("_fixture.json")}
-    asked = [question.first + n * question.horizon
-             for n in range((question.last - question.first) // question.horizon + 1)]
+    asked = [question.first + n * question.step
+             for n in range((question.last - question.first) // question.step + 1)]
     skipped = [week.isoformat() for week in asked if week.isoformat() not in built]
     print(f"staged {staged.name}: {len(built)} episodes in {staged.directory}")
     if skipped:
@@ -457,7 +477,7 @@ def draft_rotation(
     if last is not None:
         available = [week for week in available if week <= last]
     min_weeks = int(config.get("brakes.holdout_rotation_min_weeks"))
-    plan = holdout.plan_rotation(committed, available, min_weeks, fixture.question.horizon)
+    plan = holdout.plan_rotation(committed, available, min_weeks, fixture.question.step)
     if not plan.ready or plan.last is None:
         raise NotEnoughWeeks(plan.describe())
     question = replace(fixture, first=plan.first).ask(plan.last)

@@ -80,6 +80,7 @@ PROBLEMS: Mapping[str, str] = {
     "ca_price_wholesale": "California gas price, next week",
     "ca_price_wholesale_dist": "California gas price, with its uncertainty",
     "ca_price_persistence": "California gas price, next week",
+    "wc_gasoline_stocks": "West Coast gasoline stocks, four weeks ahead",
     "sort": "Practice: make a sort faster",
     "sum_of_divisors": "Practice: make a number routine faster",
     "roman": "Practice: write a Roman numeral converter",

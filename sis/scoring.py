@@ -16,6 +16,9 @@ perfect forecast.
   reference forecast (the climatology baseline, or the merged incumbent),
   decided by a margin with a Student-t interval: the shape of the backtest
   skill decision and of the benchmark's run decision.
+- Both decisions allow for a forecast horizon (OMNI-360): questions asked
+  every week about an answer *h* weeks ahead share ``h - 1`` of their weeks, so
+  neighbours are not independent evidence. At one week nothing changes.
 
 Input that is empty or not finite is refused with ``ValueError``; it is never
 scored as 0, which would be the best score there is. Pure functions, standard
@@ -35,6 +38,79 @@ DEFAULT_CONFIDENCE = 0.95
 # Questions needed before a comparison may decide: a t-interval needs two, and
 # with very few its width says nothing. A caller with fewer gets UNMEASURABLE.
 MIN_QUESTIONS = 2
+
+# --- overlapping questions (OMNI-360) ----------------------------------------
+#
+# The interval of a horizon above one week is over blocks of consecutive
+# questions, each this many horizons long: long enough that only a block's
+# edges overlap its neighbour, short enough that some years of weekly questions
+# still make some twenty blocks. Slower swings than a block are not allowed for.
+BLOCK_HORIZONS = 4
+# Fewer blocks than this say nothing about how blocks spread.
+MIN_BLOCKS = 5
+MAX_HORIZON = 26
+
+
+def check_horizon(horizon: int) -> int:
+    """*horizon* in questions, a whole number from 1 to :data:`MAX_HORIZON`, or ``ValueError``."""
+    if type(horizon) is not int or not 1 <= horizon <= MAX_HORIZON:
+        raise ValueError(f"a forecast horizon is a whole number of weeks from 1 to "
+                         f"{MAX_HORIZON}, got {horizon!r}")
+    return horizon
+
+
+def min_questions(horizon: int) -> int:
+    """The fewest questions a comparison at *horizon* may decide on. Pure."""
+    h = check_horizon(horizon)
+    return MIN_QUESTIONS if h == 1 else MIN_BLOCKS * BLOCK_HORIZONS * h
+
+
+def _overlap_correlation(lag: int, horizon: int) -> float:
+    """Correlation of two *horizon*-week changes that start *lag* weeks apart, for a series
+    whose weekly moves are independent: the share of their weeks they have in common."""
+    return max(0.0, 1.0 - lag / horizon)
+
+
+def coverage_inflation(horizon: int) -> float:
+    """How much overlap widens the variance of an interval's observed coverage. Pure.
+
+    Whether an outcome lies in a central interval depends on the size of the
+    miss, not its sign, and for normal misses with correlation ``r`` two such
+    events correlate by at most ``r ** 2``. A fixed factor, not one estimated
+    from the candidate's own misses: a model whose misses come in clusters must
+    not earn a wider band by it.
+    """
+    h = check_horizon(horizon)
+    return 1.0 + 2.0 * math.fsum(_overlap_correlation(k, h) ** 2 for k in range(1, h))
+
+
+def _block_interval(contrast: Sequence[float], weights: Sequence[float] | None, mean: float,
+                    horizon: int, probability: float) -> float:
+    """Half the width of the interval on *mean* over blocks of overlapping questions. Pure.
+
+    The questions, in time order, are cut into nearly equal blocks of
+    ``BLOCK_HORIZONS * horizon`` or more, and Student's t is applied to the
+    blocks. Two neighbouring blocks still overlap at their edge, which the
+    spread between blocks cannot show, so the variance is raised by what full
+    overlap there leaves out.
+    """
+    n = len(contrast)
+    w = [1.0] * n if weights is None else list(weights)
+    count = n // (BLOCK_HORIZONS * horizon)
+    edges = [i * n // count for i in range(count + 1)]
+    sums = [math.fsum(w[i] * (contrast[i] - mean) for i in range(a, b))
+            for a, b in zip(edges, edges[1:], strict=False)]
+    sizes = [math.fsum(w[a:b]) for a, b in zip(edges, edges[1:], strict=False)]
+    total = math.fsum(sizes)
+    variance = count / (count - 1) * math.fsum(s * s for s in sums) / (total * total)
+    length = n / count
+    seen = 1.0 + 2.0 * math.fsum((1.0 - k / length) * _overlap_correlation(k, horizon)
+                                 for k in range(1, horizon))
+    effective = total * total / math.fsum(s * s for s in sizes)
+    df = max(1, round(effective) - 1)
+    # Changes that share no more than their weeks sum to a factor of horizon.
+    return t_quantile(probability, df) * math.sqrt(variance * horizon / seen)
+
 
 
 def _finite(value: float, what: str) -> float:
@@ -241,6 +317,7 @@ def paired_comparison(
     margin: float,
     confidence: float = DEFAULT_CONFIDENCE,
     weights: Sequence[float] | None = None,
+    horizon: int = 1,
 ) -> Comparison:
     """Is the candidate's mean score at least *margin* below the reference's? Pure.
 
@@ -267,6 +344,11 @@ def paired_comparison(
     and the interval (reliability weights; the t-interval's degrees of
     freedom follow the effective number of questions). Equal weights, or
     None, take exactly the unweighted path.
+
+    *horizon* (OMNI-360) is how many questions ahead each answer lies. Above 1
+    neighbouring questions overlap: the scores must be in time order, the
+    interval is over blocks of them (:func:`_block_interval`), and fewer than
+    :func:`min_questions` is ``UNMEASURABLE``. At 1 nothing changes.
     """
     if len(candidate) != len(reference):
         raise ValueError(f"paired scores need one per question on both sides, got "
@@ -284,7 +366,7 @@ def paired_comparison(
     n = len(cand)
     w = _weights(weights, n)
     nan = math.nan
-    if n < MIN_QUESTIONS:
+    if n < min_questions(horizon):
         return Comparison(ComparisonVerdict.UNMEASURABLE, n, nan, nan, nan, nan, nan, nan,
                           m, conf)
     scale = max(max(cand), max(ref))
@@ -324,6 +406,8 @@ def paired_comparison(
         effective = total * total / squares
         df = max(1, int(effective) - 1)
         half_s = t_quantile(0.5 + conf / 2.0, df) * math.sqrt(variance * squares) / total
+    if horizon > 1:
+        half_s = _block_interval(contrast_s, w, mean_contrast_s, horizon, 0.5 + conf / 2.0)
     low_s, high_s = mean_contrast_s - half_s, mean_contrast_s + half_s
     cand_mean, ref_mean = cand_mean_s * scale, ref_mean_s * scale
     mean_diff = mean_diff_s * scale
@@ -467,6 +551,7 @@ def calibration(
     check: CalibrationCheck,
     *,
     samples: int | None = None,
+    horizon: int = 1,
 ) -> Calibration:
     """Is the held-out coverage of each central interval within its band? Pure.
 
@@ -479,6 +564,10 @@ def calibration(
     ``TOO_FEW``, never a pass. Levels are checked in the order given; the first
     outside its band decides: too little coverage is ``OVERCONFIDENT``
     (intervals too narrow), too much ``UNDERCONFIDENT``.
+
+    With a *horizon* above 1 the questions overlap (OMNI-360), so they count
+    as fewer: the band and the ``min_questions`` floor use the number divided
+    by :func:`coverage_inflation`.
     """
     values = [_finite(u, "every pit") for u in pits]
     if any(not 0.0 < u < 1.0 for u in values):
@@ -498,11 +587,12 @@ def calibration(
     else:
         targets = [(level, level) for level in check.levels]
     n = len(values)
-    if n < check.min_questions:
+    independent = n / coverage_inflation(horizon)
+    if independent < check.min_questions:
         return Calibration(CalibrationVerdict.TOO_FEW, n)
     for level, expected in targets:
         covered = sum(1 for u in values if _in_central_interval(u, level)) / n
-        band = check.z * math.sqrt(expected * (1.0 - expected) / n)
+        band = check.z * math.sqrt(expected * (1.0 - expected) / independent)
         if covered < expected - band:
             return Calibration(CalibrationVerdict.OVERCONFIDENT, n, level)
         if covered > expected + band:

@@ -296,7 +296,8 @@ def score_new(readings: Sequence[Reading], absent: Sequence[Absent], *, source: 
               unit: str = "", since: datetime.datetime | None = None,
               telemetry: Telemetry | None = None, clock: Clock | None = None,
               contract: str = "", origin: str = "",
-              ask_after: datetime.timedelta = datetime.timedelta(0)) -> Scored:
+              ask_after: datetime.timedelta = datetime.timedelta(0),
+              horizon_weeks: int = 1) -> Scored:
     """Score the predictor *source* on what is new since the last scoring, and keep it.
 
     *ask* puts questions to the predictor (in the sandbox:
@@ -306,12 +307,14 @@ def score_new(readings: Sequence[Reading], absent: Sequence[Absent], *, source: 
     capture and revision, and the scoring as ``prediction.scored``. *contract*
     names whose predictor it is, on each row; *origin* only goes in the report.
     *ask_after* is the contract's (OMNI-239): each week is asked when its
-    fixture asks it, not before an input the exam showed is known.
+    fixture asks it, not before an input the exam showed is known; and so is
+    *horizon_weeks*, how far ahead it is asked about (OMNI-360).
     """
     predictor = version(source)
     series = store.scored()
     held = latest(series, target=target, predictor=predictor)
-    asked = questions(readings, absent, target=target, ask_after=ask_after)
+    asked = questions(readings, absent, target=target, ask_after=ask_after,
+                      horizon_weeks=horizon_weeks)
     start = since if since is not None else default_since(series, asked, target=target)
     the_plan = plan(asked, held, since=start)
     answers = ask(the_plan.new) if the_plan.new else []
@@ -352,6 +355,8 @@ class Predictor:
     # A stochastic contract's draws per week (Phase C); its median is scored.
     # 0: a deterministic predictor, asked once.
     samples: int = 0
+    # How many weeks ahead it forecasts: the contract's (OMNI-360).
+    horizon_weeks: int = 1
 
     @property
     def version(self) -> str:
@@ -432,7 +437,8 @@ def resolve(contract: FeatureContract, *, merged: str, root: pathlib.Path) -> Pr
     """
     def made(source: str, origin: str) -> Predictor:
         return Predictor(contract=contract.name, entry=contract.entry, source=source,
-                         origin=origin, ask_after=contract.ask_after, samples=samples(contract))
+                         origin=origin, ask_after=contract.ask_after, samples=samples(contract),
+                         horizon_weeks=contract.horizon_weeks)
 
     if merged.strip():
         return made(merged, "merged")
@@ -631,7 +637,8 @@ def score_trace(trace: pathlib.Path, *, rules: SourceRules, predictor: Predictor
     return score_new(readings, absent, source=source, ask=ask, store=store,
                      capture=last_capture(lines), target=actor.target, unit=actor.unit,
                      since=since, telemetry=telemetry, contract=predictor.contract,
-                     origin=predictor.origin, ask_after=predictor.ask_after)
+                     origin=predictor.origin, ask_after=predictor.ask_after,
+                     horizon_weeks=predictor.horizon_weeks)
 
 
 __all__ = ["FIRST_WEEKS", "Plan", "Predictor", "Scored", "actual_known_at", "adopted_traces",

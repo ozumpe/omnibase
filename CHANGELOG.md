@@ -13,6 +13,17 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-360: a forecasting contract says how many weeks ahead it asks
+  (`FeatureContract.horizon_weeks`, default 1, set by a human). The question
+  and fixture builders, scoring, climatology and the pretest tail follow it.
+  Above one week the questions overlap, so the skill interval works on blocks
+  of neighbouring questions and the calibration band counts overlapping ones
+  as fewer. One-week contracts keep their fixtures, scripts and verdicts. New
+  second modelled actor: West Coast gasoline stocks four weeks ahead
+  (`specs/wc_gasoline_stocks/`), on public EIA data, with its own holdout
+  budget and an error budget of 1,500 thousand barrels. Its contract is
+  registered once a human promotes its held-out weeks. On drafted ones its stub
+  is calibrated, but its gain over "no change" is inconclusive.
 - OMNI-395 to OMNI-399 (M77–M79, L119–L120): five follow-ups to the multi-actor
   loop and per-actor rollback (PR #358): `GitHubVersionControl.landed_prs()`
   no longer fails past 1,000 closed PRs and uses `sort=updated` with `ETag`

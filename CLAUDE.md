@@ -110,7 +110,7 @@ Detail for each: `docs/ENGINE_RULES.md` § Hard rules.
 ## Current status
 Latest release: **v0.13.0** (2026-12-29); the AWS box runs the latest tag, not
 `develop`. Next work is in Jira; defects in `docs/KNOWN_ISSUES.md`.
-- omnitrack Phases A and B are done; Phase C is under way with `ca_price_wholesale_dist` (OMNI-316), the first stochastic contract.
+- omnitrack Phases A and B are done; Phases C (`ca_price_wholesale_dist`, OMNI-316) and D (`wc_gasoline_stocks`, 4 weeks ahead, OMNI-360) are under way.
 
 Two traps worth knowing:
 - Anti-gaming is only as strong as the input distribution.

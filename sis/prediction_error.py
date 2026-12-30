@@ -36,6 +36,11 @@ skipped a week, or a late release, brings two weeks in at one moment, and the
 view would show the predictor its own answer (M34, OMNI-170; M32 in the
 fixture builder). It is still asked, so the answers line up, and skipped.
 
+**A horizon above one week** (OMNI-360, the contract's ``horizon_weeks``) asks
+for the value *h* weeks after *w* instead, and climatology adds the change over
+the same *h* weeks of earlier years. ``next_week`` is then the week asked about.
+The questions are still asked every week, so neighbouring ones overlap.
+
 **The error is signed**, prediction minus actual, in the series' unit ($/gal
 for a price), so a model that is always late in a rising market shows as
 biased, not merely noisy.
@@ -87,7 +92,7 @@ class Question:
     week: datetime.datetime            # the last week of the target it is shown
     at: datetime.datetime              # when that week's value first became known
     state: dict[str, Any]              # the as-of view, shaped as a fixture argument
-    next_week: datetime.datetime | None
+    next_week: datetime.datetime | None  # the week asked about: *horizon* weeks on
     actual: float | None               # the next week's value, latest vintage; None: skipped
     skip: str = ""                     # why a week with a next value is not scored
     climatology: float | None = None   # the baseline's forecast; None: no earlier year
@@ -170,13 +175,13 @@ def skill(model_mae: float | None, climatology_mae: float | None) -> float | Non
 
 
 def climatology(values: dict[datetime.datetime, float], week: datetime.datetime, *,
-                years: int = CLIMATOLOGY_YEARS) -> float | None:
-    """The climatology forecast for the week after *week*, from *values* alone.
+                years: int = CLIMATOLOGY_YEARS, horizon_weeks: int = 1) -> float | None:
+    """The climatology forecast for *horizon_weeks* after *week*, from *values* alone.
 
     *values* is the target series as a model may see it (an as-of view):
     ``event_time -> value``. The forecast is *week*'s value plus the mean
     change from the week *n* times :data:`SEASON` earlier (within
-    ``_NEXT_WEEK_SLACK``) to the following one, for *n* up to *years*, over
+    ``_NEXT_WEEK_SLACK``) to the one *horizon_weeks* on, for *n* up to *years*, over
     the earlier years that have both. None when *week* has no value or no
     earlier year has the pair. Pure: what it may see is the caller's to limit.
     """
@@ -188,15 +193,28 @@ def climatology(values: dict[datetime.datetime, float], week: datetime.datetime,
     changes: list[float] = []
     for back in range(1, years + 1):
         then = _nearest(ordered, week - back * SEASON)
-        if then is None or position[then] + 1 >= len(ordered):
-            continue
-        after = ordered[position[then] + 1]
-        if after - then > HORIZON + _NEXT_WEEK_SLACK or after >= week:
+        after = None if then is None else _ahead(ordered, position[then], horizon_weeks)
+        if then is None or after is None or after >= week:
             continue
         changes.append(values[after] - values[then])
     if not changes:
         return None
     return current + sum(changes) / len(changes)
+
+
+def _ahead(ordered: Sequence[datetime.datetime], at: int,
+           horizon_weeks: int) -> datetime.datetime | None:
+    """The entry of *ordered* *horizon_weeks* after its entry *at*, or None. Pure.
+
+    One week on is the entry that follows, further on the one nearest that
+    day, each within ``_NEXT_WEEK_SLACK``: a gap is never bridged.
+    """
+    if horizon_weeks != 1:
+        return _nearest(ordered, ordered[at] + horizon_weeks * HORIZON)
+    if at + 1 >= len(ordered) \
+            or ordered[at + 1] - ordered[at] > HORIZON + _NEXT_WEEK_SLACK:
+        return None
+    return ordered[at + 1]
 
 
 def _nearest(ordered: Sequence[datetime.datetime],
@@ -220,7 +238,7 @@ def _absent_record(item: Absent) -> dict[str, Any]:
 def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: str,
               start: datetime.datetime | None = None, end: datetime.datetime | None = None,
               lookback: datetime.timedelta = DEFAULT_LOOKBACK,
-              ask_after: datetime.timedelta = datetime.timedelta(0),
+              ask_after: datetime.timedelta = datetime.timedelta(0), horizon_weeks: int = 1,
               clock: ReplayClock | None = None) -> list[Question]:
     """Every question a replay of these vintages asks, in the order it asks them.
 
@@ -230,7 +248,8 @@ def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: 
     holds what was known then, back to *lookback* before the week asked about,
     and climatology is computed from the same readings. *ask_after* moves the
     moment each question is asked past its week's first vintage, as a
-    fixture's ``Question.ask_after`` does (OMNI-239).
+    fixture's ``Question.ask_after`` does (OMNI-239). *horizon_weeks* is the
+    contract's (OMNI-360).
     """
     readings, absent = tuple(readings), tuple(absent)
     first: dict[datetime.datetime, datetime.datetime] = {}
@@ -243,6 +262,7 @@ def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: 
     # check below still refuses one whose next week is known by then (M34).
     asked_at = {week: known + ask_after for week, known in first.items()}
     weeks = sorted(first)
+    position = {week: i for i, week in enumerate(weeks)}
     latest = as_of(readings, absent, datetime.datetime.max.replace(tzinfo=datetime.UTC))
     now = {r.event_time: r.value for r in latest.readings if r.series == target}
     out: list[Question] = []
@@ -260,20 +280,18 @@ def questions(readings: Iterable[Reading], absent: Iterable[Absent], *, target: 
         # Climatology sees what the predictor is shown and no more, or part of
         # its lead would be history no change to the predictor could use (L77).
         seen = {r.event_time: r.value for r in shown if r.series == target}
-        later = [w for w in weeks if w > week]
-        next_week = later[0] if later else None
+        next_week = _ahead(weeks, position[week], horizon_weeks)
         actual: float | None = None
         skip = ""
-        if next_week is not None and next_week - week <= HORIZON + _NEXT_WEEK_SLACK:
+        if next_week is not None:
             actual = now.get(next_week)     # None: withdrawn by now
             if first[next_week] <= at:
                 # Its first vintage, not only its latest: any vintage known by
                 # then is in the view (M34, OMNI-170).
                 actual, skip = None, "the next week was already known when asked"
-        else:
-            next_week = None
+        base = climatology(seen, week, horizon_weeks=horizon_weeks)
         out.append(Question(week=week, at=at, state=state, next_week=next_week, actual=actual,
-                            skip=skip, climatology=climatology(seen, week)))
+                            skip=skip, climatology=base))
     return out
 
 

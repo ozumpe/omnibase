@@ -52,7 +52,8 @@ touch the code a rule is about. History (what changed when) belongs in
   is asked too (OMNI-195), on the host from exactly the readings the predictor
   is shown (the same as-of view, back to the same lookback, L77): the latest
   price plus the mean change from the week 52 weeks back to the next, over up
-  to five earlier years that view holds. With the default 52-week lookback
+  to five earlier years that view holds (a contract with a longer
+  `horizon_weeks` takes the change over that many weeks). With the default 52-week lookback
   that is one year. Not the same ISO week: after a 53-week ISO year that is 53
   weeks back, and all of 2021 and 2027 had no climatology (OMNI-238).
   The summary carries its MAE and the model's skill,
@@ -450,7 +451,14 @@ touch the code a rule is about. History (what changed when) belongs in
     and decides nothing; no reason, prompt, ticket or page says it (M31). The
     pretest gate's eight weeks use the means alone. A stochastic contract
     always uses the interval and has no tail budget: CRPS, calibration and
-    shock weighting judge its distribution. The baseline runs in the harness
+    shock weighting judge its distribution. **Several weeks ahead, neighbouring
+    questions overlap** (`horizon_weeks`, OMNI-360): the interval is then over
+    blocks of at least 4 x horizon consecutive questions, widened for what the
+    blocks still share, and needs 80 questions at four weeks; the
+    calibration band counts 2.75 of them as one. The correction depends only
+    on the horizon, never on the candidate. A horizon above 1 needs
+    `confidence` and dated episodes. One week ahead nothing changes. The
+    baseline runs in the harness
     on its own copy of the arguments, and a rejection shows neither error (M31).
     Nor anything the candidate wrote on a held-out episode: its exception's
     message and class name are replaced by a fixed sentence (OMNI-236, H14).
@@ -806,6 +814,7 @@ touch the code a rule is about. History (what changed when) belongs in
     `runtime/ca_price_persistence.py` (OMNI-36's predictor, Class 2, absent
     until built), `runtime/ca_price_wholesale.py` (OMNI-163's, likewise),
     `runtime/ca_price_wholesale_dist.py` (OMNI-316's, likewise),
+    `runtime/wc_gasoline_stocks.py` (OMNI-360's, likewise),
     extendable via
     `policy.target_paths` / `SIS_TARGET_PATHS`. **Guardrail classification always
     wins** — and that ordering is now load-bearing rather than tidy, because the

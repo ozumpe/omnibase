@@ -68,6 +68,9 @@ season, which must beat persistence on held-out weeks (`BacktestSkill`). Its
 episodes show licensed data, so they are private: `private/` is gitignored and
 `private.json` holds their digests. It is registered once that index is
 promoted.
+`specs/wc_gasoline_stocks/` (OMNI-360) is the first that asks more than one week
+ahead (`horizon_weeks=4`): West Coast gasoline stocks, as samples, on public
+data. It is registered once its `backtests/` are promoted.
 
 Keep spec modules self-contained and independent of `sis/`. The acceptance,
 invariant and backtest harnesses run trusted code on the host, calling a proxy

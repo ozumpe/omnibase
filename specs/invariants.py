@@ -150,11 +150,25 @@ def fuel_scenario_states() -> Any:
     scenario is a refutation input: it can find a law broken, never prove a
     forecast right (D4).
     """
+    return _fuel_states()
+
+
+def fuel_scenario_stock_states() -> Any:
+    """:func:`fuel_scenario_states` for a twin of the West Coast's stocks (OMNI-360).
+
+    The moment is when some week's stocks first became known, so the state
+    always holds the series such a twin forecasts.
+    """
+    return _fuel_states(_scenarios().STOCKS)
+
+
+def _fuel_states(series: str | None = None) -> Any:
     gen = _scenarios()
 
     def state(kind: str, seed: int, events: list[str], pick: int) -> tuple[Any, ...]:
         scenario = gen.generate(kind, seed=seed, data_events=events)
-        moments = gen.decision_times(scenario)
+        moments = gen.decision_times(scenario) if series is None \
+            else gen.decision_times(scenario, series)
         return (gen.state_at(scenario, moments[pick % len(moments)]),)
 
     return st.builds(
