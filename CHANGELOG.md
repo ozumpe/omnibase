@@ -13,6 +13,11 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-394: the acceptable model error that starts a retrain
+  (`model_error.mae_budget`) is $0.10 a gallon, down from $0.15. Both merged
+  California price models stay under it in every scored window so far. The
+  held-out exam's own $0.15 tolerance is unchanged.
+
 ## v0.13.0 — 2026-12-29
 
 Second Phase C release, cut before the 2026-12-31 AWS run, the first weekly one

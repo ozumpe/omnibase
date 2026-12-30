@@ -549,7 +549,7 @@ SCHEMA: tuple[Key, ...] = (
     # budget is spent. Tight early (refine often until there is a good base),
     # loose later (leave the model alone until its errors can't be ignored):
     # docs/ENGINE_RULES.md has the two settings.
-    Key("model_error", "mae_budget", ConfigTier.STRICT, Kind.FLOAT, 0.15,
+    Key("model_error", "mae_budget", ConfigTier.STRICT, Kind.FLOAT, 0.10,
         "SIS_MODEL_ERROR_MAE_BUDGET",
         "Acceptable error: a window's mean absolute error above this, in the "
         "series' unit (dollars per gallon for the California price), is an "
