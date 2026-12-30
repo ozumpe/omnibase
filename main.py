@@ -236,7 +236,7 @@ def _run_actors(contracts: tuple[str, ...], canary_backend: str | None) -> None:
     """One loop for several modelled actors, under the one spend cap (OMNI-358)."""
     from sis import modelled_actors
 
-    handles = org.bootstrap()
+    handles = org.bootstrap(contracts=contracts)
     print(f"[main] server loop starting for {len(contracts)} modelled actors: "
           f"{', '.join(contracts)} (Ctrl-C to stop gracefully)")
     pacing = config.config().loop

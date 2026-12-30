@@ -470,3 +470,88 @@ def test_github_lists_merged_prs_by_merge_time_over_every_page() -> None:
     vcs._tel, vcs._http = InMemoryTelemetry(), Http()  # type: ignore[assignment]
     assert [(pr.id, pr.merge_sha, pr.merged, pr.body) for pr in vcs.landed_prs()] == [
         ("201", "m201", True, ""), ("202", "m202", True, ""), ("200", "m200", True, "")]
+
+
+def test_github_landed_prs_handles_over_1000_closed_prs_and_stops_incrementally() -> None:
+    """OMNI-395: >1,000 closed PRs succeed, 304 reuses cache, updates stop on page 1."""
+    from sis.adapters_real import GitHubVersionControl
+    from sis.settings import GitHubSettings
+
+    def row(n: int, updated_at: str, merged_at: str | None = None) -> dict[str, Any]:
+        return {"number": n, "title": f"t{n}", "head": {"ref": f"feature/{n}"}, "body": "",
+                "updated_at": updated_at, "merged_at": merged_at, "merge_commit_sha": f"m{n}"}
+
+    # 12 pages = 1,150 closed PRs (past the old 1,000-PR cliff), newest updated_at first.
+    all_rows = [
+        row(2000 - i, f"2026-12-01T{i // 3600:02d}:{(i // 60) % 60:02d}:{i % 60:02d}Z",
+            merged_at=f"2026-12-01T00:00:{i:02d}Z" if i in (0, 500, 1149) else None)
+        for i in range(1150)
+    ]
+    # Reverse updated_at so index 0 is newest (2026-12-01T00:19:09Z -> 00:00:00Z).
+    for idx, item in enumerate(all_rows):
+        rem = 1149 - idx
+        item["updated_at"] = f"2026-12-01T00:{rem // 60:02d}:{rem % 60:02d}Z"
+    all_rows[0]["merged_at"] = "2026-12-01T00:19:09Z"
+    all_rows[500]["merged_at"] = "2026-12-01T00:10:00Z"
+    all_rows[1149]["merged_at"] = "2026-12-01T00:00:00Z"
+
+    calls: list[tuple[int, str | None]] = []
+    state = {"etag": '"v1"', "rows": list(all_rows)}
+
+    class Http:
+        def get(self, url: str, params: Any = None, headers: Any = None) -> Any:
+            assert params["base"] == "develop" and params["state"] == "closed"
+            assert params["sort"] == "updated" and params["direction"] == "desc"
+            page = int(params["page"])
+            inm = (headers or {}).get("If-None-Match")
+            calls.append((page, inm))
+            if page == 1 and inm == state["etag"]:
+                return types.SimpleNamespace(status_code=304, headers={"ETag": state["etag"]},
+                                             raise_for_status=lambda: None, json=lambda: [])
+            start = (page - 1) * 100
+            chunk = state["rows"][start:start + 100]
+            return types.SimpleNamespace(status_code=200, headers={"ETag": state["etag"]},
+                                         raise_for_status=lambda: None, json=lambda: chunk)
+
+    vcs = GitHubVersionControl(
+        GitHubSettings(token="t", owner="o", repo="r", default_base="develop"),
+        InMemoryTelemetry(),
+    )
+    vcs._http = Http()  # type: ignore[assignment]
+
+    # 1. Cold scan crosses all 12 pages (>1,000 PRs) without raising.
+    first = vcs.landed_prs()
+    assert [pr.id for pr in first] == ["2000", "1500", "851"]
+    assert len(calls) == 12
+
+    # 2. Unchanged scan gets 304 on page 1 in a single request.
+    calls.clear()
+    second = vcs.landed_prs()
+    assert [pr.id for pr in second] == ["2000", "1500", "851"]
+    assert calls == [(1, '"v1"')]
+
+    # 3. A newly merged PR advances ETag and updated_at: stops after page 1.
+    calls.clear()
+    state["etag"] = '"v2"'
+    state["rows"] = [row(2001, "2026-12-01T00:25:00Z", "2026-12-01T00:25:00Z")] + state["rows"]
+    third = vcs.landed_prs()
+    assert [pr.id for pr in third] == ["2001", "2000", "1500", "851"]
+    assert calls == [(1, '"v1"')]
+
+
+def test_rerequesting_rollback_after_closing_uses_a_fresh_branch(engine: Engine) -> None:
+    """OMNI-396: closing a rollback PR and asking again uses a fresh branch name."""
+    _two_versions(engine)
+    pr1, asked1 = engine.ask()
+    assert rollback.read(pr1) == asked1
+    engine.vcs.close_pr(pr1.id, comment="not yet")
+
+    pr2, asked2 = engine.ask()
+    assert pr2.branch != pr1.branch
+    assert rollback.read(pr2) == asked2
+
+    # Even a 12-hex attempt suffix cannot confuse contract and taken_back parsing.
+    suffixed = rollback.branch(asked2, attempt="abcdef012345")
+    parsed = rollback.read(PullRequest(id="99", branch=suffixed, title=rollback.title(asked2),
+                                       body=rollback.body(asked2, "p.py", "1")))
+    assert parsed == asked2

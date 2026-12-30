@@ -435,6 +435,33 @@ def test_each_contracts_remembered_pr_is_restored_on_its_own(
     assert [r["pr_id"] for r in org.remembered_prs(store)] == ["11", "12"]
 
 
+def test_multi_actor_restore_pending_pr_restores_every_active_contract(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """OMNI-397: multi-actor bootstrap restores remembered PRs for every watched actor."""
+    store = _store(tmp_path)
+    org.remember_pending_pr(store, {**_VERIFIED, "pr_id": "21", "contract": "actor_a"}, repo=_REPO)
+    org.remember_pending_pr(store, {**_VERIFIED, "pr_id": "22", "contract": "actor_b"}, repo=_REPO)
+    org.remember_pending_pr(store, {**_VERIFIED, "pr_id": "23", "contract": "other_c"}, repo=_REPO)
+    monkeypatch.setattr(org, "running_contract", lambda: "sum_of_divisors")
+    monkeypatch.setenv("SIS_HOLD_PER_CONTRACT", "true")
+    adopted: list[str] = []
+
+    def adopt_pending(pr_id: str, version: str, contract: str | None,
+                      **_kw: Any) -> dict[str, Any]:
+        adopted.append(pr_id)
+        return {"adopted": True, "pr": pr_id, "merged": True, "promoted": True,
+                "contract": contract}
+
+    devops = types.SimpleNamespace(adopt_pending=types.SimpleNamespace(remote=adopt_pending))
+    monkeypatch.setattr(org.ray, "get", lambda ref: ref)
+    line = org.restore_pending_pr(
+        {"DevOps": devops}, store, repo=_REPO, contracts=("actor_a", "actor_b"))
+    assert adopted == ["21", "22"]
+    assert line is not None and "PR 23" in line and "not held" in line
+    assert [r["pr_id"] for r in org.remembered_prs(store)] == ["23"]
+
+
 def test_the_vcs_is_asked_for_the_contract_this_run_is_for(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

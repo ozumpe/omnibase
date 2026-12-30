@@ -24,6 +24,7 @@ import math
 import pathlib
 import sys
 import traceback
+import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from typing import Any
 
@@ -847,14 +848,17 @@ def running_contract() -> str:
 
 
 def restore_pending_pr(
-    handles: Mapping[str, Any], store: episodic.EpisodicStore, *, repo: str | None
+    handles: Mapping[str, Any], store: episodic.EpisodicStore, *, repo: str | None,
+    contracts: Collection[str] | None = None,
 ) -> str | None:
     """Put back the holds the last process left, resolved against each PR as it is now.
 
     Returns the console lines saying what happened, or None if there was
     nothing to restore. Merged since → promoted; closed or gone → released;
     still open → held, so no cycle proposes the same change again (OMNI-126).
-    Each contract's PR is remembered on its own (OMNI-282).
+    Each contract's PR is remembered on its own (OMNI-282). *contracts* names
+    the active contracts in a multi-actor run (OMNI-397); None falls back to
+    :func:`running_contract`.
     """
     if repo is None:
         return None
@@ -862,7 +866,8 @@ def restore_pending_pr(
         records = remembered_prs(store)
     except episodic.StateUnreadable:
         return None  # the CEO has already booted with its breaker open over this file
-    lines = [_restore_one(handles, store, record, repo=repo) for record in records]
+    lines = [_restore_one(handles, store, record, repo=repo, contracts=contracts)
+             for record in records]
     return "\n".join(lines) if lines else None
 
 
@@ -892,7 +897,10 @@ def request_rollback(vcs: VersionControl, store: episodic.EpisodicStore, spec: A
         rollback.Version(pr.id, vcs.read_file(pr.merge_sha, path)) for pr in own), undone)
     asked = rollback.Rollback(contract=spec.name, restored=back.sha,
                               taken_back=rollback.sha_of(live), operator=operator, reason=reason)
-    branch = vcs.create_branch(rollback.branch(asked), base=base).name
+    # Fresh attempt suffix so closing a rollback PR and re-asking never reuses a
+    # stale branch on GitHub (OMNI-396).
+    branch = vcs.create_branch(
+        rollback.branch(asked, attempt=uuid.uuid4().hex[:8]), base=base).name
     pr = vcs.open_pr(branch, rollback.title(asked), artifact=back.source, path=path,
                      body=rollback.body(asked, path, back.pr_id))
     # Remembered like a cycle's own, so a restart on this box resolves it too.
@@ -942,20 +950,22 @@ def _settle_rollback(handles: Mapping[str, Any], store: episodic.EpisodicStore,
 
 
 def _restore_one(handles: Mapping[str, Any], store: episodic.EpisodicStore,
-                 record: Mapping[str, Any], *, repo: str) -> str:
+                 record: Mapping[str, Any], *, repo: str,
+                 contracts: Collection[str] | None = None) -> str:
     pr_id, contract = str(record["pr_id"]), record.get("contract")
     label = f"PR {pr_id}" + (f" ({contract})" if contract else "")
     if record.get("repo") != repo:
         forget_pending_pr(store, pr_id)
         return (f"[sis] forgot pending {label}: it is in {record.get('repo')}, "
                 f"this run uses {repo}")
-    running = running_contract()
+    active = tuple(contracts) if contracts else (running_contract(),)
     per_contract = bool(config.get("loop.hold_per_contract"))
-    if not feature_mod.holds(None if not contract else str(contract), running,
-                         per_contract=per_contract):
+    pr_contract = None if not contract else str(contract)
+    if not any(feature_mod.holds(pr_contract, name, per_contract=per_contract)
+               for name in active):
         # Kept, not forgotten: a later run of its own contract restores it.
         return (f"[sis] {label} from the last run is not held: this run is for "
-                f"{running} (loop.hold_per_contract, OMNI-142)")
+                f"{', '.join(active)} (loop.hold_per_contract, OMNI-142)")
     try:
         outcome = ray.get(handles["DevOps"].adopt_pending.remote(
             pr_id, str(record["version"]), contract))
@@ -1027,7 +1037,7 @@ def hold_for_open_prs(
                   f"{also}. No cycle starts until then.")
 
 
-def bootstrap() -> dict[str, Any]:
+def bootstrap(*, contracts: Collection[str] | None = None) -> dict[str, Any]:
     """Start Ray, the shared substrate, and the named role actors."""
     # Before anything starts: brakes that reset on every restart are refused
     # whenever they protect real money or real systems (OMNI-61).
@@ -1113,7 +1123,8 @@ def bootstrap() -> dict[str, Any]:
 
     # A PR the last run left for a human is still pending until a human says
     # otherwise (OMNI-126): restored before any cycle can propose it again.
-    if (line := restore_pending_pr(handles, store, repo=durable_vcs())) is not None:
+    if (line := restore_pending_pr(
+            handles, store, repo=durable_vcs(), contracts=contracts)) is not None:
         print(line, file=sys.stderr)
     if (line := settle_rollbacks(handles, store)) is not None:
         print(line, file=sys.stderr)
@@ -1211,7 +1222,9 @@ def cycle_summary(result: Mapping[str, Any]) -> str:
     elif status == "circuit_breaker_open":
         detail = "circuit breaker open, no cycle ran (python -m sis.admin status)"
     elif status == "budget_denied":
-        detail = "spend cap reached, no cycle ran"
+        detail = ("actor budget share reached, no cycle ran"
+                  if result.get("share_denied")
+                  else "spend cap reached, no cycle ran")
     elif status == holdout.HOLDOUT_SPENT:
         detail = "holdout budget spent, no cycle ran (a human promotes a new fixture or raises it)"
     elif status == "error":
@@ -1739,14 +1752,20 @@ def run_cycle(
         # killed driver first, so a resulting breaker trip stops the cycle before
         # any LLM spend and pages once.
         before_version = int(ray.get(ceo.state_snapshot.remote())["version"])
+        share_refused = False
         if slots is not None:
             approved = ray.get(ceo.reserve_slots.remote(slots.reservations()))
         else:
-            # Below what the cycle needs, a share is refused as the cap would be.
+            # Below what the cycle needs, a share is refused without touching the cap.
             bringing = turn is not None and turn.kind == staged_cycle.BRING
-            approved = (bringing or estimate_usd >= needed_usd) and ray.get(
+            share_refused = not bringing and estimate_usd < needed_usd
+            approved = (not share_refused) and ray.get(
                 ceo.reserve.remote(float(seen["reserved"])))
         if not approved:
+            if share_refused:
+                # Actor share alone refused this cycle; the global cap may still
+                # have room for other actors, so do not page CRITICAL (OMNI-398).
+                return _record({"status": "budget_denied", "share_denied": True})
             settled = int(ray.get(ceo.state_snapshot.remote())["version"]) != before_version
             if settled and (unsaved := _persist_brakes()) is not None:
                 bug_id = _stop_unpersisted(unsaved)
@@ -1763,6 +1782,9 @@ def run_cycle(
                  f"spent ${econ['spent_usd']:.4f} of ${econ['budget_usd']:.2f}. No cycle "
                  "runs until the budget (brakes.budget_usd) is raised.")
             return _record({"status": "budget_denied"})
+        # Baseline spent_usd after sync_from_disk and orphaned-reservation settlement,
+        # so multi-actor share accounting only charges this cycle's own spend (OMNI-399).
+        base_spent[0] = float(ray.get(ceo.economics.remote())["spent_usd"])
         if (unsaved := _persist_brakes()) is not None:
             bug_id = _stop_unpersisted(unsaved)
             return _record({"status": "circuit_breaker_open", "breaker_bug_id": bug_id,
@@ -2387,7 +2409,19 @@ def run_cycle(
                         "bug_id": bug_id, "breaker_bug_id": breaker_bug_id,
                         "canary_retired": retired}, seen["cost_usd"])
 
+    base_spent: list[float | None] = [None]
+
+    def _stamp_cycle_spend(result: dict[str, Any]) -> dict[str, Any]:
+        """Record only what this cycle cost the cap, excluding pre-reserve sync/settlement."""
+        if base_spent[0] is None:
+            result.setdefault("cycle_spend_usd", 0.0)
+        else:
+            state = ray.get(ceo.state_snapshot.remote())
+            after = float(state["spent_usd"]) + float(state.get("reserved_usd", 0.0))
+            result.setdefault("cycle_spend_usd", max(0.0, after - base_spent[0]))
+        return result
+
     try:
-        return _cycle()
+        return _stamp_cycle_spend(_cycle())
     except Exception as exc:  # noqa: BLE001 - an outcome, not a crash (OMNI-55)
-        return _failed(exc)
+        return _stamp_cycle_spend(_failed(exc))

@@ -36,7 +36,8 @@ OUTCOME = "human_rollback"
 NOT_RECORDED = "not recorded"
 
 _BRANCH = re.compile(
-    re.escape(BRANCH_PREFIX) + r"rollback-(?P<contract>[\w-]+)-(?P<sha>[0-9a-f]{12})")
+    re.escape(BRANCH_PREFIX)
+    + r"rollback-(?P<contract>[\w-]+)-(?P<sha>[0-9a-f]{12})(?:-r[0-9a-z]+)?")
 _SHA = re.compile(r"[0-9a-f]{12}")
 _BLOCK = re.compile(r"<!-- sis-rollback (?P<json>\{.*?\}) -->", re.DOTALL)
 _MAX_TEXT = 300
@@ -94,9 +95,20 @@ def previous(live: str, merged: Iterable[Version], taken_back: Iterable[str]) ->
     raise Refused("there is no earlier merged version to put back")
 
 
-def branch(rollback: Rollback) -> str:
-    """In the loop's own namespace, so an open rollback holds cycles like any PR."""
-    return f"{BRANCH_PREFIX}rollback-{rollback.contract}-{rollback.taken_back}"
+def branch(rollback: Rollback, *, attempt: str = "") -> str:
+    """In the loop's own namespace, so an open rollback holds cycles like any PR.
+
+    An optional alphanumeric *attempt* gives each request a fresh branch name so
+    re-asking after closing an earlier rollback PR never reuses a stale branch
+    on GitHub (OMNI-396).
+    """
+    base = f"{BRANCH_PREFIX}rollback-{rollback.contract}-{rollback.taken_back}"
+    if not attempt:
+        return base
+    clean = re.sub(r"[^0-9a-z]", "", attempt.lower())
+    if not clean:
+        raise ValueError(f"rollback branch attempt must be alphanumeric: {attempt!r}")
+    return f"{base}-r{clean}"
 
 
 def title(rollback: Rollback) -> str:

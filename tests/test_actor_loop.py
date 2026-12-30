@@ -172,7 +172,7 @@ def test_an_idle_batch_run_ends_and_a_loop_needs_one_kind_of_intake(
 @pytest.mark.parametrize(("cost", "retried"), [(0.2, True), (0.5, False)])
 def test_a_share_lowers_what_a_workbench_proposal_and_its_retry_may_spend(
         handles: dict[str, Any], workdir: pathlib.Path, store: episodic.JsonlEpisodicStore,
-        monkeypatch: pytest.MonkeyPatch, cost: float, retried: bool) -> None:
+        pages: list[str], monkeypatch: pytest.MonkeyPatch, cost: float, retried: bool) -> None:
     spec = _register(handles, workdir, "act_share", _GOOD)
     monkeypatch.setenv("SIS_PROPOSER_BACKEND", "anthropic")
     monkeypatch.setattr(workbench, "applies", lambda *a: True)
@@ -202,8 +202,33 @@ def test_a_share_lowers_what_a_workbench_proposal_and_its_retry_may_spend(
         assert asked[1] == (pytest.approx(1.25 - cost - review), pytest.approx(1.25 - cost))
     else:
         assert "would pass the $1.25 this actor may spend" in result["reason"]
-    # Too little for any cycle: refused, and nothing is asked for.
+    # Too little for any cycle: refused, and nothing is asked for — without paging
+    # CRITICAL "spend cap reached" when only the actor's share was too small (OMNI-398).
     ray.get(handles["CEO"].reset_breaker.remote())
+    pages_before = list(pages)
     refused = org.run_cycle({**handles, "SWE": swe}, "t", "b", contract_name=spec.name,
                             allowance_usd=least - 0.01)
-    assert refused["status"] == "budget_denied" and len(asked) == (2 if retried else 1)
+    assert refused["status"] == "budget_denied" and refused.get("share_denied") is True
+    assert len(asked) == (2 if retried else 1)
+    assert pages == pages_before
+    assert "actor budget share reached" in org.cycle_summary(refused)
+    assert "budget share" in (loop.budget_stop_note(refused) or "")
+
+
+def test_unrelated_offline_spend_is_not_charged_to_the_first_actors_share(
+        handles: dict[str, Any], workdir: pathlib.Path, store: episodic.JsonlEpisodicStore,
+        capsys: pytest.CaptureFixture[str]) -> None:
+    """OMNI-399: offline spend synced inside run_cycle is not billed to that actor's share."""
+    _register(handles, workdir, "act_built", _GOOD)
+    _register(handles, workdir, "act_wrong", _GOOD)
+    state = ray.get(handles["CEO"].state_snapshot.remote())
+    # Simulate an offline tool advancing saved CEO spend by $0.40 on disk before tick 1.
+    store.save_state("ceo", {
+        **state,
+        "spent_usd": float(state["spent_usd"]) + 0.40,
+        "version": int(state["version"]) + 1,
+    })
+    ran = _serve(handles, ("act_built", "act_wrong"), max_cycles=1)
+    assert len(ran) == 1
+    out = capsys.readouterr().out
+    assert "[loop] act_built: 1 cycle(s), spent $0.0000," in out
