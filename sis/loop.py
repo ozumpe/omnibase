@@ -138,6 +138,8 @@ def budget_stop_note(result: Mapping[str, Any]) -> str | None:
     """
     if result.get("status") != "budget_denied":
         return None
+    if result.get("share_denied"):
+        return "this actor's budget share refused the next cycle"
     return "the spend cap refused the next cycle (brakes.budget_usd)"
 
 
@@ -1222,8 +1224,13 @@ def serve(
         if artifact_sync.due(len(statuses), sync_every):
             sync_artifacts(sync, workspace, final=False)
         if turn is not None and turns is not None:
-            # What the cap lost, so a step's every candidate and a lost call count.
-            over = turns.took(turn, result, before - _left(ray.get(ceo.economics.remote())))
+            # What this cycle cost the cap, excluding unrelated pre-reserve disk
+            # sync or orphaned-reservation settlement (OMNI-399).
+            cycle_spend = result.get("cycle_spend_usd")
+            spent = (float(cycle_spend)
+                     if isinstance(cycle_spend, int | float)
+                     else before - _left(ray.get(ceo.economics.remote())))
+            over = turns.took(turn, result, spent)
             if over is not None:
                 actor_over(turn.actor.contract, over, result)
             return result

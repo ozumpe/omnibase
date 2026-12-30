@@ -224,12 +224,19 @@ def test_a_loop_works_for_every_actor_unless_a_contract_is_named(
     assert main.loop_contracts(None, "repeat") == ()
 
     seen: dict[str, Any] = {}
+    bootstrapped: dict[str, Any] = {}
     monkeypatch.setenv("SIS_LOOP_TRIGGER", "model-error")
-    monkeypatch.setattr(main.org, "bootstrap", lambda: {"Workspace": None})
+
+    def fake_bootstrap(*, contracts: Any = None) -> dict[str, Any]:
+        bootstrapped["contracts"] = contracts
+        return {"Workspace": None}
+
+    monkeypatch.setattr(main.org, "bootstrap", fake_bootstrap)
     monkeypatch.setattr(episodic, "get_episodic_store",
                         lambda *a, **k: episodic.NullEpisodicStore())
     monkeypatch.setattr(loop, "serve", lambda handles, **kwargs: seen.update(kwargs))
     main.run_server_loop()
+    assert bootstrapped["contracts"] == ("ca_price_persistence", second.name)
     assert [a.contract for a in seen["actors"]] == ["ca_price_persistence", second.name]
     assert all(a.trigger() is None and a.after_cycle for a in seen["actors"])
     assert "contract_name" not in seen

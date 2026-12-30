@@ -13,6 +13,17 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-395 to OMNI-399 (M77–M79, L119–L120): five follow-ups to the multi-actor
+  loop and per-actor rollback (PR #358): `GitHubVersionControl.landed_prs()`
+  no longer fails past 1,000 closed PRs and uses `sort=updated` with `ETag`
+  (`304`) and an `updated_at` watermark so steady-state cycles stop on page 1;
+  re-requesting a rollback after closing an earlier PR opens a fresh
+  `feature/rollback-<contract>-<sha>-r<attempt>` branch; multi-actor
+  `bootstrap()` restores remembered `pending_pr` holds for all watched actors
+  under `loop.hold_per_contract=True`; per-actor budget-share refusals no
+  longer page CRITICAL `"spend cap reached"`; and unrelated pre-reserve disk
+  sync or orphaned-reservation spend is excluded from an actor's share via
+  `cycle_spend_usd`.
 - OMNI-394: the acceptable model error that starts a retrain
   (`model_error.mae_budget`) is $0.10 a gallon, down from $0.15. Both merged
   California price models stay under it in every scored window so far. The

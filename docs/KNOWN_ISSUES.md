@@ -85,6 +85,8 @@ None open.
 
 ## Resolved (Low)
 
+- [OMNI-399] **L120** — multi-actor `loop.serve` charged the full global CEO spend delta across `org.run_cycle` to whichever actor ran first, attributing unrelated `CEO.sync_from_disk` or orphaned-reservation spend to that actor's share; `org.run_cycle` now records `cycle_spend_usd` measured from post-reserve `spent_usd` and `loop.serve` bills only that delta to `ActorTurns`
+- [OMNI-398] **L119** — a per-actor budget-share refusal in `org.run_cycle(..., allowance_usd=...)` fell through to paging CRITICAL `"spend cap reached: cycle refused"` even when the global cap still had room; share refusals now return `budget_denied` with `share_denied=True` without paging CRITICAL, and `cycle_summary` / `budget_stop_note` distinguish them
 - [OMNI-393] **L118** — the `ca_price_wholesale_dist` README and a comment in `sis/contract.py` still described the baseline as the training split's 56 weekly changes after OMNI-375; both now say up to 52 trailing changes from the state
 - [OMNI-392] **L117** — `sis/memorised.py` counted a table of short codes only when every word had the same length; 16 or more words whose lengths differ by at most 2 now count too
 - [OMNI-391] **L116** — `scripts/aws_scheduled_run.py` discarded a failed fetch of the discovered and text traces, so a week could be scored, for good, without its adopted column; the failure is now logged and paged, and nothing is scored that run
@@ -173,6 +175,9 @@ None open.
 
 ## Resolved
 
+- [OMNI-397] **M79** — in multi-actor mode (`main.py:_run_actors`) with `loop.hold_per_contract=True`, `org.bootstrap()` restored remembered `pending_pr` records against `running_contract()` (`sum_of_divisors`) and skipped every modelled actor's between-run merge or close; `bootstrap()` and `restore_pending_pr()` now accept active `contracts` and `_run_actors` passes them
+- [OMNI-396] **M78** — closing a rollback PR and re-running `sis.admin rollback` reused the fixed `feature/rollback-<contract>-<taken_back>` branch on GitHub (422 reuse without resetting to `develop` HEAD); `sis.rollback.branch()` now accepts a unique `-r<attempt>` suffix parsed back by `rollback.read()` and `org.request_rollback()` generates a fresh attempt per request
+- [OMNI-395] **M77** — `GitHubVersionControl.landed_prs()` capped pagination at 1,000 closed PRs (`_MAX_PR_PAGES = 10`) and re-scanned every closed PR on every cycle via `settle_rollbacks()`; it now raises the safety bound to 50,000 (`_MAX_LANDED_PAGES = 500`), queries `sort=updated&direction=desc`, and caches merged PRs incrementally with `ETag` (`If-None-Match` / `304`) and an `updated_at` watermark
 - [OMNI-389] **M76** — `sis/review.py` excused a module name bound anywhere in a function, so a function-local `import random` followed by a second binding of `random` hid `random._os.system` from the review rules (since OMNI-385); a name imported inside a function or class, or declared `global`, is now always checked, and a comprehension's target no longer counts as the function's own
 - [OMNI-382] **M75 — `scripts/export_site_data.py` crashed with `403 AccessDenied` in `pages.yml` when `series/episodic_scored.jsonl` did not exist yet because `infra/aws/site.tf` only allowed `s3:ListBucket` on `runs/*`; `site.tf` now includes `"series/*"` and `fetch()` treats `NoSuchKey`/`404` on `SERIES_KEY` as an empty series**
 - [OMNI-381] **M74 — `_workbench_complete` skipped adding `_WORKBENCH_CLOSED` to `size` on Turn 0 (`turns == 0`), and `workbench.may_run_code` under-bounded JSON/UTF-8 tool-result framing + `_WORKBENCH_CLOSED`; Turn 0 now counts `_WORKBENCH_CLOSED`, `tool_result_text` bounds JSON-encoded bytes to `limit`, and `may_run_code` budgets `2 * _RESULT_OVERHEAD`**
@@ -551,3 +556,8 @@ None open.
 [OMNI-391]: https://olafzumpe.atlassian.net/browse/OMNI-391
 [OMNI-392]: https://olafzumpe.atlassian.net/browse/OMNI-392
 [OMNI-393]: https://olafzumpe.atlassian.net/browse/OMNI-393
+[OMNI-395]: https://olafzumpe.atlassian.net/browse/OMNI-395
+[OMNI-396]: https://olafzumpe.atlassian.net/browse/OMNI-396
+[OMNI-397]: https://olafzumpe.atlassian.net/browse/OMNI-397
+[OMNI-398]: https://olafzumpe.atlassian.net/browse/OMNI-398
+[OMNI-399]: https://olafzumpe.atlassian.net/browse/OMNI-399

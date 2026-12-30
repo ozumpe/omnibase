@@ -503,6 +503,9 @@ class GitHubVersionControl:
         self._s = settings
         self._tel = telemetry
         self._http = _session(None, settings.token)
+        self._landed_cache: dict[str, tuple[str, PullRequest]] = {}
+        self._landed_watermark: str | None = None
+        self._landed_etag: str | None = None
 
     def _api(self, path: str) -> str:
         return f"https://api.github.com/repos/{self._s.owner}/{self._s.repo}{path}"
@@ -636,26 +639,75 @@ class GitHubVersionControl:
                             title=str(p.get("title", "")))
                 for p in cast("list[dict[str, Any]]", listing.json())]
 
+    # Safety bound for landed_prs() pagination (50,000 closed PRs); normal
+    # steady-state cycles stop on page 1 via ETag / updated_at watermark (OMNI-395).
+    _MAX_LANDED_PAGES = 500
+
     def landed_prs(self) -> list[PullRequest]:
-        # GitHub cannot sort by merge time, so every page is read, then sorted.
-        merged: list[dict[str, Any]] = []
-        for page in range(1, self._MAX_PR_PAGES + 1):
-            listing = self._http.get(self._api("/pulls"), params={
+        # GitHub cannot sort by merge time, so an initial cold scan paginates
+        # closed PRs ordered by updated_at desc and caches them; later calls in
+        # the same process send If-None-Match (304 = 0 rate limit) and otherwise
+        # stop as soon as updated_at drops below the last scan's watermark (OMNI-395).
+        cache: dict[str, tuple[str, PullRequest]] = getattr(self, "_landed_cache", {})
+        watermark: str | None = getattr(self, "_landed_watermark", None)
+        etag: str | None = getattr(self, "_landed_etag", None)
+
+        merged: dict[str, tuple[str, PullRequest]] = dict(cache) if watermark is not None else {}
+        saw_updated = True
+        newest_updated = watermark or ""
+        new_etag: str | None = etag
+        caught_up = False
+
+        for page in range(1, self._MAX_LANDED_PAGES + 1):
+            params: dict[str, Any] = {
                 "state": "closed", "base": self._s.default_base,
-                "per_page": 100, "page": page})
+                "sort": "updated", "direction": "desc",
+                "per_page": 100, "page": page,
+            }
+            if page == 1 and etag:
+                listing = self._http.get(
+                    self._api("/pulls"), params=params, headers={"If-None-Match": etag})
+                if getattr(listing, "status_code", 200) == 304:
+                    return [pr for _, pr in sorted(
+                        cache.values(), key=lambda item: item[0], reverse=True)]
+            else:
+                listing = self._http.get(self._api("/pulls"), params=params)
             listing.raise_for_status()
+            if page == 1:
+                headers = getattr(listing, "headers", None)
+                if headers is not None and hasattr(headers, "get"):
+                    found_etag = headers.get("ETag") or headers.get("etag")
+                    new_etag = str(found_etag) if found_etag else None
+                else:
+                    new_etag = None
             prs = cast("list[dict[str, Any]]", listing.json())
-            merged += [p for p in prs if p.get("merged_at")]
-            if len(prs) < 100:
+            for p in prs:
+                updated = str(p.get("updated_at") or "")
+                if watermark and updated and updated < watermark:
+                    caught_up = True
+                    break
+                if updated:
+                    if updated > newest_updated:
+                        newest_updated = updated
+                else:
+                    saw_updated = False
+                if p.get("merged_at"):
+                    pr = PullRequest(
+                        id=str(p["number"]), branch=str(p["head"]["ref"]),
+                        title=str(p.get("title") or ""), merged=True, closed=True,
+                        merge_sha=str(p.get("merge_commit_sha") or ""),
+                        body=str(p.get("body") or ""))
+                    merged[pr.id] = (str(p["merged_at"]), pr)
+            if caught_up or len(prs) < 100:
                 break
         else:
-            raise RuntimeError(f"more than {self._MAX_PR_PAGES * 100} closed PRs; "
+            raise RuntimeError(f"more than {self._MAX_LANDED_PAGES * 100} closed PRs; "
                                "cannot tell which were merged last")
-        merged.sort(key=lambda p: str(p["merged_at"]), reverse=True)
-        return [PullRequest(id=str(p["number"]), branch=str(p["head"]["ref"]),
-                            title=str(p.get("title") or ""), merged=True, closed=True,
-                            merge_sha=str(p.get("merge_commit_sha") or ""),
-                            body=str(p.get("body") or "")) for p in merged]
+
+        self._landed_cache = merged
+        self._landed_watermark = newest_updated if (saw_updated and newest_updated) else watermark
+        self._landed_etag = new_etag
+        return [pr for _, pr in sorted(merged.values(), key=lambda item: item[0], reverse=True)]
 
     def close_pr(self, pr_id: str, *, comment: str) -> PullRequest:
         current = self.get_pr(pr_id, path=None)
