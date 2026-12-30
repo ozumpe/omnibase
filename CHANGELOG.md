@@ -13,6 +13,10 @@ release renames that heading to the new tag.
 
 ## Unreleased
 
+- OMNI-394: the acceptable model error that starts a retrain
+  (`model_error.mae_budget`) is $0.10 a gallon, down from $0.15. Both merged
+  California price models stay under it in every scored window so far. The
+  held-out exam's own $0.15 tolerance is unchanged.
 - OMNI-359: `sis.admin rollback --contract <name> --reason "..."` opens a PR
   that puts the previous merged version of that contract's one file back
   (`sis/rollback.py`, FORBIDDEN). A human merges it. The engine then shows the

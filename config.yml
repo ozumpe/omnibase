@@ -293,7 +293,7 @@ model_error:
   # (dollars per gallon for the California price), is an error-budget breach. A
   # sustained one pages and starts a cycle.
   # env: SIS_MODEL_ERROR_MAE_BUDGET   flag: --model-error-mae-budget
-  strict_mae_budget: 0.15
+  strict_mae_budget: 0.1
   # How long: weeks the error may stay out of bounds before a cycle starts, counted in
   # whole windows that share no week (a spike never starts one).
   # env: SIS_MODEL_ERROR_BREACH_WEEKS   flag: --model-error-breach-weeks

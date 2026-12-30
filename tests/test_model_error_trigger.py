@@ -175,7 +175,7 @@ def test_the_trigger_is_off_by_default_and_its_knobs_are_config() -> None:
     settings = config.config()
     assert settings.loop.trigger == "repeat"
     budget, floor, window = loop.model_error_rules(settings.model_error)
-    assert (budget.mae_budget, budget.windows, window) == (0.15, 2, 4)
+    assert (budget.mae_budget, budget.windows, window) == (0.10, 2, 4)
     tight = config.config(env={"SIS_MODEL_ERROR_MAE_BUDGET": "0.05",
                                "SIS_MODEL_ERROR_BREACH_WEEKS": "2",
                                "SIS_LOOP_TRIGGER": "model-error"})
@@ -230,7 +230,7 @@ def test_main_wires_the_trigger_the_config_names(monkeypatch: pytest.MonkeyPatch
     # OMNI-286: and the run log says so, rather than staying silent.
     assert ("[loop] model-error: 0 week(s) in the series, fewer than one window of 4: "
             "nothing judged") in printed
-    assert any("model-error trigger on " in line and ": MAE budget 0.15" in line
+    assert any("model-error trigger on " in line and ": MAE budget 0.1 " in line
                for line in printed)
 
 

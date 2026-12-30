@@ -67,8 +67,8 @@ def test_the_supply_shock_starts_one_error_budget_cycle_and_pages_once(
     assert cycle.title == demo.TITLE
     assert len(run.result.pages) == 1
     fired = [w for w in run.result.weeks if w.fired]
-    assert [w.week for w in fired] == [datetime.date(2019, 3, 11)]
-    assert cycle.evidence["error_budget"]["through"] == "2019-03-11"
+    assert [w.week for w in fired] == [datetime.date(2019, 3, 4)]
+    assert cycle.evidence["error_budget"]["through"] == "2019-03-04"
 
 
 def test_the_quiet_market_starts_nothing(demo: types.ModuleType) -> None:
@@ -80,7 +80,7 @@ def test_the_quiet_market_starts_nothing(demo: types.ModuleType) -> None:
 def test_the_trigger_sees_one_more_week_each_tick(demo: types.ModuleType) -> None:
     run = _replay(demo, *demo.SHOCK)
     assert [w.week for w in run.result.weeks] == [s.week.date() for s in run.steps]
-    early = [w for w in run.result.weeks if w.week < datetime.date(2019, 3, 11)]
+    early = [w for w in run.result.weeks if w.week < datetime.date(2019, 3, 4)]
     assert early and not any(w.fired for w in early)
 
 
@@ -98,7 +98,7 @@ def test_main_passes_on_the_defaults(demo: types.ModuleType,
                                      capsys: pytest.CaptureFixture[str]) -> None:
     assert demo.main([]) == 0
     out = capsys.readouterr().out
-    assert "model_error in force: mae_budget 0.15" in out
+    assert "model_error in force: mae_budget 0.1 " in out
     assert out.count(">>> CYCLE (error_budget)") == 1
     assert "(D4)" in out
 

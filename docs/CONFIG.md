@@ -139,7 +139,7 @@ Precedence: CLI flag > env var > `config.yml` > built-in default.
 
 | Key | Default | Env var | Tier | Meaning |
 |---|---|---|---|---|
-| `model_error.mae_budget` | `0.15` | `SIS_MODEL_ERROR_MAE_BUDGET` | strict | Acceptable error: a window's mean absolute error above this, in the series' unit (dollars per gallon for the California price), is an error-budget breach. A sustained one pages and starts a cycle. Above 0. |
+| `model_error.mae_budget` | `0.1` | `SIS_MODEL_ERROR_MAE_BUDGET` | strict | Acceptable error: a window's mean absolute error above this, in the series' unit (dollars per gallon for the California price), is an error-budget breach. A sustained one pages and starts a cycle. Above 0. |
 | `model_error.breach_weeks` | `8` | `SIS_MODEL_ERROR_BREACH_WEEKS` | strict | How long: weeks the error may stay out of bounds before a cycle starts, counted in whole windows that share no week (a spike never starts one). Above 0. |
 | `model_error.skill_floor` | `0.0` | `SIS_MODEL_ERROR_SKILL_FLOOR` | strict | Skill against climatology below this, sustained for breach_weeks, starts a cycle without a page: headroom a code change could recover. 0 means no better than climatology; below 1. |
 | `model_error.window_weeks` | `4` | `SIS_MODEL_ERROR_WINDOW_WEEKS` | strict | Weeks in one judged window, skipped weeks included. Above 0. |
